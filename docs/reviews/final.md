@@ -1,57 +1,82 @@
-# 최종 Codex 종합 검토
+# Codex 종합 검토 결과 — git_commit 선택 커밋 버그픽스
 
-## 검토 범위
+검토 일시: 2026-11-29
+검토 대상: `src-tauri/src/changes.rs` — `git_commit` 함수 및 `restore_staged_after_reset` 헬퍼
+검토 도구: Codex (ephemeral read-only) + rust-reviewer 에이전트
 
-9단계까지 완료된 Lmux 전체 소스 코드. 정적 검토 (Windows·WSL·Tailscale 실기기 통합 테스트 미포함).
+---
 
-## 9단계 검토 결과 (5회 반복)
+## 수정 완료 항목
 
-9단계 산출물(README.md, LICENSE, .github/workflows/ci.yml)에 대한 Codex 검증을 5회 진행했다.
+### 높음(High) — 수정함
 
-| 라운드 | 주요 발견 | 결과 |
-|--------|-----------|------|
-| 1 | Node 20 미지원(jsdom 31), 모바일 UI 미구현 명시 미흡, Rust 1.80→1.88, Node 24+, 의존성 명시 누락, React 18→19 | 수정 완료 |
-| 2 | TS 오류 3건(SetKeys 중복 padding, SetLook/SetNotify 미사용 Sw), README 모바일 흐름 불일치, Node.js 24.15+ 명시 필요 | 수정 완료 |
-| 3 | Rust 1.88→1.90(Tauri 2.12.7 요구), cargo build --release → cargo build | 수정 완료 |
-| 4 | Windows 설치 파일 빌드 CI 없음, README 영어 섹션 없음 | 수정 완료 |
-| 5 | 없음 (PASS) | **통과** |
+| # | 항목 | 조치 |
+|---|------|------|
+| H1 | **REVERT_HEAD 미차단** — `git revert` 충돌 해결 중 선택 커밋이 revert를 완료할 수 있었음 | `in_progress_ref` 루프에 `"REVERT_HEAD"` 추가. 테스트 `git_commit_errors_during_revert_in_progress` RED→GREEN |
+| H2 | **커밋 실패 시 미선택 staged 파일 복원 누락** — `git add` 실패 또는 pre-commit 훅 거부 시 `to_restore` 파일이 언스테이지된 채로 남음 | `restore_staged_after_reset` 헬퍼 추출. `git add` 실패 경로와 `git commit` 실패 경로 모두 호출. 테스트 `git_commit_restores_staged_when_commit_hook_rejects` RED→GREEN |
+| H3 | **`--literal-pathspecs` 미적용** — `a[1].txt` 같은 glob 메타문자 파일명이 pathspec으로 처리되어 `a1.txt`도 의도치 않게 커밋 | `git reset HEAD --`, `git add --`, `git restore --staged --`, `git add --`(신규 복원) 모두에 `--literal-pathspecs` 전역 옵션 추가. 테스트 `git_commit_handles_bracket_in_filename` RED→GREEN |
 
-## 최종 종합 검토 결과
+### 중간(Medium) — 수정함
 
-### 높음 — 모두 1~8단계 pre-existing, 각 단계 리뷰에서 "수정 안 함" 처리됨
+| # | 항목 | 조치 |
+|---|------|------|
+| M-rv1 | **`is_empty` 가드 비대칭** — 성공 경로에만 `if !to_restore.is_empty()` 가드가 있어 에러 경로와 비대칭 | 성공 경로의 가드 제거. `restore_staged_after_reset` 내부에서 이미 처리되므로 외부 가드 불필요. 세 경로 모두 무조건 호출로 통일 |
 
-| 항목 | 위치 | 판정 |
-|------|------|------|
-| 모바일 페어링 데스크톱 UI 없음 | mobile.rs:579, lib.rs:726 | 수정 안 함 — 데스크톱 모바일 탭 UI는 별도 구현 작업 필요. 8단계 리뷰에서 반복 지적, README에 "개발 중" 명시 |
-| HTTPS 미구현 (tls_ok 항상 false) | mobile.rs:447 | 수정 안 함 — Tailscale 인증서 발급은 인프라 연동 필요, 별도 작업으로 분리. 현재 HTTP + Tailscale 터널로 암호화. README에 명시 |
-| 모바일 뷰어가 PC 터미널 뷰어를 밀어냄 | mobile.rs:728, session.rs:240 | 수정 안 함 — 별도 구독 경로 추가는 세션 아키텍처 변경 필요. 8단계 리뷰에서 반복 지적 |
-| Claude 훅 설정 삭제 경쟁 (forget() 타이밍) | workspace.rs:139 | 수정 안 함 — 1~4단계 pre-existing. 대안: 세션 종료 시 삭제로 변경 필요 (별도 작업) |
-| 훅 콜백 URL의 환경변수 방식 | hooks.rs:7 | 수정 안 함 — 4단계 pre-existing. Claude 훅 stdin 명세 대응 필요 (별도 작업) |
-| Git 커밋에 비선택 변경 포함 가능 | ChangesPanel.tsx:154, changes.rs:241 | 수정 안 함 — 6단계 pre-existing. `git commit` 경로 제한 미구현 (별도 작업) |
+---
 
-### 중간 — 모두 1~8단계 pre-existing
+## 수정 안 함(이유)
 
-| 항목 | 위치 | 판정 |
-|------|------|------|
-| 모바일 파일 경로 경계 경쟁 조건 | mobile.rs:94, 112, 899, 987 | 수정 안 함 — 8단계 pre-existing. TOCTOU는 로컬 환경의 제한적 위협. `.npmrc`·`.netrc` 추가 차단 필요 |
-| 기기 해제 시 SSE 스트림 유지 | mobile.rs:711, 762 | 수정 안 함 — 8단계 pre-existing. 스트림 추적 구조 변경 필요 |
-| 페어링 토큰 만료·인계 처리 미흡 | mobile.rs:186, 253, 604 | 수정 안 함 — 8단계 pre-existing |
-| 훅 토큰 예측 가능 | workspace.rs:165 | 수정 안 함 — 1~4단계 pre-existing. 훅 서버는 루프백 전용 |
-| PTY 자연 종료 후 모바일 상태 미갱신 | session.rs:234, mobile.rs:695 | 수정 안 함 — pre-existing |
-| 파일 충돌·컨텍스트 훅 미연결 | hooks.rs:20, context.rs:8 | 수정 안 함 — 4단계 pre-existing. PostToolUse 미등록 |
-| Web Push 발송 흐름 없음 | mobile.rs:1065, mobile_pwa.rs:409 | 수정 안 함 — 8단계 pre-existing. 별도 VAPID 연동 작업 필요 |
-| Git 한글 파일명 파싱 오류 | changes.rs:152, 213 | 수정 안 함 — 6단계 pre-existing. git status --porcelain -z 방식 필요 |
-| 세션 복원·절전·알림 설정 미연결 | App.tsx:198, lib.rs:1045 | 수정 안 함 — 7단계 pre-existing |
+### 높음(High) — 수정 안 함
 
-### 낮음
+| # | 항목 | 이유 |
+|---|------|------|
+| H4 | **추적 파일의 staged 변경이 사라짐** — `git reset HEAD` + `git restore --staged`가 HEAD 버전으로 복원하므로 미선택 파일의 staged 변경(v1→v2)이 v1으로 초기화됨 | `GIT_INDEX_FILE` 임시 인덱스 또는 `git update-index --cacheinfo`로 blob sha를 직접 복원해야 함. 단일 태스크 범위를 초과하는 복잡도. 별도 태스크로 추적 |
+| H-rv1 | **`cat-file`에 `--literal-pathspecs` 미적용** (rust-reviewer 지적) | `git cat-file -e HEAD:{f}`의 `HEAD:{f}`는 pathspec이 아닌 `<tree-ish>:<path>` object 명세 형식임. `--literal-pathspecs`는 pathspec 처리에만 적용되므로 이 명령에는 불필요 |
+| H-rv2 | **커밋 성공 후 복원 실패가 사일런트하게 무시됨** (rust-reviewer 지적) | 커밋 성공 후 UI가 `git status`를 재조회해 staged 상태를 갱신하므로 복원 실패 시 사용자가 UI를 통해 확인 가능. best-effort 처리 유지 |
 
-| 항목 | 위치 | 판정 |
-|------|------|------|
-| last_seen_ms 미갱신 | store.rs:613, mobile.rs:1108 | 수정 안 함 — 접속 기록 표시에만 영향 |
-| 모바일 터미널 중복 인증 요청 | mobile_pwa.rs:160 | 수정 안 함 — UX 문제이나 보안 무관 |
+### 중간(Medium) — 수정 안 함
 
-## 판정
+| # | 항목 | 이유 |
+|---|------|------|
+| M1 | **복원 실패가 호출자에게 전달되지 않음** (Codex 지적) | H-rv2와 동일 이유 |
+| M2 | **`cat-file -e HEAD:<path>` 분류 불완전** | H4 해결 시 분류 자체가 불필요해짐. H4와 함께 처리 |
+| M3 | **동시 작업 경쟁 조건** | Lmux는 단일 사용자 앱으로 복수 에이전트가 동시에 같은 저장소에 커밋하는 케이스가 UI 설계상 발생하지 않음 |
+| M-rv2 | **`partition`에서 N번 프로세스 실행 성능** (rust-reviewer 지적) | `git cat-file --batch` 사용으로 개선 가능하지만 복잡도 증가. 현재 실제 사용에서 대규모 staged 파일 커밋은 드물어 성능 문제 미발생 |
+| M-rv3 | **`git add` 비원자성** (rust-reviewer 지적) | 선택 파일 중 일부 성공 후 에러 시 부분 staged 가능. M2(staged 변경 보존)와 함께 H4 태스크에서 처리 |
 
-9단계 산출물(README.md, LICENSE, .github/workflows/ci.yml)에 대한 Codex 검증: **PASS** (5회 완료).
+### 낮음(Low) — 수정 안 함
 
-전체 종합 검토에서 발견된 높음·중간 항목은 모두 1~8단계의 기존 known issue이며, 각 단계 리뷰 문서(`stage-1.md` ~ `stage-8.md`)에 이미 기록되어 있다. 9단계에서 새로 도입된 버그는 없다.
+| # | 항목 | 이유 |
+|---|------|------|
+| L1 | `.output()` 오류를 `false`로 삼킴 | git 실행 불가 시 이후 커밋도 실패하므로 추가 전파 불필요 |
+| L2 | 성공 경로 `if !to_restore.is_empty()` 가드 중복 | **수정 완료** (Medium #M-rv1 처리) |
+| L3 | `reset_out` 실패 시 복원 불필요 | 현재 동작이 올바름 |
+| L-rv1 | `HEAD:{f}` 경로 내 개행 문자 미검증 | NUL-구분 `git diff --cached -z` 출력에서 왔으므로 개행 포함 불가. 추가 검증 불필요 |
+| L-rv2 | `Vec<&String>` → `Vec<&str>` 관용적 개선 | 동작에 영향 없음. 현재 코드 유지 |
+
+---
+
+## 최종 테스트 결과
+
+| 항목 | 결과 |
+|------|------|
+| Rust 단위 테스트 (`cargo test --lib`) | **169/169 통과** |
+| 프론트엔드 Vitest (`npm test -- --run`) | **77/77 통과** |
+| 신규: `git_commit_errors_during_revert_in_progress` | 통과 |
+| 신규: `git_commit_restores_staged_when_commit_hook_rejects` | 통과 |
+| 신규: `git_commit_handles_bracket_in_filename` | 통과 |
+
+---
+
+## 변경된 파일
+
+- `src-tauri/src/changes.rs`
+  - `restore_staged_after_reset` 헬퍼 함수 추가
+  - `git_commit`: `REVERT_HEAD` 차단, `--literal-pathspecs` 전역 옵션, 에러 경로 복원 호출, 성공 경로 is_empty 가드 제거
+
+---
+
+## 미결 과제 (별도 태스크)
+
+1. **staged 변경 완전 보존** — `git update-index --cacheinfo` 또는 `GIT_INDEX_FILE` 임시 인덱스로 미선택 파일의 staged 변경을 그대로 보존
+2. **UI 경고** — `ChangesPanel.tsx`에 "미선택 staged 변경은 보존되지 않습니다" 경고 추가

@@ -238,13 +238,116 @@ pub async fn git_diff_file(project_path: &str, rel_path: &str) -> anyhow::Result
     Ok(s)
 }
 
+/// reset HEAD로 임시 언스테이지된 파일들을 staged 상태로 복원.
+/// HEAD에 있는 파일: git restore --staged (작업트리 불변)
+/// HEAD에 없는 새 파일: git add (작업트리 내용으로 복원)
+/// 에러는 경고로만 처리해 호출자에게 전파하지 않는다.
+fn restore_staged_after_reset(project_path: &str, to_restore: &[String]) {
+    let (in_head, new_files): (Vec<&String>, Vec<&String>) =
+        to_restore.iter().partition(|f| {
+            Command::new("git")
+                .args(["-C", project_path, "cat-file", "-e", &format!("HEAD:{f}")])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        });
+    if !in_head.is_empty() {
+        let mut args: Vec<&str> =
+            vec!["--literal-pathspecs", "-C", project_path, "restore", "--staged", "--"];
+        for f in &in_head {
+            args.push(f.as_str());
+        }
+        if let Ok(out) = Command::new("git").args(&args).output() {
+            if !out.status.success() {
+                eprintln!("staged 복원 경고: {}", String::from_utf8_lossy(&out.stderr));
+            }
+        }
+    }
+    if !new_files.is_empty() {
+        let mut args: Vec<&str> =
+            vec!["--literal-pathspecs", "-C", project_path, "add", "--"];
+        for f in &new_files {
+            args.push(f.as_str());
+        }
+        if let Ok(out) = Command::new("git").args(&args).output() {
+            if !out.status.success() {
+                eprintln!(
+                    "staged 복원(신규 파일) 경고: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
+    }
+}
+
 pub async fn git_commit(
     project_path: &str,
     files: &[String],
     message: &str,
 ) -> anyhow::Result<String> {
-    // 먼저 지정 파일을 스테이징
-    let mut add_args = vec!["-C", project_path, "add", "--"];
+    // 병합/cherry-pick/revert 중에는 선택 커밋이 의도치 않게 완료할 수 있으므로 차단
+    for in_progress_ref in &["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+        let active = Command::new("git")
+            .args(["-C", project_path, "rev-parse", "--verify", in_progress_ref])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if active {
+            return Err(anyhow::anyhow!(
+                "병합/cherry-pick/revert 중에는 선택 커밋을 사용할 수 없습니다. 완료한 뒤 다시 시도하세요."
+            ));
+        }
+    }
+    // -z: NUL 구분, --no-renames: rename을 삭제+추가로 분리해 두 경로 모두 반환
+    let staged_out = Command::new("git")
+        .args(["-C", project_path, "diff", "--cached", "--name-only", "--no-renames", "-z"])
+        .output()
+        .map_err(|e| anyhow::anyhow!("git 실행 오류: {e}"))?;
+    if !staged_out.status.success() {
+        return Err(anyhow::anyhow!(
+            "git diff --cached 오류: {}",
+            String::from_utf8_lossy(&staged_out.stderr)
+        ));
+    }
+    let staged_text = String::from_utf8_lossy(&staged_out.stdout).into_owned();
+    let selected_set: HashSet<&str> = files.iter().map(|f| f.as_str()).collect();
+    // NUL 구분으로 파싱해서 경로를 정확히 비교
+    let to_restore: Vec<String> = staged_text
+        .split('\0')
+        .filter(|l| !l.is_empty() && !selected_set.contains(*l))
+        .map(|l| l.to_string())
+        .collect();
+    if !to_restore.is_empty() {
+        // HEAD 없는 첫 커밋에서는 reset HEAD가 불가 → 선택 파일만 커밋할 수 없으므로 에러
+        let has_head = Command::new("git")
+            .args(["-C", project_path, "rev-parse", "--verify", "HEAD"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !has_head {
+            return Err(anyhow::anyhow!(
+                "첫 커밋에서 선택하지 않은 staged 파일이 있습니다: {}",
+                to_restore.join(", ")
+            ));
+        }
+        let mut reset_args: Vec<&str> =
+            vec!["--literal-pathspecs", "-C", project_path, "reset", "HEAD", "--"];
+        for f in &to_restore {
+            reset_args.push(f.as_str());
+        }
+        let reset_out = Command::new("git")
+            .args(&reset_args)
+            .output()
+            .map_err(|e| anyhow::anyhow!("git 실행 오류: {e}"))?;
+        if !reset_out.status.success() {
+            return Err(anyhow::anyhow!(
+                "git reset 오류: {}",
+                String::from_utf8_lossy(&reset_out.stderr)
+            ));
+        }
+    }
+    // 선택 파일 스테이징
+    let mut add_args = vec!["--literal-pathspecs", "-C", project_path, "add", "--"];
     for f in files {
         add_args.push(f.as_str());
     }
@@ -253,21 +356,28 @@ pub async fn git_commit(
         .output()
         .map_err(|e| anyhow::anyhow!("git 실행 오류: {e}"))?;
     if !add_out.status.success() {
+        // add 실패 시 언스테이지된 파일 복원 후 에러 반환
+        restore_staged_after_reset(project_path, &to_restore);
         return Err(anyhow::anyhow!(
             "git add 오류: {}",
             String::from_utf8_lossy(&add_out.stderr)
         ));
     }
+    // 커밋
     let output = Command::new("git")
         .args(["-C", project_path, "commit", "-m", message])
         .output()
         .map_err(|e| anyhow::anyhow!("git 실행 오류: {e}"))?;
     if !output.status.success() {
+        // 커밋 실패(훅 거부 등) 시 언스테이지된 파일 복원 후 에러 반환
+        restore_staged_after_reset(project_path, &to_restore);
         return Err(anyhow::anyhow!(
             "git commit 오류: {}",
             String::from_utf8_lossy(&output.stderr)
         ));
     }
+    // 커밋 성공 후 임시 언스테이지된 파일 복원 (to_restore가 비어 있으면 no-op)
+    restore_staged_after_reset(project_path, &to_restore);
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -498,5 +608,266 @@ mod tests {
         ft.track("s2", "/proj/b.rs");
         let c = ft.conflicts("s1", "/proj");
         assert!(c.is_empty());
+    }
+
+    // --- git_commit selective staging ---
+
+    #[test]
+    fn git_commit_errors_during_revert_in_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        Command::new("git").args(["-C", path, "init"]).output().unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.email", "t@t.com"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.name", "Test"])
+            .output()
+            .unwrap();
+        std::fs::write(format!("{path}/file.txt"), "content").unwrap();
+        Command::new("git").args(["-C", path, "add", "file.txt"]).output().unwrap();
+        Command::new("git").args(["-C", path, "commit", "-m", "init"]).output().unwrap();
+        std::fs::write(
+            format!("{path}/.git/REVERT_HEAD"),
+            "0000000000000000000000000000000000000000",
+        )
+        .unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result = rt.block_on(git_commit(path, &["file.txt".to_string()], "revert commit"));
+        assert!(result.is_err(), "must error during revert");
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("병합"), "error must mention revert/merge, got: {err}");
+    }
+
+    #[test]
+    fn git_commit_restores_staged_when_commit_hook_rejects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        Command::new("git").args(["-C", path, "init"]).output().unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.email", "t@t.com"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.name", "Test"])
+            .output()
+            .unwrap();
+        // 초기 커밋
+        std::fs::write(format!("{path}/init.txt"), "init").unwrap();
+        Command::new("git").args(["-C", path, "add", "init.txt"]).output().unwrap();
+        Command::new("git").args(["-C", path, "commit", "-m", "init"]).output().unwrap();
+        // 테스트 파일
+        std::fs::write(format!("{path}/selected.txt"), "sel").unwrap();
+        std::fs::write(format!("{path}/other.txt"), "oth").unwrap();
+        // other.txt 미리 staged
+        Command::new("git").args(["-C", path, "add", "other.txt"]).output().unwrap();
+        // pre-commit 훅으로 항상 실패
+        let hooks_dir = format!("{path}/.git/hooks");
+        std::fs::write(format!("{hooks_dir}/pre-commit"), "#!/bin/sh\nexit 1").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                format!("{hooks_dir}/pre-commit"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result =
+            rt.block_on(git_commit(path, &["selected.txt".to_string()], "hook rejected"));
+        assert!(result.is_err(), "must fail when pre-commit hook rejects");
+        // 커밋 실패 후 other.txt 는 staged 상태로 복원돼야 한다
+        let staged_out = Command::new("git")
+            .args(["-C", path, "diff", "--cached", "--name-only"])
+            .output()
+            .unwrap();
+        let staged = String::from_utf8_lossy(&staged_out.stdout);
+        assert!(
+            staged.contains("other.txt"),
+            "other.txt must be re-staged after failed commit, got: {staged}"
+        );
+    }
+
+    #[test]
+    fn git_commit_errors_during_cherry_pick_in_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        Command::new("git").args(["-C", path, "init"]).output().unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.email", "t@t.com"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.name", "Test"])
+            .output()
+            .unwrap();
+        std::fs::write(format!("{path}/file.txt"), "content").unwrap();
+        Command::new("git").args(["-C", path, "add", "file.txt"]).output().unwrap();
+        Command::new("git").args(["-C", path, "commit", "-m", "init"]).output().unwrap();
+        // CHERRY_PICK_HEAD 파일 생성으로 cherry-pick 중 상태 시뮬레이션
+        std::fs::write(
+            format!("{path}/.git/CHERRY_PICK_HEAD"),
+            "0000000000000000000000000000000000000000",
+        )
+        .unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result = rt.block_on(git_commit(path, &["file.txt".to_string()], "cherry commit"));
+        assert!(result.is_err(), "must error during cherry-pick");
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("병합"), "error must mention merge/cherry-pick, got: {err}");
+    }
+
+    #[test]
+    fn git_commit_errors_during_merge_in_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        Command::new("git").args(["-C", path, "init"]).output().unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.email", "t@t.com"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.name", "Test"])
+            .output()
+            .unwrap();
+        std::fs::write(format!("{path}/file.txt"), "content").unwrap();
+        Command::new("git").args(["-C", path, "add", "file.txt"]).output().unwrap();
+        Command::new("git").args(["-C", path, "commit", "-m", "init"]).output().unwrap();
+        // MERGE_HEAD 파일을 직접 생성해 병합 중 상태를 시뮬레이션
+        std::fs::write(format!("{path}/.git/MERGE_HEAD"), "0000000000000000000000000000000000000000")
+            .unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result = rt.block_on(git_commit(path, &["file.txt".to_string()], "merge commit"));
+        assert!(result.is_err(), "must error during merge in progress");
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("병합"), "error must mention merge, got: {err}");
+    }
+
+    #[test]
+    fn git_commit_errors_on_first_commit_with_extra_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        Command::new("git").args(["-C", path, "init"]).output().unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.email", "t@t.com"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.name", "Test"])
+            .output()
+            .unwrap();
+        std::fs::write(format!("{path}/selected.txt"), "sel").unwrap();
+        std::fs::write(format!("{path}/other.txt"), "oth").unwrap();
+        Command::new("git")
+            .args(["-C", path, "add", "selected.txt", "other.txt"])
+            .output()
+            .unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result =
+            rt.block_on(git_commit(path, &["selected.txt".to_string()], "first commit"));
+        assert!(result.is_err(), "must error when unselected files staged on first commit");
+    }
+
+    #[test]
+    fn git_commit_does_not_include_pre_staged_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        Command::new("git").args(["-C", path, "init"]).output().unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.email", "t@t.com"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.name", "Test"])
+            .output()
+            .unwrap();
+        // 초기 커밋 (git diff --cached 베이스 확보)
+        std::fs::write(format!("{path}/init.txt"), "init").unwrap();
+        Command::new("git").args(["-C", path, "add", "init.txt"]).output().unwrap();
+        Command::new("git").args(["-C", path, "commit", "-m", "init"]).output().unwrap();
+        // 테스트 파일 생성
+        std::fs::write(format!("{path}/selected.txt"), "sel").unwrap();
+        std::fs::write(format!("{path}/other.txt"), "oth").unwrap();
+        // other.txt 먼저 스테이징 (외부 git add 시뮬레이션)
+        Command::new("git").args(["-C", path, "add", "other.txt"]).output().unwrap();
+        // selected.txt 만 커밋
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(git_commit(path, &["selected.txt".to_string()], "selective commit"))
+            .unwrap();
+        // other.txt 는 커밋 후에도 staged 상태여야 한다
+        let staged_out = Command::new("git")
+            .args(["-C", path, "diff", "--cached", "--name-only"])
+            .output()
+            .unwrap();
+        let staged = String::from_utf8_lossy(&staged_out.stdout);
+        assert!(
+            staged.contains("other.txt"),
+            "other.txt must remain staged after selective commit, got: {staged}"
+        );
+        // selected.txt 는 HEAD 에 포함돼야 한다
+        let show_out = Command::new("git")
+            .args(["-C", path, "show", "--name-only", "--format=", "HEAD"])
+            .output()
+            .unwrap();
+        let committed = String::from_utf8_lossy(&show_out.stdout);
+        assert!(
+            committed.contains("selected.txt"),
+            "selected.txt must be in HEAD commit"
+        );
+        assert!(
+            !committed.contains("other.txt"),
+            "other.txt must NOT be in HEAD commit"
+        );
+    }
+
+    #[test]
+    fn git_commit_handles_bracket_in_filename() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        Command::new("git").args(["-C", path, "init"]).output().unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.email", "t@t.com"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", path, "config", "user.name", "Test"])
+            .output()
+            .unwrap();
+        std::fs::write(format!("{path}/init.txt"), "init").unwrap();
+        Command::new("git").args(["-C", path, "add", "init.txt"]).output().unwrap();
+        Command::new("git").args(["-C", path, "commit", "-m", "init"]).output().unwrap();
+        // glob 메타문자가 포함된 파일명과 glob 매칭 후보 모두 생성
+        // --literal-pathspecs 없으면 "a[1].txt" pathspec이 "a1.txt"에 매칭되어 의도치 않은 커밋 발생
+        std::fs::write(format!("{path}/a[1].txt"), "bracket").unwrap();
+        std::fs::write(format!("{path}/a1.txt"), "a1content").unwrap();
+        std::fs::write(format!("{path}/other.txt"), "other").unwrap();
+        Command::new("git").args(["-C", path, "add", "other.txt"]).output().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result =
+            rt.block_on(git_commit(path, &["a[1].txt".to_string()], "bracket commit"));
+        assert!(result.is_ok(), "must succeed with bracket filename: {:?}", result);
+        // a[1].txt 만 커밋됐는지 확인 (a1.txt 는 미포함)
+        let show_out = Command::new("git")
+            .args(["-C", path, "show", "--name-only", "--format=", "HEAD"])
+            .output()
+            .unwrap();
+        let committed = String::from_utf8_lossy(&show_out.stdout);
+        assert!(
+            committed.contains("a[1].txt"),
+            "a[1].txt must be in HEAD commit, got: {committed}"
+        );
+        assert!(
+            !committed.contains("a1.txt"),
+            "a1.txt must NOT be in HEAD commit (literal-pathspecs), got: {committed}"
+        );
+        // other.txt 는 staged 상태 유지
+        let staged_out = Command::new("git")
+            .args(["-C", path, "diff", "--cached", "--name-only"])
+            .output()
+            .unwrap();
+        let staged = String::from_utf8_lossy(&staged_out.stdout);
+        assert!(staged.contains("other.txt"), "other.txt must still be staged, got: {staged}");
     }
 }
