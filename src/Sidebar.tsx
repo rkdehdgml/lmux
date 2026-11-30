@@ -1,6 +1,6 @@
 import type { CSSProperties, PointerEvent } from "react";
 import type { Project, SessionRecord, Shell, StoredState } from "./api";
-import { CloseIcon, FolderIcon, PlusIcon } from "./icons";
+import { CloseIcon, FolderIcon, PlusIcon, TrashIcon } from "./icons";
 import { KindBadge } from "./KindBadge";
 import {
   contextColor,
@@ -32,6 +32,7 @@ type Props = {
   onAddProject: () => void;
   onNewSession: (projectId?: string) => void;
   onRemoveProject: (project: Project) => void;
+  onDeleteSession: (session: SessionRecord) => void;
 };
 
 export function shellName(shells: Shell[], id: string) {
@@ -63,7 +64,7 @@ export function Sidebar(props: Props) {
               </button>
               <button
                 className="btn ghost icon-btn quiet"
-                aria-label={`${project.name} 등록 해제`}
+                aria-label={`${project.name} 프로젝트 삭제`}
                 onClick={() => props.onRemoveProject(project)}
               >
                 <CloseIcon />
@@ -80,40 +81,54 @@ export function Sidebar(props: Props) {
               const shown = visible.includes(session.id);
               const subText = hookStatusText(live) ?? statusText(runs[session.id]);
               return (
-                <button
+                <div
                   key={session.id}
-                  className={`sess ${shown ? "on" : ""} ${props.dragging === session.id ? "dragged" : ""}`}
-                  aria-current={session.id === selected ? "true" : undefined}
-                  onClick={() => props.onSelect(session)}
-                  onPointerDown={props.onDragStart(session.id)}
+                  className={`sess-wrap${shown ? " on" : ""}${props.dragging === session.id ? " dragged" : ""}`}
                 >
-                  <span className={`dot ${dotClass}`} />
-                  <span className="sess-text">
-                    <span className="sess-name">{session.name}</span>
-                    <span className="sess-sub muted">
-                      {props.dragging === session.id ? (
-                        "끌어서 패널에 놓기"
-                      ) : (
-                        <>
-                          {subText} ·{" "}
-                          {props.places[session.id] ??
-                            (status === "running" && !shown ? "숨김" : shellName(shells, session.shell))}
-                        </>
+                  <button
+                    className="sess"
+                    aria-current={session.id === selected ? "true" : undefined}
+                    onClick={() => props.onSelect(session)}
+                    onPointerDown={props.onDragStart(session.id)}
+                  >
+                    <span className={`dot ${dotClass}`} />
+                    <span className="sess-text">
+                      <span className="sess-name">{session.name}</span>
+                      <span className="sess-sub muted">
+                        {props.dragging === session.id ? (
+                          "끌어서 패널에 놓기"
+                        ) : (
+                          <>
+                            {subText} ·{" "}
+                            {props.places[session.id] ??
+                              (status === "running" && !shown ? "숨김" : shellName(shells, session.shell))}
+                          </>
+                        )}
+                      </span>
+                      {ctx !== undefined && pct !== undefined && (
+                        <span className="sess-ctx">
+                          <span
+                            className={`ctx-bar ctx-${contextColor(pct)}`}
+                            style={{ "--pct": `${pct}%` } as CSSProperties}
+                          />
+                          <span className={`ctx-pct ctx-${contextColor(pct)}`}>
+                            {pct}%{ctx.estimated && " 추정"}
+                          </span>
+                        </span>
                       )}
                     </span>
-                    {ctx !== undefined && pct !== undefined && (
-                      <span className="sess-ctx">
-                        <span
-                          className={`ctx-bar ctx-${contextColor(pct)}`}
-                          style={{ "--pct": `${pct}%` } as CSSProperties}
-                        />
-                        <span className={`ctx-pct ctx-${contextColor(pct)}`}>
-                          {pct}%{ctx.estimated && " 추정"}
-                        </span>
-                      </span>
-                    )}
-                  </span>
-                </button>
+                  </button>
+                  <button
+                    className="btn ghost icon-btn quiet sess-del"
+                    aria-label={`${session.name} 세션 삭제`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onDeleteSession(session);
+                    }}
+                  >
+                    <TrashIcon />
+                  </button>
+                </div>
               );
             })}
           </div>

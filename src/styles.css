@@ -18,6 +18,13 @@
   color-scheme: dark;
 }
 
+[data-theme="light"] .topbar { border-bottom-color: #d8dae0; }
+[data-theme="light"] .sess-wrap.on { background: #e4ebf8; }
+[data-theme="light"] .sess-wrap.dragged {
+  background: #e8ebf0;
+  box-shadow: 0 10px 28px #00000020, inset 0 0 0 1.5px var(--working);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -94,6 +101,7 @@ body {
   align-items: center;
   gap: 14px;
   padding: 0 16px;
+  border-bottom: 1px solid #191e28;
 }
 .brand {
   display: flex;
@@ -123,7 +131,7 @@ body {
   min-height: 0;
   display: flex;
   gap: 10px;
-  padding: 0 10px 10px;
+  padding: 10px;
 }
 .main {
   flex: 1;
@@ -864,6 +872,32 @@ body.dragging * {
   box-shadow:
     0 10px 28px #000000a0,
     inset 0 0 0 1.5px var(--working);
+}
+/* 세션 행 wrapper — hover·on·dragged 상태를 여기서 처리 */
+.sess-wrap {
+  display: flex;
+  align-items: center;
+  border-radius: 9px;
+}
+.sess-wrap:hover { background: var(--surface-2); }
+.sess-wrap.on { background: #1c2130; }
+.sess-wrap.dragged {
+  background: #262c38;
+  box-shadow: 0 10px 28px #000000a0, inset 0 0 0 1.5px var(--working);
+}
+/* inner button fills remaining width; suppress its own hover bg */
+.sess-wrap .sess { flex: 1; min-width: 0; }
+.sess-wrap .sess:hover { background: transparent; }
+/* 삭제 버튼: 호버 시에만 노출 */
+.sess-del {
+  opacity: 0;
+  flex: none;
+  padding: 4px 6px;
+  margin-right: 4px;
+}
+.sess-wrap:hover .sess-del,
+.sess-del:focus-visible {
+  opacity: 1;
 }
 .side-note {
   margin: 0;

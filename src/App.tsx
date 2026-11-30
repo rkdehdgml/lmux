@@ -453,6 +453,7 @@ export default function App() {
           onAddProject={() => setModal({ type: "project" })}
           onNewSession={(projectId) => setModal({ type: "session", projectId })}
           onRemoveProject={(project) => setModal({ type: "remove-project", project })}
+          onDeleteSession={(session) => setModal({ type: "delete-session", session })}
         />
         <main className="main">
           <LayoutBar
@@ -562,9 +563,9 @@ export default function App() {
       )}
       {modal?.type === "remove-project" && (
         <Dialog
-          title="프로젝트 등록 해제"
-          description={`"${modal.project.name}"과 그 세션을 목록에서 지우고 셸을 끝내요. 폴더의 파일은 지우지 않아요.`}
-          submit="등록 해제"
+          title="프로젝트 삭제"
+          description={`"${modal.project.name}"과 그 세션을 목록에서 지워요. 폴더의 파일은 건드리지 않아요.`}
+          submit="삭제"
           danger
           onClose={close}
           onSubmit={async () => {
