@@ -1,12 +1,32 @@
 # 다른 PC에서 이어서 작업하기
 
-## 지금 상태 (2026-11-27)
-- **1단계 통과**(창 + PowerShell 패널). Codex 6차에서 높음 0·중간 0.
-- **2단계 통과**(셸 프로필, 프로젝트 등록, 사이드바, 다중 세션, JSON 저장). Codex 7차에서 높음 0·중간 0.
-- **3단계 통과**(화면 분할). Codex·Claude 검토 최종 높음 0·중간 0.
-- **4단계는 설계·계획까지 끝남, 구현 전.** 설계 `docs/superpowers/specs/2026-11-27-stage-4-design.md`, 계획 `docs/superpowers/plans/2026-11-27-stage-4.md`(Task 0부터), 결정 D43~D51. 이 프로젝트에서 쓰는 스킬·플러그인은 `docs/tooling.md`.
-- 4단계 주의: Lmux 세션 안에서는 사용자 `statusLine`이 가려진다(사용자는 쓰지 않음). 계획서 Task 0은 실제 Claude를 한 번 실행하므로 사용자 확인이 필요하다.
-- 진행 기록 `docs/progress.md`, 결정 `docs/decisions.md`, 검토 기록 `docs/reviews/`.
+## 지금 상태 (2026-11-30 갱신)
+- **1~9단계 구현 완료**(4~9단계는 다른 세션에서 구현해 푸시). 2026-11-30 작업은 아래 커밋에 있다.
+  - `60f70a3` Claude 구독 한도 표시(statusLine `rate_limits`), 훅 URL에 이벤트명, 사이드바 프로젝트→세션 트리, 아이콘 교체, ACL 누락 수정
+  - `efcfa2b` 트레이 아이콘 중복 제거, 터미널 이미지 붙여넣기(Alt+V)
+- 결정 기록은 `docs/decisions.md` D52~D57. 단계별 진행은 `docs/progress.md`.
+- 검증 상태: vitest 83개, cargo test 190개 통과. 실제 앱 e2e(`scripts/e2e/stage-4.sh`가 stage-2·3을 이어서 실행, `paste-image.sh`)는 통과했으나 **stage-3은 PC 부하가 있으면 간헐적으로 실패**한다(타이밍). 실패하면 Lmux가 모두 꺼져 있는지 확인하고 다시 돌린다.
+
+## 다음 작업 (노트북에서)
+### A. 에이전트 제어 CLI `lmuxctl` — 설계 승인 대기
+- 설계: `docs/superpowers/specs/2026-11-30-agent-control-cli-design.md`(빌더 검토 반영 완료, **사용자 승인 전**).
+- 목적: 분할 화면 왼쪽 Claude가 오른쪽 Codex(또는 숨김 Codex)를 찾아 지시·화면 읽기·완료 대기. Orca CLI 스킬과 같은 흐름을 Lmux 안에서.
+- 정해진 것: 방식 A(로컬 서버 + 동봉 CLI + 스킬), **지시는 확인 창 없이 자동 전송**, 대상 세션이 없으면 **숨김 세션으로 자동 생성**(사용자 결정 2026-11-30).
+- **사용자에게 아직 못 받은 답 2가지**(설계서 11절): (1) 일반 셸에서 직접 `codex`를 친 세션도 제어 대상으로 칠지(권장: 제외) (2) 실제 Codex를 한두 번 실행해 승인 화면 패턴을 확인해도 되는지(읽기 전용 샌드박스로).
+- 순서: 위 두 질문 답 받기 → 설계서 승인 → `superpowers:writing-plans`로 계획 → 구현(스킬 활용) → 실제 앱·설치본 검증 → Codex 교차검증(높음·중간 0까지) → 기록.
+
+### B. 프로젝트·세션 이름 수정 (요청 2026-11-30, 미구현)
+- 지금은 프로젝트·세션 이름을 바꿀 수 없다(사이드바에 수정 단추 없음). **이름만이라도** 바꿀 수 있게 한다.
+- 범위(제안): 프로젝트 이름 변경, 세션 이름 변경. 폴더 경로·셸·에이전트 변경은 이번에 넣지 않는다.
+- 만들 곳: `src-tauri/src/store.rs`에 이름 변경 함수(빈 이름·너무 긴 이름·중복 규칙 검증, 저장 실패 시 메모리 롤백 — 기존 `a_failed_save_leaves_memory_unchanged` 방식), `lib.rs`에 명령 2개(`project_rename`, `session_rename`).
+  **새 명령은 `lib.rs` 핸들러·`build.rs` COMMANDS·`capabilities/default.json`에 모두 넣어야 한다**(빠지면 실행 중 "not allowed by ACL". `command_permission_tests`가 잡아 준다). UI는 `src/Sidebar.tsx`(이름 두 번 클릭 또는 연필 단추 → 입력칸, Enter 저장·Esc 취소)와 `src/api.ts`.
+- 같은 이름의 세션이 훅 상태(`HookEntry.name`)에도 복사돼 있으니 이름을 바꾸면 거기도 갱신한다.
+- 확인: 단위 테스트 + 실제 앱에서 이름 변경 후 재시작해도 유지되는지(e2e 한 줄 추가).
+
+## Claude Code에서 이어가기 (노트북용 프롬프트)
+프로젝트 폴더에서 `claude`를 실행하고 이렇게 요청한다.
+
+> CLAUDE.md, docs/handoff.md, docs/progress.md, docs/decisions.md를 읽고, docs/superpowers/specs/2026-11-30-agent-control-cli-design.md도 읽어줘. 먼저 handoff.md의 "다음 작업 B(이름 수정)"을 superpowers 스킬로 구현·테스트·실제 앱 확인까지 해줘. 그다음 "다음 작업 A"의 설계서 11절 질문 2가지를 나에게 물어보고, 내가 답하고 설계서를 승인하면 writing-plans로 넘어가. git 명령은 내가 지시할 때만 써.
 
 ## 노트북 준비물
 Windows 11 기준. 괄호는 이 작업을 한 PC에서 확인한 버전이다.
@@ -41,11 +61,6 @@ bash scripts/e2e/stage-3.sh    # 3단계 확인(실행 중 창을 건드리지 �
 bash scripts/e2e/stage-2.sh    # 선택, Git Bash에서. 실행 중에는 앱 창을 건드리지 않는다
 ```
 첫 Rust 빌드는 몇 분 걸린다. 2026-11-27에 소스만 빈 폴더에 풀어 `npm ci`·`npm run build`·`npm test`·`cargo test`가 통과하는 것을 확인했다(같은 PC, 설치된 도구와 내려받은 패키지 캐시를 사용). 릴리스 빌드는 원래 폴더에서만 확인했고, 개발 모드(`npm run tauri dev`)는 아직 확인하지 않았다.
-
-## Claude Code에서 이어가기
-프로젝트 폴더에서 `claude`를 실행하고 이렇게 요청한다.
-
-> CLAUDE.md, docs/handoff.md, docs/progress.md, docs/decisions.md, docs/spec.md를 읽고 4단계 계획서(docs/superpowers/plans/2026-11-27-stage-4.md)의 Task 0부터 이어서 진행해줘. docs/tooling.md의 스킬을 설치해 두었는지 먼저 확인하고, superpowers 스킬을 활용하고, Codex 검토는 높음·중간이 없을 때까지 반복해.
 
 ## git에 담기지 않는 것
 - **Claude의 대화 기록과 메모리.** 필요한 규칙은 `CLAUDE.md`와 `docs/decisions.md`에 옮겨 두었다.
