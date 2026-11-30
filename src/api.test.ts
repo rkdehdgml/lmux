@@ -1,28 +1,22 @@
-import { describe, test, expect } from "vitest";
-import type { ChangeSummary } from "./api";
+import { test, expect } from "vitest";
+import { type MobileDevice, type MobileStatus, type MobilePermission } from "./api";
 
-describe("ChangeSummary type", () => {
-  test("accepts valid svn summary", () => {
-    const s: ChangeSummary = {
-      kind: "svn",
-      revision: "trunk @ r100",
-      branch: null,
-      files: [],
-      addCount: 0,
-      delCount: 0,
-    };
-    expect(s.kind).toBe("svn");
-  });
+test("MobilePermission values are view or input", () => {
+  const p: MobilePermission = "view";
+  expect(["view", "input"]).toContain(p);
+});
 
-  test("accepts valid git summary", () => {
-    const s: ChangeSummary = {
-      kind: "git",
-      revision: null,
-      branch: "main",
-      files: [],
-      addCount: 1,
-      delCount: 2,
-    };
-    expect(s.branch).toBe("main");
-  });
+test("MobileDevice has required fields", () => {
+  const d: MobileDevice = {
+    id: "x", name: "test", tokenHash: "hash",
+    permission: "input", registeredMs: 0, lastSeenMs: 0,
+  };
+  expect(d.permission).toBe("input");
+});
+
+test("MobileStatus serverRunning defaults false shape", () => {
+  const s: MobileStatus = {
+    serverRunning: false, ip: null, port: 7420, tlsOk: false, hostname: null,
+  };
+  expect(s.port).toBe(7420);
 });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { vi, test, expect, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import SettingsPanel from "./SettingsPanel";
 import { DEFAULT_SETTINGS } from "./api";
 
@@ -16,6 +16,14 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: vi.fn().mockReturnValue({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }),
+  });
 });
 
 afterEach(() => {
@@ -32,4 +40,28 @@ test("renders settings nav items", async () => {
 test("renders initial screen heading", async () => {
   render(<SettingsPanel onClose={() => {}} />);
   expect(screen.getByRole("heading", { name: "셸 프로필" })).toBeTruthy();
+});
+
+test("mobile nav item is present", async () => {
+  render(<SettingsPanel onClose={() => {}} />);
+  expect(await screen.findByRole("button", { name: /모바일/i })).toBeTruthy();
+});
+
+test("renders mobile tab content when initialTab is mobile", async () => {
+  render(<SettingsPanel onClose={() => {}} initialTab="mobile" />);
+  expect(await screen.findByRole("heading", { level: 2, name: /모바일/ })).toBeTruthy();
+});
+
+test("save button shows saved-ok feedback after successful save", async () => {
+  render(<SettingsPanel onClose={() => {}} />);
+
+  const saveBtn = screen.getByRole("button", { name: "저장" });
+  fireEvent.click(saveBtn);
+
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "저장됨 ✓" })).toBeTruthy();
+  });
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "저장됨 ✓" }).className).toContain("saved-ok");
+  });
 });

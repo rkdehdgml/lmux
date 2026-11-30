@@ -64,18 +64,17 @@ npm test
 
 ### 모바일 접속 설정
 
-> **현재 상태:** 모바일 HTTP 서버와 PWA(터미널·파일·알림)는 구현되어 있습니다.  
-> 데스크톱 UI의 모바일 관리 탭(서버 시작·QR 표시·기기 승인)은 현재 개발 중이므로, 아래 절차 대신 Tauri 명령(모바일 탭 추가 예정)이 필요합니다.
+> **현재 상태:** 모바일 HTTP 서버와 PWA는 구현되어 있으나, Rust 서버의 TLS 통합이 아직 미완성이어서 QR 코드가 표시되지 않습니다. TLS 통합이 완성되면 아래 절차를 사용할 수 있습니다.
 
-**예정된 사용 절차 (데스크톱 모바일 탭 완성 후):**
+**예정 절차 (TLS 통합 완성 후):**
 1. PC와 모바일 기기를 모두 같은 Tailscale 계정에 연결합니다.
-2. Lmux 설정 → **모바일** 탭에서 서버를 시작합니다.
-3. 화면의 QR 코드를 모바일 기기의 카메라로 스캔합니다.
-4. 모바일 화면에 6자리 코드가 표시되면, PC에서 승인하여 페어링을 완료합니다.
+2. `tailscale cert <호스트명>`으로 TLS 인증서를 발급합니다.
+3. Lmux 설정 → **모바일** 탭에서 서버를 시작합니다.
+4. 화면의 QR 코드를 모바일 기기의 카메라로 스캔합니다.
+5. 모바일 화면에 6자리 코드가 표시되면, PC 화면의 코드와 일치하는지 확인한 뒤 PC에서 **승인** 버튼을 눌러 페어링을 완료합니다.
 
 **참고 사항:**
 - 모바일 서버는 Tailscale 100.64.0.0/10 대역에서만 접속을 허용합니다.
-- 현재 HTTP(암호화는 Tailscale 터널에 의존)로 접속하므로, 브라우저에서 서비스 워커 등록이 제한될 수 있습니다.
 - 터미널 입력 권한은 신뢰하는 기기에만 부여하세요.
 
 ### 라이선스
@@ -128,6 +127,28 @@ npm install
 npm run tauri dev    # dev server with hot reload
 npm run tauri build  # production build + NSIS installer
 ```
+
+### Testing
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml --lib
+npm test
+```
+
+### Mobile Setup
+
+> **Current status:** The mobile HTTP server and PWA are implemented, but TLS integration in the Rust server is not yet complete, so the QR code is not displayed. The pairing flow will be available once TLS support is added.
+
+**Planned flow (once TLS integration is complete):**
+1. Connect both PC and mobile device to the same Tailscale account.
+2. Issue a TLS certificate with `tailscale cert <hostname>`.
+3. Start the server from Lmux Settings → **Mobile** tab.
+4. Scan the QR code on screen with your mobile camera.
+5. When a 6-digit code appears on the mobile screen, verify it matches the code shown on the PC, then click **Approve** to complete pairing.
+
+**Notes:**
+- The mobile server only accepts connections from Tailscale 100.64.0.0/10 addresses.
+- Grant terminal input permission only to trusted devices.
 
 ### License
 

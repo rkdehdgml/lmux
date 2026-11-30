@@ -396,6 +396,12 @@ impl Store {
         self.used_elsewhere
     }
 
+    /// 이 인스턴스가 데이터 잠금을 갖고 있는지.
+    /// 훅 파일 쓰기·삭제를 허용할지 판단할 때 사용한다.
+    pub fn owns_lock(&self) -> bool {
+        self._lock.is_some()
+    }
+
     pub fn state(&self) -> &State {
         &self.state
     }

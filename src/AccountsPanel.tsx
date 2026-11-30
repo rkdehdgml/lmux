@@ -9,6 +9,26 @@ export function formatTokens(n: number): string {
   return String(n);
 }
 
+export type BarResult = {
+  pct: number | null;
+  label: string;
+  showBar: boolean;
+  barWidth: number;
+};
+
+export function computeBar(usage: number, limit: number, estimated: boolean): BarResult {
+  if (estimated) {
+    return { pct: null, label: formatTokens(usage), showBar: false, barWidth: 0 };
+  }
+  const pct = limit > 0 ? Math.round((usage / limit) * 100) : 0;
+  return {
+    pct,
+    label: `${pct}% · ${formatTokens(usage)} / ${formatTokens(limit)}`,
+    showBar: true,
+    barWidth: Math.min(100, pct),
+  };
+}
+
 type Props = {
   usages: AccountSummary[];
   tickSecs: number;
@@ -55,19 +75,13 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
               acc.usage.fiveHour.input +
               acc.usage.fiveHour.cacheCreation +
               acc.usage.fiveHour.cacheRead;
-            const pct5h =
-              acc.limits.fiveHour > 0
-                ? Math.min(100, Math.round((total5h / acc.limits.fiveHour) * 100))
-                : 0;
+            const bar5h = computeBar(total5h, acc.limits.fiveHour, acc.limits.estimated);
 
             const totalWeekly =
               acc.usage.sevenDay.input +
               acc.usage.sevenDay.cacheCreation +
               acc.usage.sevenDay.cacheRead;
-            const pctWeekly =
-              acc.limits.weekly > 0
-                ? Math.min(100, Math.round((totalWeekly / acc.limits.weekly) * 100))
-                : 0;
+            const barWeekly = computeBar(totalWeekly, acc.limits.weekly, acc.limits.estimated);
 
             const avatarChar = acc.name.charAt(0);
 
@@ -89,22 +103,26 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
 
                 <div className="acc-bar-row">
                   <div className="row">
-                    <span>5시간 한도</span>
-                    <span className="mono">{pct5h}% · {formatTokens(total5h)} / {formatTokens(acc.limits.fiveHour)}</span>
+                    <span>5시간 사용량</span>
+                    <span className="mono">{bar5h.label}</span>
                   </div>
-                  <div className="bar">
-                    <span style={{ width: `${pct5h}%`, background: "#5B9DFF" }} />
-                  </div>
+                  {bar5h.showBar && (
+                    <div className="bar">
+                      <span style={{ width: `${bar5h.barWidth}%`, background: "#5B9DFF" }} />
+                    </div>
+                  )}
                 </div>
 
                 <div className="acc-bar-row">
                   <div className="row">
-                    <span>주간 한도</span>
-                    <span className="mono">{pctWeekly}% · {formatTokens(totalWeekly)} / {formatTokens(acc.limits.weekly)}</span>
+                    <span>주간 사용량</span>
+                    <span className="mono">{barWeekly.label}</span>
                   </div>
-                  <div className="bar">
-                    <span style={{ width: `${pctWeekly}%`, background: "#5B9DFF" }} />
-                  </div>
+                  {barWeekly.showBar && (
+                    <div className="bar">
+                      <span style={{ width: `${barWeekly.barWidth}%`, background: "#5B9DFF" }} />
+                    </div>
+                  )}
                 </div>
 
                 <div className="acc-stats">
@@ -139,7 +157,7 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
             <option value="60">1분</option>
             <option value="300">5분</option>
           </select>
-          <span>· 한도 80%를 넘으면 알림</span>
+          <span>· 사용량 80% 초과 시 알림</span>
         </div>
       </div>
     </div>

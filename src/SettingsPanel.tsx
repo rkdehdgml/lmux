@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type AppSettings, DEFAULT_SETTINGS } from "./api";
+import { applyTheme } from "./theme";
 import SetShells from "./SetShells";
 import SetNotify from "./SetNotify";
 import SetLook from "./SetLook";
 import SetPerf from "./SetPerf";
 import SetKeys from "./SetKeys";
+import SetMobile from "./SetMobile";
 import SetAbout from "./SetAbout";
 
 type Props = {
   onClose: () => void;
   shells?: { id: string; name: string }[];
+  initialTab?: Tab;
 };
 
-type Tab = "shells" | "notify" | "look" | "perf" | "keys" | "about";
+export type Tab = "shells" | "notify" | "look" | "perf" | "keys" | "mobile" | "about";
 
 const NAV_ITEMS: { id: Tab; label: string }[] = [
   { id: "shells", label: "셸 프로필" },
@@ -20,14 +23,17 @@ const NAV_ITEMS: { id: Tab; label: string }[] = [
   { id: "look", label: "화면" },
   { id: "perf", label: "성능" },
   { id: "keys", label: "단축키" },
+  { id: "mobile", label: "모바일 · 휴대폰" },
   { id: "about", label: "정보 · 업데이트" },
 ];
 
-export default function SettingsPanel({ onClose, shells = [] }: Props) {
+export default function SettingsPanel({ onClose, shells = [], initialTab }: Props) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [activeTab, setActiveTab] = useState<Tab>("shells");
+  const [activeTab, setActiveTab] = useState<Tab>(initialTab ?? "shells");
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
   const loaded = useRef(false);
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
     if (loaded.current) return;
@@ -43,14 +49,21 @@ export default function SettingsPanel({ onClose, shells = [] }: Props) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
 
+  useEffect(() => () => clearTimeout(savedTimer.current), []);
+
   const patch = useCallback((update: Partial<AppSettings>) => {
     setSettings((s) => ({ ...s, ...update }));
   }, []);
 
   const handleSave = async () => {
+    setSaved(false);
     setSaving(true);
     try {
       await api.saveSettings(settings);
+      applyTheme(settings.theme);
+      clearTimeout(savedTimer.current);
+      setSaved(true);
+      savedTimer.current = setTimeout(() => setSaved(false), 2000);
     } finally {
       setSaving(false);
     }
@@ -75,12 +88,12 @@ export default function SettingsPanel({ onClose, shells = [] }: Props) {
           ))}
           <div style={{ flex: 1 }} />
           <button
-            className="btn primary"
+            className={`btn primary${saved ? " saved-ok" : ""}`}
             style={{ marginTop: 12 }}
             onClick={handleSave}
             disabled={saving}
           >
-            {saving ? "저장 중…" : "저장"}
+            {saving ? "저장 중…" : saved ? "저장됨 ✓" : "저장"}
           </button>
         </nav>
 
@@ -117,6 +130,7 @@ export default function SettingsPanel({ onClose, shells = [] }: Props) {
             <SetPerf settings={settings} onChange={patch} />
           )}
           {activeTab === "keys" && <SetKeys />}
+          {activeTab === "mobile" && <SetMobile />}
           {activeTab === "about" && <SetAbout />}
         </div>
       </div>

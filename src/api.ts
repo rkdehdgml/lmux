@@ -75,6 +75,20 @@ export type GitWorktreeInfo = {
   isLocked: boolean;
 };
 
+export type MobilePermission = "view" | "input";
+export type MobileDevice = {
+  id: string; name: string; tokenHash: string;
+  permission: MobilePermission; registeredMs: number; lastSeenMs: number;
+};
+export type MobileStatus = {
+  serverRunning: boolean; ip: string | null;
+  port: number; tlsOk: boolean; hostname: string | null;
+};
+export type QrInfo = { url: string; svg: string; expiresInSecs: number };
+export type AccessEntry = {
+  timestampMs: number; deviceName: string; action: string; target: string;
+};
+
 export type HookLivePayload =
   | { type: "working" }
   | { type: "waiting"; request: string }
@@ -177,4 +191,14 @@ export const api = {
   preventSleep: (enable: boolean) => invoke<void>("prevent_sleep", { enable }),
   updateLastRunning: (ids: string[]) => invoke<void>("update_last_running", { ids }),
   getLastRunning: () => invoke<string[]>("get_last_running"),
+  mobileStart: () => invoke<MobileStatus>("mobile_start"),
+  mobileStatus: () => invoke<MobileStatus>("mobile_status"),
+  mobileQrInfo: () => invoke<QrInfo>("mobile_qr_info"),
+  mobileApprovePairing: (pairId: string) => invoke<void>("mobile_approve_pairing", { pairId }),
+  mobileRejectPairing: (pairId: string) => invoke<void>("mobile_reject_pairing", { pairId }),
+  mobileRevokeDevice: (deviceId: string) => invoke<void>("mobile_revoke_device", { deviceId }),
+  mobileSetPermission: (deviceId: string, permission: MobilePermission) =>
+    invoke<void>("mobile_set_permission", { deviceId, permission }),
+  mobileGetDevices: () => invoke<MobileDevice[]>("mobile_get_devices"),
+  mobileAccessLog: () => invoke<AccessEntry[]>("mobile_access_log"),
 };

@@ -33,8 +33,11 @@ impl Workspace {
     pub fn open(dir: &Path) -> Workspace {
         let (store, warning) = Store::open(dir);
         let hooks_dir = dir.join("hooks");
-        // 이전 실행에서 남은 설정 파일을 정리한다.
-        hooks::remove_all(&hooks_dir);
+        // 데이터 잠금을 가진 인스턴스만 이전 실행의 설정 파일을 정리한다.
+        // 잠금을 갖지 못하면 다른 인스턴스의 훅 파일을 건드리지 않는다.
+        if store.owns_lock() {
+            hooks::remove_all(&hooks_dir);
+        }
         Workspace {
             store,
             warning,
@@ -136,10 +139,12 @@ impl Workspace {
     }
 
     /// 셸을 띄웠으면 첫 지시를 버린다. 다시 시작할 때는 에이전트만 실행한다.
+    /// 훅 설정 파일은 세션이 살아 있는 동안 유지해야 하므로 여기서 지우지 않는다.
     pub fn launched(&mut self, id: &str) {
-        self.forget(id);
+        self.prompts.remove(id);
     }
 
+    /// 세션·프로젝트 삭제 시 프롬프트와 훅 설정을 함께 지운다.
     pub fn forget(&mut self, id: &str) {
         self.prompts.remove(id);
         self.remove_hook_settings(id);
@@ -239,6 +244,32 @@ mod tests {
     }
 
     #[test]
+    fn second_instance_does_not_purge_first_instance_hooks() {
+        let (first, _project, dir) = workspace("hooks-purge");
+        let data_dir = dir.join("data");
+
+        // 첫 번째 인스턴스의 훅 디렉터리에 파일을 쓴다.
+        let hooks_dir = data_dir.join("hooks");
+        std::fs::create_dir_all(&hooks_dir).unwrap();
+        let hook_file = hooks_dir.join("session42.json");
+        std::fs::write(&hook_file, r#"{"port":9000}"#).unwrap();
+
+        // 두 번째 인스턴스를 열면 데이터 잠금을 갖지 못한다.
+        let second = Workspace::open(&data_dir);
+        assert!(second.store.used_elsewhere(), "second instance must see used_elsewhere");
+        assert!(!second.store.owns_lock(), "second instance must not own the lock");
+
+        // 훅 파일은 여전히 남아 있어야 한다.
+        assert!(hook_file.exists(), "second instance must not delete first instance's hooks file");
+
+        // 첫 번째 인스턴스는 잠금을 소유한다.
+        assert!(first.store.owns_lock(), "first instance must own the lock");
+
+        drop(first);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn forgets_the_prompt_of_a_removed_session() {
         let (mut ws, project, dir) = workspace("forget");
         let session = ws
@@ -305,6 +336,31 @@ mod tests {
         // forget() 호출 시 파일 삭제
         ws.forget(&session.id);
         assert!(!path.exists(), "settings file must be deleted after forget");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn launched_keeps_hook_settings_file_alive() {
+        // 세션이 뜬 뒤 훅 파일이 살아있어야 한다.
+        // launched() 가 파일을 지우면 Claude Code 가 --settings 를 읽지 못한다.
+        let (mut ws, project, dir) = workspace("hook-launched");
+        let session = ws
+            .create_session(&project, "n", "powershell", Agent::Claude, "", "fix it")
+            .unwrap();
+        let (path, _) = ws.write_hook_settings(&session.id, 9910, false).unwrap();
+        assert!(path.exists(), "settings file must exist before launched");
+
+        ws.launched(&session.id);
+
+        assert!(
+            path.exists(),
+            "settings file must still exist after launched — Claude Code needs to read it"
+        );
+
+        // 명시적 forget() 에서만 삭제된다
+        ws.forget(&session.id);
+        assert!(!path.exists(), "settings file removed by forget");
 
         let _ = std::fs::remove_dir_all(dir);
     }

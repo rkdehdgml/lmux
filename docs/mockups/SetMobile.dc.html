@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>설정 · 모바일 · 휴대폰</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0E1014}
+a{color:#8DBAFF}a:hover{color:#B8D4FF}
+.mono{font-family:'JetBrains Mono',monospace}
+.muted{color:#A0A8B8}.dim{color:#8A93A5}
+.btn{font-family:inherit;font-size:13px;border-radius:8px;border:0;background:#1F242E;color:#E8EAF0;padding:8px 13px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.btn.primary{background:#2F6FE4;color:#fff;font-weight:500}
+.btn.danger{background:#3A1A1E;color:#F27A82;font-weight:500}
+.nav{display:block;padding:9px 12px;border-radius:8px;font-size:13.5px;color:#C7CCD6;text-decoration:none}
+.card{background:#14171D;border-radius:12px;padding:4px 20px;margin-bottom:16px}
+.item{display:flex;align-items:center;gap:12px;padding:14px 0;border-top:1px solid #1F242D;font-size:13.5px;flex-wrap:wrap}
+.item:first-child{border-top:0}
+.item-label{flex:1}
+.item-title{font-weight:500}
+.item-desc{font-size:12px;color:#A0A8B8;margin-top:3px;line-height:1.6}
+.sw{width:38px;height:22px;border-radius:999px;border:0;padding:3px;display:inline-flex;cursor:pointer;background:#3A4152;flex:none;align-items:center}
+.sw.on{background:#2F6FE4;justify-content:flex-end}
+.sw>span{width:16px;height:16px;border-radius:50%;background:#fff;display:block}
+.badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:5px;font-size:11px;font-weight:600}
+.badge.ok{background:#1b2b22;color:#7fd8ae}
+.badge.off{background:#232833;color:#A0A8B8}
+.badge.waiting{background:#2b2410;color:#F2B54A}
+.dot{width:8px;height:8px;border-radius:50%;flex:none}
+.dot.ok{background:#4CC79A}
+.dot.off{background:transparent;box-shadow:inset 0 0 0 1.5px #8A93A5}
+.line{display:flex;align-items:center;gap:10px;font-size:13px;padding:6px 0}
+.dev-row{display:flex;align-items:center;gap:10px;padding:10px 12px;background:#1B1F28;border-radius:8px;font-size:13px}
+.qr-grid{width:144px;height:144px;background:#fff;border-radius:10px;padding:10px;box-sizing:border-box;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;flex:none}
+.qr-grid div{border-radius:2px}
+.info{background:#191c23;border-radius:10px;padding:12px 14px;font-size:12.5px;line-height:1.7;color:#A0A8B8;margin-bottom:16px}
+.icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+</style>
+</helmet>
+
+<!-- 설정 패널 전체 레이아웃 -->
+<div style="width:100%;min-height:900px;box-sizing:border-box;font-family:'Noto Sans KR',sans-serif;color:#E8EAF0;background:#0E1014;display:flex;flex-wrap:wrap;gap:10px;padding:10px">
+
+  <!-- 왼쪽 Nav -->
+  <nav aria-label="설정 메뉴" style="flex:1 1 220px;max-width:240px;background:#14171D;border-radius:12px;padding:20px 10px;display:flex;flex-direction:column;gap:2px">
+    <div style="font-size:18px;font-weight:700;padding:0 12px 14px">설정</div>
+    <a class="nav" href="Settings.dc.html">셸 프로필</a>
+    <a class="nav" href="SetNotify.dc.html">알림</a>
+    <a class="nav" href="SetLook.dc.html">화면</a>
+    <a class="nav" href="SetPerf.dc.html">성능</a>
+    <a class="nav" href="SetKeys.dc.html">단축키</a>
+    <a class="nav" href="SetMobile.dc.html" style="background:#1E2330;color:#E8EAF0" aria-current="page">모바일 · 휴대폰</a>
+    <a class="nav" href="SetAbout.dc.html">정보 · 업데이트</a>
+    <div style="flex:1"></div>
+    <button class="btn primary" style="margin-top:12px">저장</button>
+  </nav>
+
+  <!-- 오른쪽 Content -->
+  <div style="flex:999 1 560px;min-width:0;padding:18px 28px;display:flex;flex-direction:column;gap:0;max-width:1000px">
+    <div style="display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;margin-bottom:20px">
+      <div style="flex:1;min-width:240px">
+        <h1 style="margin:0;font-size:22px;font-weight:700">모바일 · 휴대폰</h1>
+        <p class="muted" style="margin:4px 0 0;font-size:13px">Tailscale 사설망을 통해 휴대폰에서 Lmux 세션을 보고 입력할 수 있어요.</p>
+      </div>
+    </div>
+
+    <!-- 연결 상태 -->
+    <div class="card">
+      <div class="item">
+        <div class="item-label">
+          <div class="item-title">Tailscale 상태</div>
+          <div class="item-desc">Lmux 모바일은 Tailscale VPN을 사용해요. 먼저 PC와 휴대폰에 Tailscale을 설치하고 같은 계정으로 로그인하세요.</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
+          <span class="badge ok">● Tailscale 실행 중</span>
+          <span class="mono" style="font-size:11px;color:#8A93A5">donghee-pc · 100.84.12.7</span>
+        </div>
+      </div>
+      <div class="item">
+        <div class="item-label">
+          <div class="item-title">모바일 서버</div>
+          <div class="item-desc">휴대폰이 접속하는 로컬 서버예요. 사설망에서만 열려 있어요.</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
+          <span class="badge ok">● 켜짐</span>
+          <span class="mono" style="font-size:11px;color:#8A93A5">:7420</span>
+        </div>
+      </div>
+      <div class="item">
+        <div class="item-label">
+          <div class="item-title">에이전트 작업 중 절전 모드 막기</div>
+          <div class="item-desc">모바일에서 접속 중일 때 PC 절전 모드를 자동으로 방지해요.</div>
+        </div>
+        <button class="sw on" role="switch" aria-checked="true" aria-label="절전 막기"><span></span></button>
+      </div>
+      <div class="item" style="border-top:1px solid #1F242D">
+        <div class="item-label" style="color:#A0A8B8;font-size:13px">모바일 서버를 완전히 끄면 휴대폰에서 접속할 수 없어요.</div>
+        <button class="btn danger" style="font-size:12px">서버 끄기</button>
+      </div>
+    </div>
+
+    <!-- 새 기기 페어링 -->
+    <div class="card">
+      <div class="item" style="align-items:flex-start;gap:20px">
+        <!-- QR 코드 그리드 (시각적 표현) -->
+        <div class="qr-grid" role="img" aria-label="페어링 QR 코드">
+          <div style="background:#111"></div><div style="background:#111"></div><div style="background:#111"></div><div></div><div style="background:#111"></div><div></div><div style="background:#111"></div>
+          <div style="background:#111"></div><div></div><div style="background:#111"></div><div style="background:#111"></div><div></div><div style="background:#111"></div><div style="background:#111"></div>
+          <div style="background:#111"></div><div style="background:#111"></div><div></div><div style="background:#111"></div><div></div><div style="background:#111"></div><div></div>
+          <div></div><div style="background:#111"></div><div style="background:#111"></div><div></div><div style="background:#111"></div><div style="background:#111"></div><div style="background:#111"></div>
+          <div style="background:#111"></div><div></div><div style="background:#111"></div><div style="background:#111"></div><div style="background:#111"></div><div></div><div style="background:#111"></div>
+          <div style="background:#111"></div><div style="background:#111"></div><div></div><div></div><div style="background:#111"></div><div style="background:#111"></div><div></div>
+          <div style="background:#111"></div><div></div><div style="background:#111"></div><div style="background:#111"></div><div></div><div style="background:#111"></div><div style="background:#111"></div>
+        </div>
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:10px">
+          <div class="item-title">새 기기 페어링</div>
+          <ol style="margin:0;padding-left:18px;font-size:13px;line-height:22px;color:#A0A8B8">
+            <li>휴대폰에 <strong style="color:#E8EAF0">Tailscale</strong>을 설치하고 같은 계정으로 로그인</li>
+            <li>폰 카메라로 QR 스캔 <span style="color:#A0A8B8">(또는 아래 주소 직접 입력)</span></li>
+            <li>폰에 뜬 6자리 숫자를 PC에서 확인하고 승인</li>
+          </ol>
+          <div class="mono" style="font-size:12px;color:#F7BE5C">QR 유효 시간 4:32 · 한 번만 사용 가능</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn" style="font-size:12px">QR 새로 만들기</button>
+            <span class="mono" style="font-size:12px;align-self:center;color:#8A93A5">donghee-pc.tail3a9f.ts.net:7420</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 등록된 기기 -->
+    <div class="card">
+      <div class="item" style="padding-bottom:8px">
+        <div class="item-title" style="flex:1">등록된 기기</div>
+        <span class="muted" style="font-size:12px">2대</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px;padding:0 0 14px">
+        <div class="dev-row">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"></rect><path d="M11 18h2"></path></svg>
+          <div style="flex:1">
+            <div>Galaxy S25 <span style="font-size:12px;color:#4CC79A">· 지금 접속 중</span></div>
+            <div class="muted" style="font-size:11.5px">11월 20일 등록 · 입력 허용</div>
+          </div>
+          <button class="btn" style="font-size:12px;padding:5px 10px">권한</button>
+          <button class="btn danger" style="font-size:12px;padding:5px 10px">해제</button>
+        </div>
+        <div class="dev-row">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"></rect><path d="M11 17h2"></path></svg>
+          <div style="flex:1">
+            <div>iPad</div>
+            <div class="muted" style="font-size:11.5px">11월 22일 등록 · 보기 전용 · 3일 전 접속</div>
+          </div>
+          <button class="btn" style="font-size:12px;padding:5px 10px">권한</button>
+          <button class="btn danger" style="font-size:12px;padding:5px 10px">해제</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 보안 규칙 -->
+    <div class="card">
+      <div class="item">
+        <div class="item-title" style="flex:1">파일은 등록된 프로젝트 폴더 안에서만 열람</div>
+        <span style="font-size:12px;color:#4CC79A">항상 적용</span>
+      </div>
+      <div class="item">
+        <div class="item-title" style="flex:1">파일 읽기 전용 (수정 불가)</div>
+        <span style="font-size:12px;color:#4CC79A">항상 적용</span>
+      </div>
+      <div class="item">
+        <div class="item-label">
+          <div class="item-title">.env · 키 파일 숨기기</div>
+          <div class="item-desc">민감한 파일을 휴대폰에서 열람할 수 없어요.</div>
+        </div>
+        <button class="sw on" role="switch" aria-checked="true"><span></span></button>
+      </div>
+      <div class="item">
+        <div class="item-label">
+          <div class="item-title">휴대폰에서 권한 승인 허용</div>
+          <div class="item-desc">Claude 에이전트의 예/아니요 승인을 휴대폰에서도 할 수 있어요.</div>
+        </div>
+        <button class="sw" role="switch" aria-checked="false"><span></span></button>
+      </div>
+    </div>
+
+    <p class="info">⚠ 모바일 연결은 Tailscale 사설망 안에서만 동작해요. 공용 인터넷에는 열리지 않아요. Tailscale이 없거나 꺼진 상태에서는 휴대폰에서 접속할 수 없어요.</p>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

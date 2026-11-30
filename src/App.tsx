@@ -11,9 +11,9 @@ import {
 } from "./api";
 import AccountsPanel from "./AccountsPanel";
 import ChangesPanel from "./ChangesPanel";
-import SettingsPanel from "./SettingsPanel";
+import SettingsPanel, { type Tab as SettingsTab } from "./SettingsPanel";
 import { Dialog } from "./Dialog";
-import { Logo } from "./icons";
+import { GearIcon, Logo, PhoneIcon } from "./icons";
 import { layoutShortcut } from "./keys";
 import { LayoutBar, LayoutDialog } from "./LayoutBar";
 import {
@@ -37,6 +37,7 @@ import { PaneGrid } from "./PaneGrid";
 import { SessionPanel } from "./SessionPanel";
 import { Sidebar, shellName } from "./Sidebar";
 import { latestOnly } from "./serial";
+import { applyTheme } from "./theme";
 import { useMinimized } from "./useMinimized";
 import { useSessionDrag } from "./useSessionDrag";
 
@@ -49,7 +50,7 @@ type Modal =
   | { type: "layouts" }
   | { type: "accounts" }
   | { type: "changes"; project: Project }
-  | { type: "settings" };
+  | { type: "settings"; tab?: SettingsTab };
 
 /** 패널을 나눠도 두 쪽이 쓸 만한 크기인지. 아니면 안내를 띄운다. */
 function fits(index: number, dir: "row" | "col"): boolean {
@@ -84,6 +85,8 @@ export default function App() {
   const [usages, setUsages] = useState<AccountSummary[]>([]);
   const [tickSecs, setTickSecs] = useState(30);
   const [conflicts, setConflicts] = useState<Map<string, string[]>>(new Map());
+  const [mobileActive, setMobileActive] = useState(false);
+  const [pairRequest, setPairRequest] = useState<{ pairId: string; deviceName: string; code6: string } | null>(null);
 
   const patch = useCallback((id: string, change: (run: RunState) => RunState) => {
     setRuns((all) => ({ ...all, [id]: change(all[id] ?? {}) }));
@@ -172,6 +175,10 @@ export default function App() {
   }, [onExited]);
 
   useEffect(() => {
+    api.getSettings().then((s) => applyTheme(s.theme)).catch(() => {});
+  }, []);
+
+  useEffect(() => {
     api.accountList().then(setUsages).catch(() => {});
     const unlisten = listen<void>("usage-tick", () => {
       setTickSecs(30);
@@ -192,6 +199,17 @@ export default function App() {
         return next;
       });
     });
+    return () => { void unlisten.then((f) => f()); };
+  }, []);
+
+  useEffect(() => {
+    api.mobileStatus().then((s) => setMobileActive(s.serverRunning)).catch(() => {});
+    const unlisten = listen<{ pairId: string; deviceName: string; code6: string }>(
+      "mobile-pair-request",
+      ({ payload }) => {
+        setPairRequest(payload);
+      },
+    );
     return () => { void unlisten.then((f) => f()); };
   }, []);
 
@@ -397,6 +415,7 @@ export default function App() {
           <Logo />
           Lmux
         </div>
+        <div className="topbar-spacer" />
         {usages.length > 0 && (
           <div
             className="usage-cluster"
@@ -429,6 +448,20 @@ export default function App() {
             <span className="usage-tick mono">· {tickSecs}초</span>
           </div>
         )}
+        <button
+          className={`btn ghost icon-btn phone-btn${mobileActive ? " active" : ""}`}
+          aria-label="모바일 연결"
+          onClick={() => setModal({ type: "settings", tab: "mobile" })}
+        >
+          <PhoneIcon />
+        </button>
+        <button
+          className="btn ghost icon-btn"
+          aria-label="설정 (Ctrl+,)"
+          onClick={() => setModal({ type: "settings" })}
+        >
+          <GearIcon />
+        </button>
       </header>
       {notice && (
         <div className="banner" role="alert">
@@ -559,7 +592,7 @@ export default function App() {
         />
       )}
       {modal?.type === "settings" && (
-        <SettingsPanel onClose={close} shells={shells} />
+        <SettingsPanel onClose={close} shells={shells} initialTab={modal.tab} />
       )}
       {modal?.type === "remove-project" && (
         <Dialog
@@ -576,6 +609,25 @@ export default function App() {
             close();
           }}
         />
+      )}
+      {pairRequest && (
+        <Dialog
+          title="새 기기 연결 요청"
+          description={`"${pairRequest.deviceName}" 기기가 연결을 요청했어요. 아래 6자리 코드가 휴대폰 화면과 같은지 확인하세요.`}
+          submit="승인"
+          onClose={() => {
+            api.mobileRejectPairing(pairRequest.pairId).catch(() => {});
+            setPairRequest(null);
+          }}
+          onSubmit={async () => {
+            await api.mobileApprovePairing(pairRequest.pairId);
+            setPairRequest(null);
+          }}
+        >
+          <div style={{ fontSize: 36, letterSpacing: "0.3em", fontWeight: 700, color: "var(--accent)", textAlign: "center", padding: "16px 0" }}>
+            {pairRequest.code6}
+          </div>
+        </Dialog>
       )}
     </div>
   );

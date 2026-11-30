@@ -158,3 +158,28 @@
 - 타이머 주기 변경(1분·5분 선택)은 7단계(설정) 범위.
 - 경로 표시는 로컬 도구 특성상 의도된 동작.
 - 스냅샷 `backups/stage-5.zip`. 다음은 6단계(SVN·Git 변경·충돌 경고·워크트리). 시작하지 않음.
+
+## 8단계 · 모바일(휴대폰) 연결 설정
+
+### 한 일
+- Rust: `handle_pair_begin`에 Tauri 이벤트 emit, `mobile-pair-request` 이벤트 발화.
+- `api.ts`: MobilePermission·MobileDevice·MobileStatus·QrInfo·AccessEntry 타입, `mobile_*` invoke 래퍼 10개.
+- `SetMobile.tsx`: 연결 상태·QR 코드·기기 목록·접속 기록 UI 전체. `startError`, `tlsOk`, QR 1초 지연 재시도 포함.
+- `icons.tsx`: PhoneIcon 추가. `SettingsPanel.tsx`: 모바일 탭 추가.
+- `App.tsx`: PhoneIcon 상단바 버튼, `pairRequest` 독립 상태(Modal과 분리), pair-request Dialog.
+
+### 바뀐 파일
+- Rust: `src-tauri/src/mobile.rs`(신규), `src-tauri/src/lib.rs`
+- 프론트(신규): `src/SetMobile.tsx`, `src/SetMobile.test.tsx`
+- 프론트(수정): `src/api.ts`, `src/App.tsx`, `src/icons.tsx`, `src/SettingsPanel.tsx`, `src/SettingsPanel.test.tsx`
+
+### 검증 결과
+- 테스트: vitest 70건 통과, cargo test 통과.
+- 빌드: `tsc --noEmit` 통과, `cargo build -p lmux` 통과.
+- Codex 교차검증: P1 1건·P2 3건 수정 완료, P3 2건 미수정(이유 기재). 70/70 통과 (`docs/reviews/stage-8.md`).
+- 직접 실행 확인: 미완료(사용자가 `! npx tauri dev`로 직접 확인 필요).
+
+### 남은 문제
+- P3 미수정: 시스템 테마 동적 업데이트(theme.ts), 라이트 모드 heading 색상(SetMobile.tsx) — 별도 단계에서 처리.
+- 직접 실행 확인 미완료.
+- 스냅샷 `backups/stage-8.zip`. 다음은 9단계(README·LICENSE·Actions).

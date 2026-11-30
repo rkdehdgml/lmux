@@ -293,9 +293,82 @@ pub fn command(
     Ok((cmd, typed))
 }
 
+/// PTY 자식 프로세스의 PATH에 주입할 에이전트 설치 디렉터리를 반환한다.
+/// 사용자 범위 WinGet → 시스템 범위 WinGet → .local\bin → npm global 순으로 탐색한다.
+fn extra_agent_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+
+    // WinGet 패키지 루트마다 Anthropic.ClaudeCode_* 후보를 모아 정렬한 뒤 하나만 추가한다.
+    let winget_roots: Vec<PathBuf> = [
+        env_dir("LOCALAPPDATA").map(|d| d.join(r"Microsoft\WinGet\Packages")),
+        env_dir("ProgramFiles").map(|d| d.join(r"WinGet\Packages")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    for root in winget_roots {
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            let mut matches: Vec<PathBuf> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    let is_claude = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.starts_with("Anthropic.ClaudeCode_"))
+                        .unwrap_or(false);
+                    (is_claude && path.join("claude.exe").is_file()).then_some(path)
+                })
+                .collect();
+            // WinGet 패키지 디렉터리 이름(`Anthropic.ClaudeCode_<Source>_<Hash>`)은
+            // 버전을 포함하지 않으므로 정렬은 일관된 하나를 고르기 위한 것이다.
+            matches.sort();
+            if let Some(best) = matches.into_iter().next_back() {
+                dirs.push(best);
+            }
+        }
+    }
+
+    // %USERPROFILE%\.local\bin\claude.exe (네이티브 설치)
+    if let Some(home) = env_dir("USERPROFILE") {
+        let local_bin = home.join(r".local\bin");
+        if local_bin.join("claude.exe").is_file() {
+            dirs.push(local_bin);
+        }
+    }
+
+    // npm global — %APPDATA%\npm\claude.cmd
+    if let Some(appdata) = env_dir("APPDATA") {
+        let npm = appdata.join("npm");
+        if npm.join("claude.cmd").is_file() {
+            dirs.push(npm);
+        }
+    }
+
+    dirs
+}
+
 fn prepare_env(cmd: &mut CommandBuilder) {
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+
+    // 에이전트 실행 파일 디렉터리를 PATH 앞에 추가해 PTY 셸이 claude를 찾을 수 있게 한다.
+    let extra = extra_agent_dirs();
+    if !extra.is_empty() {
+        let base = std::env::var_os("PATH").unwrap_or_default();
+        let mut new_path = std::ffi::OsString::new();
+        for (i, dir) in extra.iter().enumerate() {
+            if i > 0 {
+                new_path.push(";");
+            }
+            new_path.push(dir.as_os_str());
+        }
+        new_path.push(";");
+        new_path.push(&base);
+        cmd.env("PATH", new_path);
+    }
+
     // Lmux를 Claude Code 안에서 띄워도 패널의 claude가 중첩 실행으로 오인하지 않게 한다.
     for key in [
         "CLAUDECODE",

@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Background gradient -->
+    <radialGradient id="bgGrad" cx="512" cy="380" r="580" gradientUnits="userSpaceOnUse">
+      <stop offset="0%"   stop-color="#161d2f"/>
+      <stop offset="100%" stop-color="#09090f"/>
+    </radialGradient>
+
+    <!-- Cyan gradient for accent elements -->
+    <linearGradient id="cyanGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%"   stop-color="#67e8f9"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+
+    <!-- Center node gradient -->
+    <radialGradient id="nodeGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%"   stop-color="#a5f3fc"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </radialGradient>
+
+    <!-- Glow filter for active panel border -->
+    <filter id="glowFilter" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <!-- Soft glow for center -->
+    <filter id="centerGlow" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="18" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <!-- Clip to rounded square -->
+    <clipPath id="roundedClip">
+      <rect width="1024" height="1024" rx="210"/>
+    </clipPath>
+  </defs>
+
+  <!-- ── Background ── -->
+  <rect width="1024" height="1024" rx="210" fill="url(#bgGrad)"/>
+
+  <!-- Subtle dot-grid texture -->
+  <g clip-path="url(#roundedClip)" opacity="0.07">
+    <pattern id="dots" x="0" y="0" width="40" height="40" patternUnits="userSpaceOnUse">
+      <circle cx="20" cy="20" r="2" fill="#38bdf8"/>
+    </pattern>
+    <rect width="1024" height="1024" fill="url(#dots)"/>
+  </g>
+
+  <!-- ── Four terminal panels ── -->
+  <!-- Panel backgrounds (slightly lighter than background) -->
+  <rect x="68"  y="68"  width="400" height="400" rx="20" fill="#111827" opacity="0.95"/>
+  <rect x="556" y="68"  width="400" height="400" rx="20" fill="#111827" opacity="0.95"/>
+  <rect x="68"  y="556" width="400" height="400" rx="20" fill="#111827" opacity="0.95"/>
+  <!-- Bottom-right: active, slightly blue tinted -->
+  <rect x="556" y="556" width="400" height="400" rx="20" fill="#0c1a2e" opacity="0.98"/>
+
+  <!-- Panel borders -->
+  <rect x="68"  y="68"  width="400" height="400" rx="20" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <rect x="556" y="68"  width="400" height="400" rx="20" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <rect x="68"  y="556" width="400" height="400" rx="20" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <!-- Active panel border: cyan glow -->
+  <rect x="556" y="556" width="400" height="400" rx="20" fill="none" stroke="#06b6d4" stroke-width="3.5" opacity="0.9" filter="url(#glowFilter)"/>
+
+  <!-- ── Terminal content stubs ── -->
+
+  <!-- Top-left panel content -->
+  <!-- Prompt ">" indicator -->
+  <rect x="100" y="116" width="18" height="14" rx="3" fill="#06b6d4" opacity="0.75"/>
+  <rect x="126" y="116" width="190" height="14" rx="7" fill="#334155"/>
+  <rect x="100" y="148" width="270" height="14" rx="7" fill="#1e293b"/>
+  <rect x="100" y="180" width="220" height="14" rx="7" fill="#334155"/>
+  <rect x="100" y="212" width="18"  height="14" rx="3" fill="#06b6d4" opacity="0.5"/>
+  <rect x="126" y="212" width="140" height="14" rx="7" fill="#1e293b"/>
+  <rect x="100" y="244" width="250" height="14" rx="7" fill="#334155"/>
+  <rect x="100" y="276" width="180" height="14" rx="7" fill="#1e293b"/>
+
+  <!-- Top-right panel content -->
+  <rect x="588" y="116" width="210" height="14" rx="7" fill="#334155"/>
+  <rect x="588" y="148" width="270" height="14" rx="7" fill="#1e293b"/>
+  <rect x="588" y="180" width="18"  height="14" rx="3" fill="#38bdf8" opacity="0.6"/>
+  <rect x="614" y="180" width="150" height="14" rx="7" fill="#334155"/>
+  <rect x="588" y="212" width="230" height="14" rx="7" fill="#1e293b"/>
+  <rect x="588" y="244" width="180" height="14" rx="7" fill="#334155"/>
+
+  <!-- Bottom-left panel content -->
+  <rect x="100" y="604" width="250" height="14" rx="7" fill="#334155"/>
+  <rect x="100" y="636" width="18"  height="14" rx="3" fill="#06b6d4" opacity="0.55"/>
+  <rect x="126" y="636" width="190" height="14" rx="7" fill="#1e293b"/>
+  <rect x="100" y="668" width="210" height="14" rx="7" fill="#334155"/>
+  <rect x="100" y="700" width="270" height="14" rx="7" fill="#1e293b"/>
+  <rect x="100" y="732" width="160" height="14" rx="7" fill="#334155"/>
+
+  <!-- Bottom-right panel (active): colored lines + cursor -->
+  <rect x="588" y="604" width="290" height="14" rx="7" fill="#164e63" opacity="0.8"/>
+  <rect x="588" y="636" width="230" height="14" rx="7" fill="#155e75" opacity="0.6"/>
+  <rect x="588" y="668" width="260" height="14" rx="7" fill="#164e63" opacity="0.5"/>
+  <!-- Blinking cursor block -->
+  <rect x="588" y="720" width="22" height="42" rx="5" fill="#06b6d4" opacity="1"/>
+  <rect x="618" y="720" width="90" height="42" rx="5" fill="#38bdf8" opacity="0.5"/>
+
+  <!-- ── Cross-hair dividers ── -->
+  <!-- Horizontal arm (left of center) -->
+  <line x1="68"  y1="512" x2="468" y2="512" stroke="#1e293b" stroke-width="8"/>
+  <!-- Horizontal arm (right of center) -->
+  <line x1="556" y1="512" x2="956" y2="512" stroke="#1e293b" stroke-width="8"/>
+  <!-- Vertical arm (above center) -->
+  <line x1="512" y1="68"  x2="512" y2="468" stroke="#1e293b" stroke-width="8"/>
+  <!-- Vertical arm (below center) -->
+  <line x1="512" y1="556" x2="512" y2="956" stroke="#1e293b" stroke-width="8"/>
+
+  <!-- ── Central AI node ── -->
+  <!-- Outer glow ring -->
+  <circle cx="512" cy="512" r="62" fill="#06b6d4" opacity="0.18" filter="url(#centerGlow)"/>
+  <!-- Dark ring -->
+  <circle cx="512" cy="512" r="44" fill="#09090f"/>
+  <!-- Colored ring -->
+  <circle cx="512" cy="512" r="38" fill="url(#cyanGrad)"/>
+  <!-- Bright inner dot -->
+  <circle cx="512" cy="512" r="20" fill="#e0f7ff"/>
+
+  <!-- Tick marks on the node (looks like a hub/connector) -->
+  <line x1="468" y1="512" x2="488" y2="512" stroke="#06b6d4" stroke-width="4" stroke-linecap="round" opacity="0.7"/>
+  <line x1="536" y1="512" x2="556" y2="512" stroke="#06b6d4" stroke-width="4" stroke-linecap="round" opacity="0.7"/>
+  <line x1="512" y1="468" x2="512" y2="488" stroke="#06b6d4" stroke-width="4" stroke-linecap="round" opacity="0.7"/>
+  <line x1="512" y1="536" x2="512" y2="556" stroke="#06b6d4" stroke-width="4" stroke-linecap="round" opacity="0.7"/>
+</svg>

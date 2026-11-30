@@ -265,7 +265,10 @@ fn session_start(
             .find(|s| s.id == id)
             .map(|s| s.shell.starts_with("wsl:"))
             .unwrap_or(false);
-        if is_claude && let Ok((_, token)) = ws.write_hook_settings(&id, hook_server.port(), is_wsl)
+        // 데이터 잠금을 가진 인스턴스만 훅 파일을 만들거나 덮어쓴다.
+        if is_claude
+            && ws.store.owns_lock()
+            && let Ok((_, token)) = ws.write_hook_settings(&id, hook_server.port(), is_wsl)
         {
             hook_server.register(&id, &token);
         }
@@ -809,6 +812,14 @@ fn mobile_access_log(app_handle: AppHandle) -> Vec<mobile::AccessEntry> {
 pub fn run() {
     windows::restrict_dll_search();
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            // 두 번째 인스턴스가 시작되면 첫 번째 창을 화면에 보이고 포커스한다.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Sessions::default())
@@ -977,7 +988,10 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 app.state::<Sessions>().kill_all();
                 if let Ok(mut ws) = app.state::<Mutex<Workspace>>().lock() {
-                    ws.remove_all_hook_settings();
+                    // 데이터 잠금을 가진 인스턴스만 훅 파일을 정리한다.
+                    if ws.store.owns_lock() {
+                        ws.remove_all_hook_settings();
+                    }
                 }
             }
         });

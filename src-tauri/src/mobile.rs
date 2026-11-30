@@ -15,7 +15,7 @@ use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 // ──────────────────────── 헬퍼 ────────────────────────
 
@@ -594,6 +594,18 @@ async fn handle_pair_begin(
         .map(|_| format!("{:02x}", rand::random::<u8>()))
         .collect();
     let code_6 = state.pairing.create_pair(&pair_id, device_name);
+
+    state
+        .app_handle
+        .emit(
+            "mobile-pair-request",
+            serde_json::json!({
+                "pairId": pair_id,
+                "deviceName": device_name,
+                "code6": code_6,
+            }),
+        )
+        .ok();
 
     json_response(
         StatusCode::OK,
