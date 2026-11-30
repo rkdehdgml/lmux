@@ -1,5 +1,5 @@
 #![allow(dead_code)] // Task 5에서 hook_server/workspace에 연결 시 제거
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Hook {
@@ -15,6 +15,22 @@ pub struct Context {
     pub used: u64,
     pub size: u64,
     pub estimated: bool,
+}
+
+/// 구독 한도 창 하나. `resets_at`은 초기화 시각(Unix epoch 초).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Window {
+    pub used_percentage: f64,
+    pub resets_at: u64,
+}
+
+/// statusLine이 알려 주는 값. 없는 항목은 `None`이다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Status {
+    pub context: Option<Context>,
+    pub five_hour: Option<Window>,
+    pub seven_day: Option<Window>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,10 +98,43 @@ pub fn extract_files(hook: &str, body: &[u8]) -> Vec<String> {
     }
 }
 
-pub fn parse_status(_body: &[u8]) -> Option<Context> {
-    // statusLine은 Claude Code 2.1.332+에서만 지원.
-    // 현재는 transcript 방식(context.rs)을 사용하므로 미구현.
-    None
+/// statusLine 본문에서 컨텍스트 사용량과 구독 한도를 읽는다.
+/// 첫 응답 전에는 값이 비어 있고, 한도는 구독(Pro·Max 등)에서만 오며 창마다 따로 빠질 수 있다.
+pub fn parse_status(body: &[u8]) -> Option<Status> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let window = |name: &str| {
+        let w = v.pointer(&format!("/rate_limits/{name}"))?;
+        Some(Window {
+            used_percentage: w.get("used_percentage")?.as_f64()?.clamp(0.0, 100.0),
+            resets_at: w.get("resets_at")?.as_f64()? as u64,
+        })
+    };
+    let context = (|| {
+        let cw = v.get("context_window")?;
+        let size = cw.get("context_window_size")?.as_u64().filter(|s| *s > 0)?;
+        let count = |usage: &serde_json::Value, key: &str| usage.get(key).and_then(|x| x.as_u64());
+        let used = match cw.get("current_usage").filter(|u| u.is_object()) {
+            Some(u) => {
+                count(u, "input_tokens").unwrap_or(0)
+                    + count(u, "cache_creation_input_tokens").unwrap_or(0)
+                    + count(u, "cache_read_input_tokens").unwrap_or(0)
+            }
+            None => {
+                let pct = cw.get("used_percentage")?.as_f64()?.clamp(0.0, 100.0);
+                (size as f64 * pct / 100.0).round() as u64
+            }
+        };
+        Some(Context {
+            used,
+            size,
+            estimated: false,
+        })
+    })();
+    Some(Status {
+        context,
+        five_hour: window("five_hour"),
+        seven_day: window("seven_day"),
+    })
 }
 
 pub fn next(_now: Option<Live>, hook: Hook) -> Option<Live> {
@@ -285,5 +334,81 @@ mod tests {
         assert_eq!(s, Some(Live::Done));
         let s = next(s, Hook::End);
         assert_eq!(s, None);
+    }
+
+    // ── statusLine ───────────────────────────────────────────────────────────
+    const STATUS: &str = r#"{
+        "context_window": {"context_window_size": 1000000, "used_percentage": 7,
+            "current_usage": {"input_tokens": 10, "cache_creation_input_tokens": 20000, "cache_read_input_tokens": 50000, "output_tokens": 5}},
+        "rate_limits": {"five_hour": {"used_percentage": 23.5, "resets_at": 1796029200},
+                        "seven_day": {"used_percentage": 41, "resets_at": 1796522400}}}"#;
+
+    #[test]
+    fn status_gives_exact_context_and_both_limits() {
+        let s = parse_status(STATUS.as_bytes()).unwrap();
+        assert_eq!(
+            s.context,
+            Some(Context {
+                used: 70_010,
+                size: 1_000_000,
+                estimated: false
+            })
+        );
+        assert_eq!(
+            s.five_hour,
+            Some(Window {
+                used_percentage: 23.5,
+                resets_at: 1_796_029_200
+            })
+        );
+        assert_eq!(
+            s.seven_day,
+            Some(Window {
+                used_percentage: 41.0,
+                resets_at: 1_796_522_400
+            })
+        );
+    }
+
+    #[test]
+    fn status_before_the_first_response_has_no_numbers() {
+        let body = r#"{"context_window":{"context_window_size":1000000,"used_percentage":null,"current_usage":null}}"#;
+        let s = parse_status(body.as_bytes()).unwrap();
+        assert_eq!((s.context, s.five_hour, s.seven_day), (None, None, None));
+    }
+
+    #[test]
+    fn each_limit_window_may_be_missing() {
+        let body = r#"{"rate_limits":{"seven_day":{"used_percentage":1,"resets_at":5}}}"#;
+        let s = parse_status(body.as_bytes()).unwrap();
+        assert_eq!(s.five_hour, None);
+        assert_eq!(
+            s.seven_day,
+            Some(Window {
+                used_percentage: 1.0,
+                resets_at: 5
+            })
+        );
+    }
+
+    #[test]
+    fn context_falls_back_to_the_percentage_without_usage_details() {
+        let body = r#"{"context_window":{"context_window_size":200000,"used_percentage":50}}"#;
+        let ctx = parse_status(body.as_bytes()).unwrap().context.unwrap();
+        assert_eq!((ctx.used, ctx.size), (100_000, 200_000));
+    }
+
+    #[test]
+    fn broken_status_is_ignored_and_percentages_are_clamped() {
+        assert!(parse_status(b"not json").is_none());
+        let body = r#"{"rate_limits":{"five_hour":{"used_percentage":250,"resets_at":5}}}"#;
+        assert_eq!(
+            parse_status(body.as_bytes())
+                .unwrap()
+                .five_hour
+                .unwrap()
+                .used_percentage,
+            100.0
+        );
     }
 }

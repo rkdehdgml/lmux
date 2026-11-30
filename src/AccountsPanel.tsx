@@ -1,4 +1,4 @@
-import type { AccountSummary } from "./api";
+import type { AccountSummary, RateWindow, TokenCounts } from "./api";
 
 export function formatTokens(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
@@ -9,24 +9,41 @@ export function formatTokens(n: number): string {
   return String(n);
 }
 
-export type BarResult = {
-  pct: number | null;
-  label: string;
-  showBar: boolean;
-  barWidth: number;
-};
+/**
+ * 사용량으로 세는 토큰: 입력 + 출력 + 캐시 생성. 캐시 읽기는 같은 맥락을 요청마다 다시 읽는 값이라
+ * 수십~수백 배로 부풀어 한도 비교에 맞지 않으므로 더하지 않고 따로 보여 준다.
+ */
+export function windowTotal(w: TokenCounts): number {
+  return w.input + w.output + w.cacheCreation;
+}
 
-export function computeBar(usage: number, limit: number, estimated: boolean): BarResult {
-  if (estimated) {
-    return { pct: null, label: formatTokens(usage), showBar: false, barWidth: 0 };
-  }
-  const pct = limit > 0 ? Math.round((usage / limit) * 100) : 0;
-  return {
-    pct,
-    label: `${pct}% · ${formatTokens(usage)} / ${formatTokens(limit)}`,
-    showBar: true,
-    barWidth: Math.min(100, pct),
-  };
+export type RateBar = { text: string; width: number };
+
+/** Claude가 알려 준 사용률 그대로. 값이 없으면 `null`(퍼센트를 만들어 내지 않는다). */
+export function rateBar(window: RateWindow | null | undefined): RateBar | null {
+  if (!window) return null;
+  const pct = Math.round(window.usedPercentage);
+  return { text: `${pct}%`, width: Math.min(100, pct) };
+}
+
+/** 초기화까지 남은 시간. 이미 지났으면 빈 문자열. */
+export function resetText(resetsAtSec: number, nowMs: number): string {
+  const left = Math.floor(resetsAtSec - nowMs / 1000);
+  if (left <= 0) return "";
+  if (left < 60) return "곧 초기화";
+  const minutes = Math.floor(left / 60);
+  if (minutes < 60) return `${minutes}분 후 초기화`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}시간 ${minutes % 60}분 후 초기화`;
+  return `${Math.floor(hours / 24)}일 ${hours % 24}시간 후 초기화`;
+}
+
+/** 값을 받은 지 얼마나 됐는지. */
+export function ageText(updatedMs: number, nowMs: number): string {
+  const minutes = Math.floor((nowMs - updatedMs) / 60_000);
+  if (minutes < 1) return "방금";
+  if (minutes < 60) return `${minutes}분 전 기준`;
+  return `${Math.floor(minutes / 60)}시간 전 기준`;
 }
 
 type Props = {
@@ -71,18 +88,11 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
 
         <div className="accounts-grid">
           {usages.map((acc) => {
-            const total5h =
-              acc.usage.fiveHour.input +
-              acc.usage.fiveHour.cacheCreation +
-              acc.usage.fiveHour.cacheRead;
-            const bar5h = computeBar(total5h, acc.limits.fiveHour, acc.limits.estimated);
-
-            const totalWeekly =
-              acc.usage.sevenDay.input +
-              acc.usage.sevenDay.cacheCreation +
-              acc.usage.sevenDay.cacheRead;
-            const barWeekly = computeBar(totalWeekly, acc.limits.weekly, acc.limits.estimated);
-
+            const rates = acc.rateLimits;
+            const windows: [string, RateWindow | null | undefined, TokenCounts][] = [
+              ["5시간", rates?.fiveHour, acc.usage.fiveHour],
+              ["주간", rates?.sevenDay, acc.usage.sevenDay],
+            ];
             const avatarChar = acc.name.charAt(0);
 
             return (
@@ -92,7 +102,7 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
                   <div className="acc-name-block">
                     <h2 className="acc-name">{acc.name}</h2>
                     <div className="acc-sub muted">
-                      Claude Code{acc.limits.estimated ? " · 추정 한도" : ""}
+                      Claude Code{rates ? ` · ${ageText(rates.updatedMs, Date.now())}` : ""}
                     </div>
                   </div>
                 </div>
@@ -101,29 +111,37 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
                   <div className="acc-paths mono muted">{acc.paths.join("\n")}</div>
                 )}
 
-                <div className="acc-bar-row">
-                  <div className="row">
-                    <span>5시간 사용량</span>
-                    <span className="mono">{bar5h.label}</span>
-                  </div>
-                  {bar5h.showBar && (
-                    <div className="bar">
-                      <span style={{ width: `${bar5h.barWidth}%`, background: "#5B9DFF" }} />
-                    </div>
-                  )}
-                </div>
+                {!rates && (
+                  <p className="acc-hint muted">
+                    한도 정보 없음 — 이 계정으로 Lmux에서 Claude 세션을 열고 응답을 받으면 Claude가 알려 주는 사용률이 여기 보여요.
+                  </p>
+                )}
 
-                <div className="acc-bar-row">
-                  <div className="row">
-                    <span>주간 사용량</span>
-                    <span className="mono">{barWeekly.label}</span>
-                  </div>
-                  {barWeekly.showBar && (
-                    <div className="bar">
-                      <span style={{ width: `${barWeekly.barWidth}%`, background: "#5B9DFF" }} />
+                {windows.map(([label, window, tokens]) => {
+                  const bar = rateBar(window);
+                  return (
+                    <div className="acc-bar-row" key={label}>
+                      <div className="row">
+                        <span>{label} 사용량</span>
+                        <span className="mono">
+                          {bar
+                            ? `${bar.text} · ${resetText(window!.resetsAt, Date.now())}`
+                            : rates
+                              ? "정보 없음"
+                              : "—"}
+                        </span>
+                      </div>
+                      {bar && (
+                        <div className="bar">
+                          <span style={{ width: `${bar.width}%`, background: "#5B9DFF" }} />
+                        </div>
+                      )}
+                      <div className="acc-tokens muted">
+                        이 PC 로그 {formatTokens(windowTotal(tokens))} 토큰 (캐시 읽기 제외)
+                      </div>
                     </div>
-                  )}
-                </div>
+                  );
+                })}
 
                 <div className="acc-stats">
                   <div className="acc-stat">
@@ -157,7 +175,6 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
             <option value="60">1분</option>
             <option value="300">5분</option>
           </select>
-          <span>· 사용량 80% 초과 시 알림</span>
         </div>
       </div>
     </div>

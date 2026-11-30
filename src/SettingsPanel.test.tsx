@@ -65,3 +65,15 @@ test("save button shows saved-ok feedback after successful save", async () => {
     expect(screen.getByRole("button", { name: "저장됨 ✓" }).className).toContain("saved-ok");
   });
 });
+
+test("저장에 실패하면 이유를 알린다", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  vi.mocked(invoke).mockImplementation((cmd: string) =>
+    cmd === "save_settings"
+      ? Promise.reject("저장하지 못했어요: 디스크 오류")
+      : Promise.resolve(mockSettings),
+  );
+  render(<SettingsPanel onClose={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "저장" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("디스크 오류"));
+});

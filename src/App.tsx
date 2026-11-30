@@ -9,7 +9,7 @@ import {
   type Shell,
   type StoredState,
 } from "./api";
-import AccountsPanel from "./AccountsPanel";
+import AccountsPanel, { rateBar, resetText } from "./AccountsPanel";
 import ChangesPanel from "./ChangesPanel";
 import SettingsPanel, { type Tab as SettingsTab } from "./SettingsPanel";
 import { Dialog } from "./Dialog";
@@ -184,9 +184,14 @@ export default function App() {
       setTickSecs(30);
       api.accountList().then(setUsages).catch(() => {});
     });
+    // Claude가 새 한도를 알려 주면 바로 갱신한다.
+    const unlistenRates = listen<void>("rate-limits", () => {
+      api.accountList().then(setUsages).catch(() => {});
+    });
     const countdown = setInterval(() => setTickSecs((s) => Math.max(0, s - 1)), 1000);
     return () => {
       void unlisten.then((f) => f());
+      void unlistenRates.then((f) => f());
       clearInterval(countdown);
     };
   }, []);
@@ -426,22 +431,28 @@ export default function App() {
             aria-label="계정 사용량 패널 열기"
           >
             {usages.map((acc, i) => {
-              const total =
-                acc.usage.fiveHour.input +
-                acc.usage.fiveHour.cacheCreation +
-                acc.usage.fiveHour.cacheRead;
-              const pct =
-                acc.limits.fiveHour > 0
-                  ? Math.min(100, Math.round((total / acc.limits.fiveHour) * 100))
-                  : 0;
+              // Claude가 알려 준 값만 보인다. 받은 적이 없으면 "—"(추측한 수치는 보이지 않는다).
+              const five = acc.rateLimits?.fiveHour;
+              const bar = rateBar(five);
               return (
                 <Fragment key={acc.name}>
                   {i > 0 && <span className="usage-sep" />}
                   <span className="usage-label">{acc.name}</span>
-                  <span className="usage-mini">
-                    <span style={{ width: `${pct}%` }} />
+                  {bar && (
+                    <span className="usage-mini">
+                      <span style={{ width: `${bar.width}%` }} />
+                    </span>
+                  )}
+                  <span
+                    className="usage-pct mono"
+                    title={
+                      bar
+                        ? `5시간 한도 · ${resetText(five!.resetsAt, Date.now())}`
+                        : "Lmux에서 이 계정의 Claude 세션이 응답하면 5시간 한도가 보여요"
+                    }
+                  >
+                    {bar ? bar.text : "—"}
                   </span>
-                  <span className="usage-pct mono">{pct}%</span>
                 </Fragment>
               );
             })}
@@ -592,7 +603,11 @@ export default function App() {
         />
       )}
       {modal?.type === "settings" && (
-        <SettingsPanel onClose={close} shells={shells} initialTab={modal.tab} />
+        <SettingsPanel
+          onClose={close}
+          shells={shells}
+          initialTab={modal.tab}
+        />
       )}
       {modal?.type === "remove-project" && (
         <Dialog

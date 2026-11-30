@@ -71,6 +71,7 @@ export function Sidebar(props: Props) {
               </button>
               <KindBadge kind={project.kind} />
             </div>
+            <div className="project-children">
             {sessions.map((session) => {
               const status = sessionStatus(runs[session.id]);
               const hook = hooks[session.id];
@@ -131,6 +132,7 @@ export function Sidebar(props: Props) {
                 </div>
               );
             })}
+            </div>
           </div>
         ))}
       </div>

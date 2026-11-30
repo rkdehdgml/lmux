@@ -973,6 +973,24 @@ body.dragging * {
   display: flex;
   align-items: center;
   border-radius: 9px;
+  position: relative;
+}
+/* 트리: 프로젝트 아래로 들여쓰고, 세로 안내선에 가로 가지를 붙인다. */
+.project-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 16px;
+  padding-left: 10px;
+  border-left: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
+}
+.sess-wrap::before {
+  content: "";
+  position: absolute;
+  left: -10px;
+  top: 50%;
+  width: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
 }
 .sess-wrap:hover { background: var(--surface-2); }
 .sess-wrap.on { background: #1c2130; }
@@ -1078,3 +1096,5 @@ body.dragging * {
 .settings-sw.on { background:#2F6FE4;justify-content:flex-end }
 .settings-sw > span { width:16px;height:16px;border-radius:50%;background:#fff;pointer-events:none;display:block }
 .settings-input { font-family:inherit;font-size:13px;background:#0E1014;border:1px solid #262B36;border-radius:8px;color:#E8EAF0;padding:7px 10px }
+.acc-hint { margin: 0; font-size: 12.5px; line-height: 1.5 }
+.acc-tokens { font-size: 11.5px }

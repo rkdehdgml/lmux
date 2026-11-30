@@ -44,6 +44,8 @@ launch() {
   sleep 5
   ab --cdp 9334 snapshot -i >/dev/null
   win -Show 5 >/dev/null
+  # 닫기 = 종료, 다시 열 때 자동 시작 없음. 트레이 숨김과 세션 복원(기본 켜짐)은 이 확인의 대상이 아니다.
+  js "window.__TAURI_INTERNALS__.invoke('get_settings').then(s=>window.__TAURI_INTERNALS__.invoke('save_settings',{settings:{...s,minimizeToTray:false,restoreSessions:false}}))" >/dev/null; sleep 1
 }
 sidebar_new() { js "document.querySelector('.btn.wide').click()" >/dev/null; sleep 1; }
 new_session() { # 이름
@@ -54,7 +56,7 @@ new_session() { # 이름
   button '세션 열기'; sleep 4
 }
 # 지금 초점 셸이 어느 세션인지 파일에 남긴다.
-who() { rm -f "$OUT/work/$1"; [[ $(in_terminal) == true ]] || { echo NOFOCUS; return; }; type_line "echo %ME%> $1"; sleep 1; tr -d ' \r\n' < "$OUT/work/$1" 2>/dev/null; }
+who() { rm -f "$OUT/work/$1"; [[ $(in_terminal) == true ]] || { echo NOFOCUS; return; }; type_line "echo %ME%> $1"; for _ in $(seq 8); do [[ -s "$OUT/work/$1" ]] && break; sleep 1; done; tr -d ' \r\n' < "$OUT/work/$1" 2>/dev/null; }
 
 echo '== 준비: 프로젝트와 첫 세션'
 launch
@@ -179,6 +181,7 @@ ab fill '#layout-name' '작업 화면' >/dev/null; button '지금 화면 저장'
 check '저장됨' '[[ $(saved "s.savedLayouts[0].name") == "작업 화면" ]]'
 button '1개'; sleep 1
 button '저장 · 불러오기 ▾'; sleep 1; shot 06-saved-dialog; button '작업 화면 불러오기'; sleep 2
+for _ in $(seq 10); do [[ $(order) == "C,B,A" && $(xterms) == 3 ]] && break; sleep 1; done
 check '불러오면 배치 복원' '[[ $(order) == "C,B,A" && $(xterms) == 3 ]]'
 button '작업 화면 ▾'; sleep 1; button '작업 화면 삭제'; sleep 1
 check '삭제는 한 번 더 확인' '[[ $(saved "s.savedLayouts.length") == 1 ]]'

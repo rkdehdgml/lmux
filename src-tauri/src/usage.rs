@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -88,115 +89,145 @@ fn days_from_epoch(year: u64, month: u64, day: u64) -> u64 {
     days
 }
 
-/// root/.claude 폴더 하위 JSONL을 순회해 시간 창별 토큰을 집계한다.
-pub fn aggregate_folder(root: &Path, now_ms: u64) -> WindowUsage {
-    let projects = root.join("projects");
-    if !projects.is_dir() {
-        return WindowUsage::default();
-    }
+/// 메시지 id → (시각, 토큰). 같은 응답은 내용 조각마다, 이어 연 대화에서는 다른 파일에도 다시 적힌다.
+#[derive(Default)]
+struct Messages {
+    by_id: HashMap<String, (u64, TokenCounts)>,
+    without_id: Vec<(u64, TokenCounts)>,
+}
 
-    let start_of_today = now_ms - (now_ms % 86_400_000);
+impl Messages {
+    fn add(&mut self, id: Option<&str>, at: u64, tokens: TokenCounts) {
+        let Some(id) = id else {
+            self.without_id.push((at, tokens));
+            return;
+        };
+        let (_, seen) = self
+            .by_id
+            .entry(id.into())
+            .or_insert((at, TokenCounts::default()));
+        // 먼저 적힌 줄은 출력 토큰이 덜 찬 값일 수 있어 큰 값을 남긴다.
+        seen.input = seen.input.max(tokens.input);
+        seen.output = seen.output.max(tokens.output);
+        seen.cache_creation = seen.cache_creation.max(tokens.cache_creation);
+        seen.cache_read = seen.cache_read.max(tokens.cache_read);
+    }
+}
+
+impl TokenCounts {
+    fn add(&mut self, other: &TokenCounts) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_creation += other.cache_creation;
+        self.cache_read += other.cache_read;
+    }
+}
+
+/// `projects` 아래 폴더 깊이 한도. 대화 로그는 `<프로젝트>/<세션>/subagents/`까지 있다.
+const MAX_DEPTH: u8 = 6;
+
+/// root/.claude 폴더의 대화 로그(하위 에이전트 포함)를 시간 창별로 합산한다.
+/// "오늘"은 `utc_offset_min`만큼 떨어진 현지 자정부터다.
+pub fn aggregate_folder(root: &Path, now_ms: u64, utc_offset_min: i64) -> WindowUsage {
+    let offset = utc_offset_min * 60_000;
+    let local = now_ms as i64 + offset;
+    let start_of_today = (local - local.rem_euclid(86_400_000) - offset).max(0) as u64;
     let five_h_start = now_ms.saturating_sub(5 * 3_600_000);
     let seven_d_start = now_ms.saturating_sub(7 * 24 * 3_600_000);
 
-    let mut result = WindowUsage::default();
-    let Ok(proj_entries) = std::fs::read_dir(&projects) else {
-        return result;
-    };
+    let mut messages = Messages::default();
+    collect(&root.join("projects"), seven_d_start, &mut messages, 0);
 
-    for proj_entry in proj_entries.flatten() {
-        let proj_path = proj_entry.path();
-        if !proj_path.is_dir() {
-            continue;
+    let mut result = WindowUsage::default();
+    for (at, tokens) in messages.by_id.values().chain(&messages.without_id) {
+        if *at >= seven_d_start {
+            result.seven_day.add(tokens);
         }
-        let Ok(entries) = std::fs::read_dir(&proj_path) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            accumulate_jsonl(
-                &path,
-                start_of_today,
-                five_h_start,
-                seven_d_start,
-                &mut result,
-            );
+        if *at >= five_h_start {
+            result.five_hour.add(tokens);
+        }
+        if *at >= start_of_today {
+            result.today.add(tokens);
         }
     }
     result
 }
 
-fn accumulate_jsonl(
-    path: &Path,
-    start_of_today: u64,
-    five_h_start: u64,
-    seven_d_start: u64,
-    result: &mut WindowUsage,
-) {
-    use std::io::{BufRead, BufReader};
+/// `since` 이전에 마지막으로 쓴 파일에는 그 뒤의 기록이 없으므로 읽지 않는다.
+fn collect(dir: &Path, since: u64, messages: &mut Messages, depth: u8) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // 연결(junction·symlink)은 폴더로 보지 않아 순환하지 않는다.
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            if depth < MAX_DEPTH {
+                collect(&path, since, messages, depth + 1);
+            }
+            continue;
+        }
+        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .is_some_and(|t| (t.as_millis() as u64) < since);
+        if !stale {
+            read_jsonl(&path, messages);
+        }
+    }
+}
+
+fn read_jsonl(path: &Path, messages: &mut Messages) {
+    use std::io::{BufRead, BufReader, ErrorKind};
     let Ok(file) = std::fs::File::open(path) else {
         return;
     };
-    let reader = BufReader::new(file);
-
-    for line in reader.lines() {
-        let Ok(line) = line else { continue };
+    for line in BufReader::new(file).lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(e) if e.kind() == ErrorKind::InvalidData => continue,
+            // 끊긴 네트워크 경로의 오류는 반복되므로 멈춘다.
+            Err(_) => break,
+        };
+        // 대부분의 줄(도구 결과)은 크므로 JSON으로 풀기 전에 거른다.
+        if !line.contains("\"assistant\"") {
+            continue;
+        }
         let Ok(obj) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-
         if obj.get("type").and_then(|v| v.as_str()) != Some("assistant") {
             continue;
         }
-
-        let Some(ts_str) = obj.get("timestamp").and_then(|v| v.as_str()) else {
+        let Some(at) = obj
+            .get("timestamp")
+            .and_then(|v| v.as_str())
+            .and_then(iso_to_unix_ms)
+        else {
             continue;
         };
-        let Some(entry_ms) = iso_to_unix_ms(ts_str) else {
+        let Some(usage) = obj.pointer("/message/usage").or_else(|| obj.get("usage")) else {
             continue;
         };
-
-        let usage = obj.pointer("/message/usage").or_else(|| obj.get("usage"));
-        let Some(usage) = usage else { continue };
-
-        let input = usage
-            .get("input_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let cache_c = usage
-            .get("cache_creation_input_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let cache_r = usage
-            .get("cache_read_input_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let output = usage
-            .get("output_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-
-        if entry_ms >= seven_d_start {
-            result.seven_day.input += input;
-            result.seven_day.cache_creation += cache_c;
-            result.seven_day.cache_read += cache_r;
-            result.seven_day.output += output;
-        }
-        if entry_ms >= five_h_start {
-            result.five_hour.input += input;
-            result.five_hour.cache_creation += cache_c;
-            result.five_hour.cache_read += cache_r;
-            result.five_hour.output += output;
-        }
-        if entry_ms >= start_of_today {
-            result.today.input += input;
-            result.today.cache_creation += cache_c;
-            result.today.cache_read += cache_r;
-            result.today.output += output;
-        }
+        let count = |key: &str| usage.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+        messages.add(
+            obj.pointer("/message/id").and_then(|v| v.as_str()),
+            at,
+            TokenCounts {
+                input: count("input_tokens"),
+                output: count("output_tokens"),
+                cache_creation: count("cache_creation_input_tokens"),
+                cache_read: count("cache_read_input_tokens"),
+            },
+        );
     }
 }
 
@@ -244,7 +275,7 @@ mod tests {
         let mut f = std::fs::File::create(proj.join("session.jsonl")).unwrap();
         use std::io::Write;
         writeln!(f, "{line}").unwrap();
-        let usage = aggregate_folder(dir.path(), now);
+        let usage = aggregate_folder(dir.path(), now, 0);
         assert_eq!(usage.today.input, 100);
         assert_eq!(usage.today.cache_creation, 50);
         assert_eq!(usage.today.cache_read, 200);
@@ -264,7 +295,7 @@ mod tests {
         let mut f = std::fs::File::create(proj.join("session.jsonl")).unwrap();
         use std::io::Write;
         writeln!(f, "{line}").unwrap();
-        let usage = aggregate_folder(dir.path(), now);
+        let usage = aggregate_folder(dir.path(), now, 0);
         assert_eq!(usage.five_hour.input, 0);
     }
 
@@ -281,7 +312,89 @@ mod tests {
         let mut f = std::fs::File::create(proj.join("session.jsonl")).unwrap();
         use std::io::Write;
         writeln!(f, "{line}").unwrap();
-        let usage = aggregate_folder(dir.path(), now);
+        let usage = aggregate_folder(dir.path(), now, 0);
         assert_eq!(usage.today.input, 0);
+    }
+
+    /// 2026-11-28 01:00:00 UTC
+    const NOW: u64 = 1_795_824_000_000 + 3_600_000;
+
+    fn entry(id: &str, ts: &str, input: u64, output: u64) -> String {
+        format!(
+            r#"{{"type":"assistant","timestamp":"{ts}","message":{{"id":"{id}","usage":{{"input_tokens":{input},"output_tokens":{output}}}}}}}"#
+        )
+    }
+
+    fn write_log(root: &Path, relative: &str, lines: &[String]) -> std::path::PathBuf {
+        let path = root.join("projects").join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        path
+    }
+
+    #[test]
+    fn counts_a_message_once_however_often_it_is_logged() {
+        let dir = tempfile::tempdir().unwrap();
+        let ts = "2026-11-28T00:30:00.000Z";
+        // 응답 하나가 내용 조각마다 한 줄씩 적히고, 이어 연 대화는 다른 파일에 다시 적는다.
+        write_log(
+            dir.path(),
+            "p/a.jsonl",
+            &[
+                entry("m1", ts, 100, 1),
+                entry("m1", ts, 100, 10),
+                entry("m2", ts, 5, 2),
+            ],
+        );
+        write_log(dir.path(), "p/b.jsonl", &[entry("m1", ts, 100, 10)]);
+        let usage = aggregate_folder(dir.path(), NOW, 0);
+        assert_eq!((usage.five_hour.input, usage.five_hour.output), (105, 12));
+    }
+
+    #[test]
+    fn includes_subagent_logs_in_nested_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let ts = "2026-11-28T00:30:00.000Z";
+        write_log(
+            dir.path(),
+            "p/session/subagents/agent.jsonl",
+            &[entry("s1", ts, 7, 3)],
+        );
+        assert_eq!(aggregate_folder(dir.path(), NOW, 0).today.input, 7);
+    }
+
+    #[test]
+    fn does_not_read_files_untouched_for_more_than_a_week() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_log(
+            dir.path(),
+            "p/old.jsonl",
+            &[entry("o1", "2026-11-28T00:30:00.000Z", 9, 9)],
+        );
+        let eight_days_before = UNIX_EPOCH + std::time::Duration::from_millis(NOW - 8 * 86_400_000);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(eight_days_before)
+            .unwrap();
+        assert_eq!(aggregate_folder(dir.path(), NOW, 0).seven_day.input, 0);
+    }
+
+    #[test]
+    fn today_starts_at_local_midnight() {
+        let dir = tempfile::tempdir().unwrap();
+        write_log(
+            dir.path(),
+            "p/a.jsonl",
+            &[
+                // 한국 시간 11-27 23:00 (어제)
+                entry("y", "2026-11-27T14:00:00.000Z", 1000, 0),
+                // 한국 시간 11-28 01:00 (오늘)
+                entry("t", "2026-11-27T16:00:00.000Z", 1, 0),
+            ],
+        );
+        assert_eq!(aggregate_folder(dir.path(), NOW, 540).today.input, 1);
+        assert_eq!(aggregate_folder(dir.path(), NOW, 0).today.input, 0);
     }
 }

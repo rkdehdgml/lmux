@@ -1,25 +1,18 @@
 #![allow(dead_code)]
 
+use crate::rates::{RateLimits, fresh, key_for_account};
 use crate::usage::{WindowUsage, aggregate_folder};
+use std::collections::HashMap;
 use std::path::PathBuf;
-
-pub const FIVE_HOUR_LIMIT: u64 = 500_000;
-pub const WEEKLY_LIMIT: u64 = 2_500_000;
-
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLimits {
-    pub five_hour: u64,
-    pub weekly: u64,
-    pub estimated: bool,
-}
 
 #[derive(Clone, serde::Serialize)]
 pub struct AccountSummary {
     pub name: String,
     pub paths: Vec<String>,
     pub usage: WindowUsage,
-    pub limits: AccountLimits,
+    /// Claude가 알려 준 구독 한도. 이 계정으로 띄운 세션이 아직 응답하지 않았으면 `None`.
+    #[serde(rename = "rateLimits")]
+    pub rate_limits: Option<RateLimits>,
 }
 
 pub struct AccountRegistry {
@@ -50,13 +43,22 @@ impl AccountRegistry {
         Self { accounts }
     }
 
-    pub fn all_summaries(&self, now_ms: u64) -> Vec<AccountSummary> {
+    /// `rates`는 계정 키(`rates::key_for_account`) → Claude가 알려 준 한도.
+    pub fn all_summaries(
+        &self,
+        now_ms: u64,
+        utc_offset_min: i64,
+        rates: &HashMap<String, RateLimits>,
+    ) -> Vec<AccountSummary> {
         self.accounts
             .iter()
             .map(|(name, paths)| {
                 let mut combined = WindowUsage::default();
                 for path in paths {
-                    merge_window(&mut combined, &aggregate_folder(path, now_ms));
+                    merge_window(
+                        &mut combined,
+                        &aggregate_folder(path, now_ms, utc_offset_min),
+                    );
                 }
                 AccountSummary {
                     name: name.clone(),
@@ -65,11 +67,10 @@ impl AccountRegistry {
                         .map(|p| p.to_string_lossy().into_owned())
                         .collect(),
                     usage: combined,
-                    limits: AccountLimits {
-                        five_hour: FIVE_HOUR_LIMIT,
-                        weekly: WEEKLY_LIMIT,
-                        estimated: true,
-                    },
+                    rate_limits: rates
+                        .get(&key_for_account(name))
+                        .map(|r| fresh(r.clone(), now_ms))
+                        .filter(|r| !r.is_empty()),
                 }
             })
             .collect()
@@ -112,22 +113,62 @@ fn wsl_claude_paths() -> Vec<(String, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::Window;
 
     #[test]
     fn registry_new_includes_windows_claude() {
         let reg = AccountRegistry::new();
-        let _ = reg.all_summaries(crate::usage::now_ms());
+        let _ = reg.all_summaries(crate::usage::now_ms(), 0, &HashMap::new());
+    }
+
+    fn one_account() -> (tempfile::TempDir, AccountRegistry) {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = AccountRegistry {
+            accounts: vec![("기본 계정".to_string(), vec![dir.path().to_path_buf()])],
+        };
+        (dir, reg)
+    }
+
+    fn rates(resets_at: u64) -> HashMap<String, RateLimits> {
+        let w = Window {
+            used_percentage: 23.5,
+            resets_at,
+        };
+        let limits = RateLimits {
+            five_hour: Some(w),
+            seven_day: None,
+            updated_ms: 1,
+        };
+        HashMap::from([("default".to_string(), limits)])
     }
 
     #[test]
-    fn all_summaries_returns_estimated_limits() {
-        let dir = tempfile::tempdir().unwrap();
-        let reg = AccountRegistry {
-            accounts: vec![("테스트".to_string(), vec![dir.path().to_path_buf()])],
-        };
-        let summaries = reg.all_summaries(crate::usage::now_ms());
+    fn without_a_report_from_claude_no_limit_is_shown() {
+        let (_dir, reg) = one_account();
+        let summaries = reg.all_summaries(crate::usage::now_ms(), 0, &HashMap::new());
         assert_eq!(summaries.len(), 1);
-        assert!(summaries[0].limits.estimated);
-        assert_eq!(summaries[0].limits.five_hour, FIVE_HOUR_LIMIT);
+        assert!(summaries[0].rate_limits.is_none());
+    }
+
+    #[test]
+    fn the_limit_claude_reported_is_attached_to_its_account() {
+        let (_dir, reg) = one_account();
+        let now = crate::usage::now_ms();
+        let shown = reg.all_summaries(now, 0, &rates(now / 1000 + 3600))[0]
+            .rate_limits
+            .clone()
+            .unwrap();
+        assert_eq!(shown.five_hour.unwrap().used_percentage, 23.5);
+    }
+
+    #[test]
+    fn a_limit_past_its_reset_time_is_not_shown() {
+        let (_dir, reg) = one_account();
+        let now = crate::usage::now_ms();
+        assert!(
+            reg.all_summaries(now, 0, &rates(now / 1000 - 1))[0]
+                .rate_limits
+                .is_none()
+        );
     }
 }

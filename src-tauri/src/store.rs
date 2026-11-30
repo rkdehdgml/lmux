@@ -634,7 +634,11 @@ impl Store {
         })
     }
 
-    pub fn set_mobile_permission(&mut self, id: &str, permission: MobilePermission) -> Result<(), String> {
+    pub fn set_mobile_permission(
+        &mut self,
+        id: &str,
+        permission: MobilePermission,
+    ) -> Result<(), String> {
         self.change(|state| {
             let device = state
                 .mobile_devices
@@ -653,7 +657,11 @@ impl Store {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64;
-            if let Some(d) = state.mobile_devices.iter_mut().find(|d| d.token_hash == token_hash) {
+            if let Some(d) = state
+                .mobile_devices
+                .iter_mut()
+                .find(|d| d.token_hash == token_hash)
+            {
                 d.last_seen_ms = now_ms;
             }
             Ok(())
@@ -685,6 +693,17 @@ mod tests {
         assert!(s.prevent_sleep);
         assert_eq!(s.terminal_font_size, 13);
         assert_eq!(s.scrollback_lines, 10000);
+    }
+
+    /// 한도 입력 항목은 없앴다. 이미 저장된 파일에 남아 있어도 열려야 한다.
+    #[test]
+    fn settings_files_with_the_removed_usage_limits_still_load() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.insert("usageLimitFiveHour".into(), 15_105_064.into());
+        object.insert("usageLimitWeekly".into(), 0.into());
+        let back: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(back.terminal_font_size, 13);
     }
 
     #[test]

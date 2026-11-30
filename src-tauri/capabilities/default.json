@@ -43,6 +43,11 @@
     "allow-mobile-revoke-device",
     "allow-mobile-set-permission",
     "allow-mobile-get-devices",
-    "allow-mobile-access-log"
+    "allow-mobile-access-log",
+    "allow-get-settings",
+    "allow-save-settings",
+    "allow-prevent-sleep",
+    "allow-update-last-running",
+    "allow-get-last-running"
   ]
 }

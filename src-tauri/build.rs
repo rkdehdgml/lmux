@@ -28,6 +28,20 @@ const COMMANDS: &[&str] = &[
     "git_worktree_list_cmd",
     "git_worktree_add_cmd",
     "git_worktree_remove_cmd",
+    "get_settings",
+    "save_settings",
+    "prevent_sleep",
+    "update_last_running",
+    "get_last_running",
+    "mobile_start",
+    "mobile_status",
+    "mobile_qr_info",
+    "mobile_approve_pairing",
+    "mobile_reject_pairing",
+    "mobile_revoke_device",
+    "mobile_set_permission",
+    "mobile_get_devices",
+    "mobile_access_log",
 ];
 
 fn main() {

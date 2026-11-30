@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-last-running"
+description = "Enables the update_last_running command without any pre-configured scope."
+commands.allow = ["update_last_running"]
+
+[[permission]]
+identifier = "deny-update-last-running"
+description = "Denies the update_last_running command without any pre-configured scope."
+commands.deny = ["update_last_running"]

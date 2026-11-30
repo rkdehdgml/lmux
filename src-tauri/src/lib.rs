@@ -9,6 +9,7 @@ mod layout;
 mod mobile;
 mod mobile_pwa;
 mod notifications;
+mod rates;
 mod ring;
 mod session;
 mod shell;
@@ -43,6 +44,8 @@ pub struct HookStates {
 struct HookEntry {
     run: u64,
     name: String,
+    /// 이 세션이 쓰는 계정(`rates::key_for_shell`). statusLine의 구독 한도를 그 계정에 모은다.
+    account: String,
     live: Option<Live>,
     context: Option<Context>,
 }
@@ -309,6 +312,7 @@ fn session_start(
         HookEntry {
             run,
             name: session_name,
+            account: rates::key_for_shell(&launch.shell),
             live: None,
             context: None,
         },
@@ -445,9 +449,25 @@ fn layout_delete(workspace: Shared<'_>, id: String) -> Result<StoredState, Strin
 }
 
 #[tauri::command(async)]
-fn account_list(registry: State<'_, Mutex<AccountRegistry>>) -> Vec<account::AccountSummary> {
-    let reg = registry.lock().unwrap();
-    reg.all_summaries(usage::now_ms())
+fn account_list(
+    registry: State<'_, Mutex<AccountRegistry>>,
+    rate_store: State<'_, rates::RateStore>,
+    utc_offset_minutes: i64,
+) -> Vec<account::AccountSummary> {
+    // 한도는 복사만 하고 바로 잠금을 푼다. 로그 집계는 잠금 밖에서 한다.
+    let limits = rate_store
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let reg = registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reg.all_summaries(
+        usage::now_ms(),
+        utc_offset_minutes.clamp(-14 * 60, 14 * 60),
+        &limits,
+    )
 }
 
 // ─────────────────────── 변경 사항 명령 ───────────────────────
@@ -680,18 +700,27 @@ fn get_last_running(workspace: Shared<'_>) -> Result<Vec<String>, String> {
 // ──────────────────────── 모바일 커맨드 ────────────────────────
 
 #[tauri::command(async)]
-fn mobile_start(app_handle: AppHandle, workspace: Shared<'_>) -> Result<mobile::MobileStatus, String> {
+fn mobile_start(
+    app_handle: AppHandle,
+    workspace: Shared<'_>,
+) -> Result<mobile::MobileStatus, String> {
     let _ = workspace; // lock 획득 테스트 (오류 조기 반환)
     drop(lock(&workspace)?);
     // 이미 실행 중이면 현재 상태 반환
-    if let Ok(srv) = app_handle.state::<std::sync::Mutex<Option<mobile::MobileServer>>>().lock() {
+    if let Ok(srv) = app_handle
+        .state::<std::sync::Mutex<Option<mobile::MobileServer>>>()
+        .lock()
+    {
         if let Some(ref s) = *srv {
             return Ok(s.status.clone());
         }
     }
     let srv = mobile::MobileServer::start(app_handle.clone())?;
     let status = srv.status.clone();
-    if let Ok(mut guard) = app_handle.state::<std::sync::Mutex<Option<mobile::MobileServer>>>().lock() {
+    if let Ok(mut guard) = app_handle
+        .state::<std::sync::Mutex<Option<mobile::MobileServer>>>()
+        .lock()
+    {
         *guard = Some(srv);
     }
     Ok(status)
@@ -699,7 +728,10 @@ fn mobile_start(app_handle: AppHandle, workspace: Shared<'_>) -> Result<mobile::
 
 #[tauri::command]
 fn mobile_status(app_handle: AppHandle) -> mobile::MobileStatus {
-    if let Ok(srv) = app_handle.state::<std::sync::Mutex<Option<mobile::MobileServer>>>().lock() {
+    if let Ok(srv) = app_handle
+        .state::<std::sync::Mutex<Option<mobile::MobileServer>>>()
+        .lock()
+    {
         if let Some(ref s) = *srv {
             return s.status.clone();
         }
@@ -716,9 +748,7 @@ fn mobile_status(app_handle: AppHandle) -> mobile::MobileStatus {
 #[tauri::command]
 fn mobile_qr_info(app_handle: AppHandle) -> Result<mobile::QrInfo, String> {
     let binding = app_handle.state::<std::sync::Mutex<Option<mobile::MobileServer>>>();
-    let guard = binding
-        .lock()
-        .map_err(|_| "상태 잠금 실패".to_string())?;
+    let guard = binding.lock().map_err(|_| "상태 잠금 실패".to_string())?;
     guard
         .as_ref()
         .map(|s| s.qr_info())
@@ -732,9 +762,7 @@ fn mobile_approve_pairing(
     pair_id: String,
 ) -> Result<(), String> {
     let binding = app_handle.state::<std::sync::Mutex<Option<mobile::MobileServer>>>();
-    let guard = binding
-        .lock()
-        .map_err(|_| "상태 잠금 실패".to_string())?;
+    let guard = binding.lock().map_err(|_| "상태 잠금 실패".to_string())?;
     let srv = guard
         .as_ref()
         .ok_or_else(|| "모바일 서버가 실행 중이 아니에요".to_string())?;
@@ -765,9 +793,7 @@ fn mobile_approve_pairing(
 #[tauri::command(async)]
 fn mobile_reject_pairing(app_handle: AppHandle, pair_id: String) -> Result<(), String> {
     let binding = app_handle.state::<std::sync::Mutex<Option<mobile::MobileServer>>>();
-    let guard = binding
-        .lock()
-        .map_err(|_| "상태 잠금 실패".to_string())?;
+    let guard = binding.lock().map_err(|_| "상태 잠금 실패".to_string())?;
     let srv = guard
         .as_ref()
         .ok_or_else(|| "모바일 서버가 실행 중이 아니에요".to_string())?;
@@ -824,6 +850,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(Sessions::default())
         .manage(Arc::new(HookStates::default()))
+        .manage(rates::RateStore::default())
         .manage(Arc::new(FileTracker::default()))
         .manage(Mutex::new(AccountRegistry::new()))
         .manage(Mutex::new(Option::<mobile::MobileServer>::None))
@@ -840,7 +867,7 @@ pub fn run() {
             let (sleep_tx, sleep_rx) = std::sync::mpsc::sync_channel::<bool>(2);
             std::thread::spawn(move || {
                 use windows_sys::Win32::System::Power::{
-                    SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+                    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
                 };
                 let mut active = false;
                 for enable in sleep_rx {
@@ -1006,6 +1033,41 @@ fn any_session_working(states: &HookStates) -> bool {
         .any(|e| matches!(e.live, Some(Live::Working)))
 }
 
+/// statusLine 값(컨텍스트 사용량, 구독 한도)을 반영하고 화면에 알린다.
+fn handle_status(app: &AppHandle, states: &HookStates, ev: &SessionEvent) {
+    let Some(status) = events::parse_status(&ev.body) else {
+        return;
+    };
+    let mut guard = states.states.lock().unwrap();
+    let Some(entry) = guard.get_mut(&ev.session) else {
+        return; // 등록되지 않은 세션의 늦은 이벤트 무시
+    };
+    if status.context.is_some() {
+        entry.context = status.context.clone();
+    }
+    let account = entry.account.clone();
+    let payload = SessionStatePayload {
+        id: ev.session.clone(),
+        run: entry.run,
+        live: entry.live.clone().map(LivePayload::from),
+        context: entry.context.clone().map(ContextPayload::from),
+    };
+    drop(guard);
+
+    if status.five_hour.is_some() || status.seven_day.is_some() {
+        let store = app.state::<rates::RateStore>();
+        let mut map = store
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let merged = rates::merge(map.remove(&account), &status, usage::now_ms());
+        map.insert(account, merged);
+        drop(map);
+        let _ = app.emit("rate-limits", ());
+    }
+    let _ = app.emit("session-state", payload);
+}
+
 /// 훅 이벤트를 받아 세션 상태를 갱신하고 Tauri 이벤트를 발행한다.
 fn process_hook_event(
     app: &AppHandle,
@@ -1015,6 +1077,10 @@ fn process_hook_event(
 ) {
     use tauri_plugin_notification::NotificationExt;
 
+    if ev.hook == hooks::STATUS_EVENT {
+        handle_status(app, states, &ev);
+        return;
+    }
     let hook = match events::parse(&ev.hook, &ev.body) {
         Ok(h) => h,
         Err(_) => return,
@@ -1060,9 +1126,13 @@ fn process_hook_event(
     let now_working = matches!(entry.live, Some(Live::Working));
     drop(guard);
     if now_working {
-        let _ = app.state::<std::sync::mpsc::SyncSender<bool>>().try_send(true);
+        let _ = app
+            .state::<std::sync::mpsc::SyncSender<bool>>()
+            .try_send(true);
     } else if !any_session_working(states) {
-        let _ = app.state::<std::sync::mpsc::SyncSender<bool>>().try_send(false);
+        let _ = app
+            .state::<std::sync::mpsc::SyncSender<bool>>()
+            .try_send(false);
     }
 
     // 컨텍스트는 Stop 이벤트에서 transcript를 읽어 갱신 (추후 구현; 현재는 유지)
@@ -1095,5 +1165,35 @@ fn process_hook_event(
         if !is_focused {
             let _ = app.notification().builder().title(&title).show();
         }
+    }
+}
+
+#[cfg(test)]
+mod command_permission_tests {
+    /// 핸들러에 있는 명령은 build.rs 목록과 capabilities에도 있어야 화면에서 부를 수 있다.
+    /// 빠지면 빌드는 되지만 실행 중에 "not allowed by ACL"로 막힌다.
+    #[test]
+    fn every_command_is_declared_and_allowed() {
+        let lib = include_str!("lib.rs");
+        let list = lib.split_once("generate_handler![").unwrap().1;
+        let list = list.split_once("])").unwrap().0;
+        let commands: Vec<&str> = list
+            .lines()
+            .map(|line| line.split("//").next().unwrap())
+            .flat_map(|line| line.split(','))
+            .filter_map(|item| item.trim().rsplit("::").next())
+            .filter(|name| !name.is_empty())
+            .collect();
+        assert!(commands.len() > 30, "{commands:?}");
+        let build = include_str!("../build.rs");
+        let allowed = include_str!("../capabilities/default.json");
+        let missing: Vec<&str> = commands
+            .into_iter()
+            .filter(|name| {
+                !build.contains(&format!("\"{name}\""))
+                    || !allowed.contains(&format!("\"allow-{}\"", name.replace('_', "-")))
+            })
+            .collect();
+        assert!(missing.is_empty(), "권한이 빠진 명령: {missing:?}");
     }
 }

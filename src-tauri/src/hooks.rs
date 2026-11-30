@@ -4,38 +4,51 @@ use std::path::{Path, PathBuf};
 
 /// 세션별 Claude --settings JSON을 생성한다.
 /// 훅 명령은 항상 정상 종료(|| true)하고 timeout: 5초.
-pub fn settings_json(port: u16, session: &str, token: &str, wsl: bool) -> String {
-    let url_base = format!("http://127.0.0.1:{port}/event/{session}/{token}");
-    let curl = if wsl {
-        // WSL: curl.exe 우선, 없으면 curl
+/// 훅 이벤트. 실제 Claude의 훅 환경에는 이벤트 이름을 담은 변수가 없어서(2.1.332에서 확인)
+/// 이벤트마다 이름을 URL에 직접 넣는다.
+pub const EVENTS: &[&str] = &[
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PermissionRequest",
+    "Stop",
+    "SessionEnd",
+];
+
+/// statusLine이 보내는 곳. Claude가 알려 주는 컨텍스트 사용률과 구독 한도가 온다.
+pub const STATUS_EVENT: &str = "StatusLine";
+
+/// 본문(stdin)을 그대로 보내고 화면에는 아무것도 내지 않는다(statusLine 출력이 곧 화면 표시이므로).
+/// Windows는 셸에 따라 달라지는 문법(`%VAR%`, `||`, `;`)을 쓰지 않는다.
+fn command(url_base: &str, event: &str, wsl: bool) -> String {
+    if wsl {
+        // WSL(bash): Windows의 curl.exe가 안 되면 Linux curl
         format!(
-            "curl.exe -s -m 3 -X POST --data-binary @- '{url_base}/${{CLAUDE_HOOK_EVENT}}' 2>/dev/null || curl -s -m 3 -X POST --data-binary @- '{url_base}/${{CLAUDE_HOOK_EVENT}}' 2>/dev/null || true"
+            "curl.exe -s -m 3 -o NUL --data-binary \"@-\" '{url_base}/{event}' 2>/dev/null || curl -s -m 3 -o /dev/null --data-binary \"@-\" '{url_base}/{event}' 2>/dev/null || true"
         )
     } else {
-        format!(
-            "curl.exe -s -m 3 -X POST --data-binary @- \"{url_base}/%CLAUDE_HOOK_EVENT%\" || true"
-        )
-    };
+        format!("curl.exe -s -m 3 -o NUL --data-binary \"@-\" \"{url_base}/{event}\"")
+    }
+}
 
-    let events = [
-        "UserPromptSubmit",
-        "PreToolUse",
-        "PermissionRequest",
-        "Stop",
-        "SessionEnd",
-    ];
-    let hooks_json: String = events
-        .iter()
-        .map(|e| {
-            format!(
-                r#""{e}":[{{"hooks":[{{"type":"command","command":{cmd},"timeout":5}}]}}]"#,
-                cmd = serde_json::to_string(&curl).unwrap()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-
-    format!(r#"{{"hooks":{{{hooks_json}}}}}"#)
+pub fn settings_json(port: u16, session: &str, token: &str, wsl: bool) -> String {
+    let url_base = format!("http://127.0.0.1:{port}/event/{session}/{token}");
+    let mut hooks = serde_json::Map::new();
+    for event in EVENTS {
+        hooks.insert(
+            (*event).into(),
+            serde_json::json!([{"hooks": [{
+                "type": "command",
+                "command": command(&url_base, event, wsl),
+                "timeout": 5
+            }]}]),
+        );
+    }
+    serde_json::json!({
+        "hooks": hooks,
+        "statusLine": {"type": "command", "command": command(&url_base, STATUS_EVENT, wsl)}
+    })
+    .to_string()
 }
 
 pub fn write(dir: &Path, session: &str, port: u16, token: &str, wsl: bool) -> io::Result<PathBuf> {
@@ -83,24 +96,82 @@ mod tests {
     }
 
     #[test]
-    fn all_five_hook_events_present() {
+    fn all_hook_events_present() {
         let json = settings_json(9000, "s", "t", false);
-        for event in &[
-            "UserPromptSubmit",
-            "PreToolUse",
-            "PermissionRequest",
-            "Stop",
-            "SessionEnd",
-        ] {
+        for event in EVENTS {
             assert!(json.contains(event), "missing event: {event}");
+        }
+        // 파일 충돌 추적(6단계)이 쓰는 이벤트
+        assert!(EVENTS.contains(&"PostToolUse"));
+    }
+
+    /// 실제 Claude의 훅 환경에는 이벤트 이름을 담은 변수가 없다(2.1.332에서 확인).
+    /// 그래서 이벤트마다 이름을 URL에 직접 넣어야 한다.
+    #[test]
+    fn each_hook_posts_to_its_own_event_name() {
+        let json = settings_json(9000, "s1", "tok", false);
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        for event in EVENTS {
+            let command = parsed["hooks"][*event][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap();
+            assert!(
+                command.contains(&format!("/event/s1/tok/{event}\"")),
+                "{event}: {command}"
+            );
+            assert!(
+                !command.contains('%') && !command.contains("${"),
+                "{command}"
+            );
         }
     }
 
     #[test]
-    fn hook_command_always_exits_zero() {
+    fn windows_commands_do_not_depend_on_the_shell() {
         let json = settings_json(9000, "s", "t", false);
-        // Windows: "|| true" 또는 명시적 종료 코드 0
-        assert!(json.contains("|| true"), "hook must always exit 0");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        for command in [
+            parsed["hooks"]["Stop"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap(),
+            parsed["statusLine"]["command"].as_str().unwrap(),
+        ] {
+            assert!(
+                !command.contains("||") && !command.contains(';'),
+                "{command}"
+            );
+            assert!(
+                command.contains("-o NUL"),
+                "응답을 화면에 내지 않는다: {command}"
+            );
+            // `@-`는 PowerShell에서 따옴표 없이는 문법 오류라서 따옴표로 감싼다(bash·cmd·PowerShell 5에서 실행해 확인).
+            assert!(command.contains("--data-binary \"@-\""), "{command}");
+        }
+    }
+
+    #[test]
+    fn status_line_posts_to_the_status_event() {
+        let json = settings_json(9000, "s1", "tok", false);
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["statusLine"]["type"], "command");
+        assert!(
+            parsed["statusLine"]["command"]
+                .as_str()
+                .unwrap()
+                .contains("/event/s1/tok/StatusLine\"")
+        );
+    }
+
+    #[test]
+    fn wsl_commands_fall_back_to_linux_curl() {
+        let json = settings_json(9000, "s", "t", true);
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let command = parsed["statusLine"]["command"].as_str().unwrap();
+        assert!(
+            command.starts_with("curl.exe") && command.contains("|| curl "),
+            "{command}"
+        );
+        assert!(command.contains("/StatusLine"), "{command}");
     }
 
     #[test]

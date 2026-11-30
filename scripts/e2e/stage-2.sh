@@ -40,6 +40,8 @@ launch() {
   sleep 5
   ab --cdp 9333 snapshot -i >/dev/null
   win -Show 5 >/dev/null
+  # 닫기 = 종료, 다시 열 때 자동 시작 없음. 트레이 숨김과 세션 복원(기본 켜짐)은 이 확인의 대상이 아니다.
+  js "window.__TAURI_INTERNALS__.invoke('get_settings').then(s=>window.__TAURI_INTERNALS__.invoke('save_settings',{settings:{...s,minimizeToTray:false,restoreSessions:false}}))" >/dev/null; sleep 1
 }
 
 add_project() { # 폴더
@@ -102,6 +104,8 @@ button '세션 열기'; sleep 5
 line '{ pwd -W; uname -o; echo 한글bash; } > bash.txt'; sleep 2
 check 'Git Bash 시작 폴더' 'grep -q "git-proj" "$OUT/git-proj/bash.txt" && grep -q Msys "$OUT/git-proj/bash.txt"'
 shot 06-gitbash
+check '사이드바 트리: 세션이 프로젝트보다 들여쓰기됨' '[[ $(js "(() => { const p = document.querySelector(\".project\"); const h = p.querySelector(\".project-name\").getBoundingClientRect().left; const s = p.querySelectorAll(\".project-children > .sess-wrap\"); return String(s.length >= 2 && [...s].every(e => e.getBoundingClientRect().left > document.querySelector(\".project-head\").getBoundingClientRect().left + 10)) })()" | tr -d \") == *true* ]]'
+check '사이드바 트리: 세로 안내선' '[[ $(js "getComputedStyle(document.querySelector(\".project-children\")).borderLeftWidth" | tr -d \") == *1px* ]]'
 
 echo '== 일반 폴더 + WSL'
 add_project 'plain'; button '추가하고 세션 열기'; sleep 1
@@ -138,8 +142,9 @@ choose_shell 'Git Bash'; ab select '#ns-agent' claude >/dev/null; sleep 1
 ab fill 'textarea[aria-label="첫 지시"]' '고쳐 줘 a&echo INJECTED "따옴표" $(id) %PATH%' >/dev/null
 button '세션 열기'; sleep 8
 ARGS="$OUT/일감 폴더/claude-args.txt"
-EXPECTED='[1][고쳐 줘 a&echo INJECTED "따옴표" $(id) %PATH%]'
-check '첫 지시가 인수 하나로 전달됨' '[[ $(head -1 "$ARGS") == "$EXPECTED" ]]'
+# Claude에는 훅 설정(`--settings <파일>`)이 먼저 붙는다. 첫 지시는 마지막 인수 하나여야 한다.
+EXPECTED='[고쳐 줘 a&echo INJECTED "따옴표" $(id) %PATH%]'
+check '첫 지시가 인수 하나로 전달됨' '[[ $(head -1 "$ARGS") == "[3][--settings]["*".json]$EXPECTED" ]]'
 shot 05b-first-prompt
 check '긴 이름에도 사이드바 폭 유지' '[[ $(js "String(document.querySelector(\".sidebar\").offsetWidth)") == *280* ]]'
 check '시작 파일은 명령을 가져가지 못함' '[[ -s "$OUT/home/taken.txt" && -z $(tr -d "[:space:]" < "$OUT/home/taken.txt") ]]'
@@ -164,7 +169,7 @@ check '다시 시작하면 에이전트 명령 재실행' 'grep -q custom-starte
 
 echo '== 세션 삭제(확인 후)'
 js "[...document.querySelectorAll('.sess')].find(b => b.innerText.includes('bash 세션')).click()" >/dev/null; sleep 1
-button '세션 삭제'; sleep 1; shot 10-confirm-delete
+js "document.querySelector('.panel .ph [aria-label=\"세션 삭제\"]').click()" >/dev/null; sleep 1; shot 10-confirm-delete
 check '확인 전에는 남아 있음' '[[ $(sidebar) == *"bash 세션"* ]]'
 button '삭제'; sleep 1
 check '삭제됨' '[[ $(sidebar) != *"bash 세션"* ]]'
@@ -200,7 +205,7 @@ if [[ $HAS_WSL == *true* ]]; then
 fi
 
 echo '== 프로젝트 등록 해제(파일은 남는다)'
-button 'git-proj 등록 해제'; sleep 1; button '등록 해제'; sleep 1
+button 'git-proj 프로젝트 삭제'; sleep 1; button '삭제'; sleep 1
 check '목록에서 제거' '[[ $(sidebar) != *"git-proj"* ]]'
 check '파일 유지' 'test -f "$OUT/git-proj/m.txt"'
 

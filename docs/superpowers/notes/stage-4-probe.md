@@ -83,3 +83,8 @@ PreToolUse 필드 전부 + :
 | `hook_event_name` | 전체 | 이벤트 분류 |
 | `tool_use_id` | PreToolUse / PermissionRequest | 오래된 클릭 방지 |
 | `tool_name` | PreToolUse / PermissionRequest | 승인 UI 표시 |
+
+## 정정 (2026-11-30, Claude Code 2.1.332 실측)
+- `--settings` 파일의 `statusLine`과 `hooks`는 **함께 동작한다**. 위 "NOT CONFIRMED"는 2.1.178 기준이며 현재 버전에는 해당하지 않는다.
+- statusLine 표준입력 JSON에 `rate_limits.{five_hour,seven_day}.{used_percentage,resets_at(epoch 초)}`와 `context_window`가 들어 있다(첫 응답 뒤부터). 5단계 사용량 표시는 이 값을 쓴다(설정의 수동 한도 입력은 삭제).
+- 훅 환경에는 이벤트 이름 변수(`CLAUDE_HOOK_EVENT`)가 **없다**. 그래서 이벤트마다 이름을 URL에 직접 넣는다(`/event/<세션>/<토큰>/<이벤트>`).

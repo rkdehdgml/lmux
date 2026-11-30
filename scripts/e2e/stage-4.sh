@@ -2,7 +2,7 @@
 # 4단계 실행 확인: 훅 상태·컨텍스트·승인·알림. Git Bash에서 실행.
 # 필요: agent-browser, node, curl.exe, 먼저 `npx tauri build --no-bundle`. 실행 중인 Lmux가 없어야 한다.
 # 화면을 건드리면 창이 최소화돼 실패한다. 실행 중에는 손대지 않는다.
-cd "$(dirname "$0")"
+cd "$(dirname "$0")"; E2E_DIR="$PWD"
 ROOT="$(cd ../.. && pwd)"
 export OUT="${OUT:-${TMPDIR:-/tmp}/lmux-e2e}/stage-4"
 rm -rf "$OUT"; mkdir -p "$OUT/data" "$OUT/work"
@@ -38,13 +38,14 @@ fire() {
 
 sleep 0.3
 fire "UserPromptSubmit" '{"hook_event_name":"UserPromptSubmit"}'
-sleep 2.0  # Working 상태 확인 창
+sleep 8  # Working 상태 확인 창
 fire "PermissionRequest" '{"hook_event_name":"PermissionRequest","tool_use_id":"tu_test","tool_name":"Bash"}'
 sleep 0.3
-read -r _CHOICE  # session_approve 가 "1\r" 등을 보낸다
+read -r CHOICE  # session_approve 가 "1\r" 등을 보낸다
+printf '[%s]' "$CHOICE" > approved.txt
 sleep 0.3
 fire "Stop" '{"hook_event_name":"Stop"}'
-sleep 0.3
+sleep 12  # 완료 상태 확인 창. SessionEnd가 오면 훅 상태는 지워진다
 fire "SessionEnd" '{"hook_event_name":"SessionEnd"}'
 exit 0
 FAKE_CLAUDE
@@ -80,7 +81,13 @@ launch() {
   sleep 5
   ab --cdp 9336 snapshot -i >/dev/null
   win -Show 5 >/dev/null
+  # 닫기 = 종료, 다시 열 때 자동 시작 없음. 트레이 숨김과 세션 복원(기본 켜짐)은 이 확인의 대상이 아니다.
+  js "window.__TAURI_INTERNALS__.invoke('get_settings').then(s=>window.__TAURI_INTERNALS__.invoke('save_settings',{settings:{...s,minimizeToTray:false,restoreSessions:false}}))" >/dev/null; sleep 1
 }
+
+# 조건이 맞을 때까지 최대 15초 기다린다(가짜 claude와 확인 시점의 속도 차이).
+waitcheck() { if until_ok "$2"; then echo "PASS $1"; else echo "FAIL $1"; FAILED=1; fi; }
+until_ok() { local i; for i in $(seq 15); do eval "$1" && return 0; sleep 1; done; return 1; }
 
 # ── 준비 ──────────────────────────────────────────────────────────────────────
 echo '== 준비: 프로젝트·세션 추가'
@@ -101,7 +108,7 @@ shot 00-before-start
 echo '== 세션 시작 → Working 상태'
 js "document.querySelector('.term-error button')?.click()" >/dev/null
 # bash 시작 + .bash_profile + claude 시작 + 0.3s delay + UserPromptSubmit = 약 2.5초
-sleep 2.5
+until_ok '[[ $(state) == "작업 중" ]]'
 check '사이드바 점: working' '[[ $(dot_class) == *"working"* ]]'
 check '상태 텍스트: 작업 중' '[[ $(state) == "작업 중" ]]'
 check 'Working 중 승인 단추 없음' '[[ $(has_approve) == false ]]'
@@ -110,7 +117,7 @@ shot 01-working
 # ── PermissionRequest → Waiting, 승인 단추 ────────────────────────────────────
 echo '== PermissionRequest → Waiting 상태'
 # fake claude는 2초 후 PermissionRequest 전송
-sleep 2.5
+until_ok '[[ $(state) == "승인 대기" ]]'
 check '사이드바 점: waiting' '[[ $(dot_class) == *"waiting"* ]]'
 check '상태 텍스트: 승인 대기' '[[ $(state) == "승인 대기" ]]'
 check '승인 단추 나타남' '[[ $(has_approve) == true ]]'
@@ -144,7 +151,8 @@ fi
 
 # ── 승인 클릭 → Stop → Done ───────────────────────────────────────────────────
 echo '== 승인 클릭 → Done 상태'
-button '1 · 예'; sleep 2
+button '1 · 예'; until_ok '[[ $(state) == "완료" ]]'
+check '승인 입력이 에이전트에 전달됨' '[[ $(tr -d "\r\n" < "$OUT/work/approved.txt") == "[1]" ]]'
 check '승인 후 단추 사라짐' '[[ $(has_approve) == false ]]'
 check '완료 상태' '[[ $(state) == "완료" ]]'
 check '사이드바 점: done' '[[ $(dot_class) == *"done"* ]]'
@@ -152,6 +160,35 @@ shot 03-done
 
 echo '== 완료 후 승인 단추 없음(오래된 클릭 불가)'
 check '완료 후 승인 단추 없음' '[[ $(has_approve) == false ]]'
+
+# ── 실제 훅·statusLine 명령을 셸에서 실행 ─────────────────────────────────────
+# 앱이 만든 설정 파일의 명령을 Claude와 똑같이 그대로 실행한다(가짜 claude는 이벤트 이름을 직접 붙여 이 문제를 못 잡는다).
+echo '== 설정 파일의 명령을 셸 3종에서 실행: 구독 한도·컨텍스트'
+SET_W="$(cygpath -w "$OUT/data/hooks/${SESSION_ID}.json")"
+cmdline() { node -pe "const s=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); process.argv[2]==='status' ? s.statusLine.command : s.hooks[process.argv[2]][0].hooks[0].command" "$SET_W" "$1"; }
+header_text() { js "(document.querySelector('.usage-cluster')?.innerText??'없음').replace(/\n+/g,' ')" | tr -d '"'; }
+status_body() { # 5시간% 주간% 컨텍스트사용토큰
+  local now; now=$(date +%s)
+  printf '{"context_window":{"context_window_size":1000000,"used_percentage":7,"current_usage":{"input_tokens":10,"cache_creation_input_tokens":%s,"cache_read_input_tokens":0}},"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}}}' "$3" "$1" $((now + 7200)) "$2" $((now + 90000))
+}
+check 'Claude 응답 전에는 한도를 만들어 내지 않음' '[[ $(header_text) != *"%"* ]]'
+status_body 23.5 41 20000 | bash -c "$(cmdline status)"; sleep 2
+waitcheck 'Git Bash: statusLine 명령 → 5시간 24%' '[[ $(header_text) == *"기본 계정 24%"* ]]'
+check '컨텍스트: statusLine의 정확한 값' '[[ $(js "document.querySelector(\".ctx-ring-num\")?.innerText??\"없음\"" | tr -d \") == *"20K/1000K"* ]]'
+status_body 40 5 30000 | powershell -NoProfile -Command "$(cmdline status)" >/dev/null 2>&1; sleep 2
+check 'PowerShell: statusLine 명령도 같은 값을 보냄' '[[ $(header_text) == *"기본 계정 40%"* ]]'
+status_body 61 5 30000 | node "$(cygpath -w "$E2E_DIR/run-cmd.cjs")" "$(cmdline status)" >/dev/null 2>&1; sleep 2
+waitcheck 'cmd: statusLine 명령도 같은 값을 보냄' '[[ $(header_text) == *"기본 계정 61%"* ]]'
+check '5시간 사용률은 로그 토큰이 아닌 Claude가 준 값' '[[ $(header_text) != *"M"* ]]'
+printf '{"hook_event_name":"UserPromptSubmit"}' | bash -c "$(cmdline UserPromptSubmit)"; sleep 2
+waitcheck '실제 훅 명령(UserPromptSubmit) → 작업 중' '[[ $(state) == "작업 중" ]]'
+printf '{"hook_event_name":"Stop"}' | node "$(cygpath -w "$E2E_DIR/run-cmd.cjs")" "$(cmdline Stop)" >/dev/null 2>&1; sleep 2
+waitcheck 'cmd에서 실행한 훅 명령(Stop) → 완료' '[[ $(state) == "완료" ]]'
+js "document.querySelector('.usage-cluster').click()" >/dev/null; sleep 1
+waitcheck '계정 창: Claude가 준 5시간 사용률·초기화 시각' '[[ $(js "document.querySelector(\".accounts-panel\")?.innerText??\"없음\"" | tr -d \") == *"61%"* ]]'
+waitcheck '계정 창: 초기화 시각 표시' '[[ $(js "document.querySelector(\".accounts-panel\")?.innerText??\"없음\"" | tr -d \") == *"후 초기화"* ]]'
+shot 04-rate-limits
+js "document.querySelector('.accounts-close')?.click()" >/dev/null; sleep 1
 
 # ── 세션 삭제 → 설정 파일 삭제 ──────────────────────────────────────────────
 echo '== 세션 삭제 → 설정 파일 삭제됨'

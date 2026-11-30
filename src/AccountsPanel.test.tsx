@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { render, screen, cleanup } from "@testing-library/react";
 import { describe, test, expect, afterEach } from "vitest";
-import AccountsPanel, { formatTokens, computeBar } from "./AccountsPanel";
+import AccountsPanel, { formatTokens, windowTotal, rateBar, resetText, ageText } from "./AccountsPanel";
 import type { AccountSummary } from "./api";
 
 describe("formatTokens", () => {
@@ -14,39 +14,54 @@ describe("formatTokens", () => {
   test("large K rounds to M boundary", () => expect(formatTokens(999_500)).toBe("1.0M"));
 });
 
-describe("computeBar", () => {
-  test("returns pct and label when estimated=false and usage within limit", () => {
-    const result = computeBar(100_000, 500_000, false);
-    expect(result.pct).toBe(20);
-    expect(result.label).toContain("20%");
-    expect(result.showBar).toBe(true);
+describe("windowTotal", () => {
+  test("캐시 읽기는 사용량에 넣지 않는다", () => {
+    expect(windowTotal({ input: 10, output: 20, cacheCreation: 30, cacheRead: 179_000_000 })).toBe(60);
   });
+});
 
-  test("does not cap pct at 100 when usage exceeds limit and estimated=false", () => {
-    const result = computeBar(600_000, 500_000, false);
-    expect(result.pct).toBeGreaterThan(100);
-    expect(result.barWidth).toBe(100);
+describe("rateBar", () => {
+  test("Claude가 준 사용률을 그대로 보인다(반올림, 막대는 100%에서 멈춤)", () => {
+    expect(rateBar({ usedPercentage: 23.5, resetsAt: 1 })).toEqual({ text: "24%", width: 24 });
+    expect(rateBar({ usedPercentage: 100, resetsAt: 1 })).toEqual({ text: "100%", width: 100 });
   });
-
-  test("hides bar and percentage when estimated=true", () => {
-    const result = computeBar(82_300_000, 500_000, true);
-    expect(result.showBar).toBe(false);
-    expect(result.label).not.toContain("%");
-    expect(result.label).toContain("82.3M");
+  test("값이 없으면 퍼센트를 만들지 않는다", () => {
+    expect(rateBar(null)).toBeNull();
+    expect(rateBar(undefined)).toBeNull();
   });
+});
 
-  test("shows only usage when estimated=true regardless of limit", () => {
-    const result = computeBar(486_000_000, 2_500_000, true);
-    expect(result.showBar).toBe(false);
-    expect(result.pct).toBeNull();
+describe("resetText", () => {
+  const now = 1_000_000_000_000;
+  const at = (seconds: number) => now / 1000 + seconds;
+  test("남은 시간을 읽기 쉽게", () => {
+    expect(resetText(at(2 * 3600 + 10 * 60), now)).toBe("2시간 10분 후 초기화");
+    expect(resetText(at(45 * 60), now)).toBe("45분 후 초기화");
+    expect(resetText(at(26 * 3600), now)).toBe("1일 2시간 후 초기화");
+    expect(resetText(at(20), now)).toBe("곧 초기화");
+  });
+  test("지난 시각은 표시하지 않는다", () => expect(resetText(at(-5), now)).toBe(""));
+});
+
+describe("ageText", () => {
+  const now = 1_000_000_000_000;
+  test("받은 지 얼마나 됐는지", () => {
+    expect(ageText(now - 20_000, now)).toBe("방금");
+    expect(ageText(now - 12 * 60_000, now)).toBe("12분 전 기준");
+    expect(ageText(now - 3 * 3_600_000, now)).toBe("3시간 전 기준");
   });
 });
 
 function makeUsage(overrides: Partial<AccountSummary> = {}): AccountSummary {
+  const soon = Date.now() / 1000 + 2 * 3600;
   return {
     name: "기본 계정",
     paths: ["C:\\Users\\test\\.claude"],
-    limits: { fiveHour: 500_000, weekly: 2_500_000, estimated: true },
+    rateLimits: {
+      fiveHour: { usedPercentage: 23.5, resetsAt: soon },
+      sevenDay: { usedPercentage: 41, resetsAt: soon + 86400 },
+      updatedMs: Date.now() - 12 * 60_000,
+    },
     usage: {
       today: { input: 936, output: 730_000, cacheRead: 96_700_000, cacheCreation: 0 },
       fiveHour: { input: 500_000, output: 100_000, cacheRead: 81_700_000, cacheCreation: 0 },
@@ -56,52 +71,39 @@ function makeUsage(overrides: Partial<AccountSummary> = {}): AccountSummary {
   };
 }
 
+const show = (acc: AccountSummary) =>
+  render(<AccountsPanel usages={[acc]} tickSecs={25} onClose={() => {}} onRefresh={() => {}} />);
+
 describe("AccountsPanel", () => {
   afterEach(() => cleanup());
 
-  test("does not show percentage when limits are estimated", () => {
-    render(
-      <AccountsPanel
-        usages={[makeUsage()]}
-        tickSecs={25}
-        onClose={() => {}}
-        onRefresh={() => {}}
-      />
-    );
-    expect(screen.queryByText(/100%/)).toBeNull();
+  test("Claude가 알려 준 5시간·주간 사용률과 초기화 시각을 보인다", () => {
+    show(makeUsage());
+    expect(screen.getByText(/24%/)).toBeTruthy();
+    expect(screen.getByText(/41%/)).toBeTruthy();
+    expect(screen.getAllByText(/후 초기화/).length).toBe(2);
+    expect(screen.getByText(/12분 전 기준/)).toBeTruthy();
   });
 
-  test("shows usage amount label even when limits are estimated", () => {
-    render(
-      <AccountsPanel
-        usages={[makeUsage()]}
-        tickSecs={25}
-        onClose={() => {}}
-        onRefresh={() => {}}
-      />
-    );
-    expect(screen.getAllByText(/5시간/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/주간/).length).toBeGreaterThan(0);
+  test("한도를 받은 적이 없으면 안내하고, 로그 토큰은 그대로 보인다", () => {
+    show(makeUsage({ rateLimits: null }));
+    expect(screen.getByText(/한도 정보 없음/)).toBeTruthy();
+    expect(screen.queryByText(/%/)).toBeNull();
+    // input 500k + output 100k = 600K (캐시 읽기 제외)
+    expect(screen.getAllByText(/600K 토큰/).length).toBe(1);
   });
 
-  test("shows percentage when limits are not estimated and within limit", () => {
-    const acc = makeUsage({
-      limits: { fiveHour: 500_000, weekly: 2_500_000, estimated: false },
-      usage: {
-        today: { input: 100, output: 1_000, cacheRead: 0, cacheCreation: 0 },
-        fiveHour: { input: 60_000, output: 10_000, cacheRead: 0, cacheCreation: 0 },
-        sevenDay: { input: 100_000, output: 20_000, cacheRead: 0, cacheCreation: 0 },
-      },
-    });
-    render(
-      <AccountsPanel
-        usages={[acc]}
-        tickSecs={25}
-        onClose={() => {}}
-        onRefresh={() => {}}
-      />
-    );
-    // total5h = input(60k) + cacheCreation(0) + cacheRead(0) = 60k → 60k/500k = 12%
-    expect(screen.getByText(/12%/)).toBeTruthy();
+  test("한쪽 창만 오면 그 창만 보인다", () => {
+    const base = makeUsage();
+    show(makeUsage({ rateLimits: { ...base.rateLimits!, sevenDay: null } }));
+    expect(screen.getByText(/24%/)).toBeTruthy();
+    expect(screen.queryByText(/41%/)).toBeNull();
+    expect(screen.getByText("정보 없음")).toBeTruthy();
+  });
+
+  test("설정에서 입력받던 한도 문구가 없다", () => {
+    show(makeUsage());
+    expect(screen.queryByText(/한도 미설정/)).toBeNull();
+    expect(screen.queryByText(/추정 한도/)).toBeNull();
   });
 });

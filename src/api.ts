@@ -51,8 +51,21 @@ export const AGENTS: { id: Agent; name: string }[] = [
 
 export type TokenCounts = { input: number; output: number; cacheCreation: number; cacheRead: number };
 export type WindowUsage = { today: TokenCounts; fiveHour: TokenCounts; sevenDay: TokenCounts };
-export type AccountLimits = { fiveHour: number; weekly: number; estimated: boolean };
-export type AccountSummary = { name: string; paths: string[]; usage: WindowUsage; limits: AccountLimits };
+/** Claude가 알려 준 구독 한도 창. `resetsAt`은 초기화 시각(Unix epoch 초). */
+export type RateWindow = { usedPercentage: number; resetsAt: number };
+export type RateLimits = {
+  fiveHour: RateWindow | null;
+  sevenDay: RateWindow | null;
+  /** 값을 받은 시각(ms) */
+  updatedMs: number;
+};
+export type AccountSummary = {
+  name: string;
+  paths: string[];
+  usage: WindowUsage;
+  /** 이 계정으로 띄운 Claude 세션이 응답하기 전에는 null */
+  rateLimits: RateLimits | null;
+};
 
 export type FileStatus = "M" | "A" | "D" | "?" | "C" | "!";
 export type ChangedFile = {
@@ -167,7 +180,10 @@ export const api = {
   deleteLayout: (id: string) => invoke<StoredState>("layout_delete", { id }),
   approve: (id: string, run: number, request: string, choice: 1 | 2 | 3) =>
     invoke<void>("session_approve", { id, run, request, choice }),
-  accountList: () => invoke<AccountSummary[]>("account_list"),
+  accountList: () =>
+    invoke<AccountSummary[]>("account_list", {
+      utcOffsetMinutes: -new Date().getTimezoneOffset(),
+    }),
   getChanges: (projectPath: string) =>
     invoke<ChangeSummary>("get_changes", { projectPath }),
   getDiff: (projectPath: string, filePath: string, isGit: boolean) =>

@@ -32,6 +32,7 @@ export default function SettingsPanel({ onClose, shells = [], initialTab }: Prop
   const [activeTab, setActiveTab] = useState<Tab>(initialTab ?? "shells");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string>();
   const loaded = useRef(false);
   const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -58,12 +59,15 @@ export default function SettingsPanel({ onClose, shells = [], initialTab }: Prop
   const handleSave = async () => {
     setSaved(false);
     setSaving(true);
+    setError(undefined);
     try {
       await api.saveSettings(settings);
       applyTheme(settings.theme);
       clearTimeout(savedTimer.current);
       setSaved(true);
       savedTimer.current = setTimeout(() => setSaved(false), 2000);
+    } catch (e) {
+      setError(String(e));
     } finally {
       setSaving(false);
     }
@@ -95,6 +99,11 @@ export default function SettingsPanel({ onClose, shells = [], initialTab }: Prop
           >
             {saving ? "저장 중…" : saved ? "저장됨 ✓" : "저장"}
           </button>
+          {error && (
+            <div role="alert" style={{ fontSize: 12, color: "var(--error)", padding: "6px 4px" }}>
+              {error}
+            </div>
+          )}
         </nav>
 
         {/* Right content */}
