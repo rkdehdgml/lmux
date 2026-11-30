@@ -2,6 +2,18 @@
 
 이 프로젝트를 Claude Code로 이어서 작업할 때 **쓰고 있는 스킬·플러그인·도구**다. 플러그인 자체는 저장소에 넣지 않는다(각자의 라이선스·업데이트 때문). 이름과 출처만 적었으니 노트북의 Claude Code에서 설치한다. 설치는 사용자가 확인한 뒤에만 하고, 외부 스킬은 설치 전에 보안 점검을 한다(사용자 전역 규칙).
 
+## 설치 점검 (먼저 실행)
+```bash
+bash scripts/check-tooling.sh                    # 점검만. 아무것도 바꾸지 않는다
+bash scripts/check-tooling.sh --install          # 빠진 "필수" 플러그인·스킬 설치
+bash scripts/check-tooling.sh --install-optional # "있으면 좋은 것"까지
+```
+- 점검 대상: 아래 표의 플러그인 5개, `codex-crosscheck` 스킬, 프로그램(`node`·`cargo`·`python`·`agent-browser`·`codex`·`orca`), Claude Code 2.1 이상.
+- 설치는 **사용자가 확인한 뒤에만** 한다(전역 규칙). 플러그인은 설치 뒤 Claude Code를 다시 시작해야 적용된다.
+- 플러그인과 `codex-crosscheck`는 스크립트가 설치한다. **프로그램은 자동 설치하지 않고** 명령만 알려 준다(`npm install -g agent-browser`, `npm install -g @openai/codex` 후 `codex login`, Orca 앱).
+- `orca-cli` 스킬은 Orca 앱이 제공하므로 Orca가 있으면 따라온다.
+- 2026-11-30 작성 PC에서는 전부 설치된 상태로 점검 통과. 빠진 항목을 잡고 스킬을 복사하는 동작은 임시 폴더로 확인했고, **플러그인 실제 설치(`--install`)는 이 PC에 이미 있어서 확인하지 못했다.**
+
 ## 필수에 가까운 것
 | 이름 | 출처(마켓플레이스) | 용도 |
 |---|---|---|

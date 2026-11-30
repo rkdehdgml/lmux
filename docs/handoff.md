@@ -26,7 +26,7 @@
 ## Claude Code에서 이어가기 (노트북용 프롬프트)
 프로젝트 폴더에서 `claude`를 실행하고 이렇게 요청한다.
 
-> CLAUDE.md, docs/handoff.md, docs/progress.md, docs/decisions.md를 읽고, docs/superpowers/specs/2026-11-30-agent-control-cli-design.md도 읽어줘. 먼저 handoff.md의 "다음 작업 B(이름 수정)"을 superpowers 스킬로 구현·테스트·실제 앱 확인까지 해줘. 그다음 "다음 작업 A"의 설계서 11절 질문 2가지를 나에게 물어보고, 내가 답하고 설계서를 승인하면 writing-plans로 넘어가. git 명령은 내가 지시할 때만 써.
+> 먼저 `bash scripts/check-tooling.sh`를 실행해서 docs/tooling.md의 스킬·플러그인·도구가 설치됐는지 확인해줘. 빠진 게 있으면 목록을 보여 주고 나에게 한 번 확인받은 뒤 `--install`로 설치해(프로그램은 안내만 하고, 플러그인을 설치했으면 Claude Code 재시작이 필요하다고 알려줘). 그다음 CLAUDE.md, docs/handoff.md, docs/progress.md, docs/decisions.md를 읽고, docs/superpowers/specs/2026-11-30-agent-control-cli-design.md도 읽어줘. 먼저 handoff.md의 "다음 작업 B(이름 수정)"을 superpowers 스킬로 구현·테스트·실제 앱 확인까지 해줘. 그다음 "다음 작업 A"의 설계서 11절 질문 2가지를 나에게 물어보고, 내가 답하고 설계서를 승인하면 writing-plans로 넘어가. git 명령은 내가 지시할 때만 써.
 
 ## 노트북 준비물
 Windows 11 기준. 괄호는 이 작업을 한 PC에서 확인한 버전이다.
