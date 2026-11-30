@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { clipboardAction, isTerminalReply, layoutShortcut } from "./keys";
+import { clipboardAction, isImageOnlyPaste, isTerminalReply, layoutShortcut } from "./keys";
 
 const key = (code: string, mods: Partial<KeyboardEvent> = {}) => ({
   type: "keydown",
@@ -59,4 +59,13 @@ test("그 밖의 조합은 터미널로", () => {
   // F6 단독은 셸 프로그램(htop, mc)이 쓴다.
   expect(layoutShortcut(key("F6", { ctrlKey: false }))).toBeNull();
   expect(layoutShortcut(key("Backslash", { type: "keyup" }))).toBeNull();
+});
+
+test("이미지만 있는 붙여넣기를 알아본다", () => {
+  const data = (types: [string, string][], text: string) =>
+    ({ items: types.map(([kind, type]) => ({ kind, type })), getData: () => text }) as never;
+  expect(isImageOnlyPaste(data([["file", "image/png"]], ""))).toBe(true);
+  expect(isImageOnlyPaste(data([["file", "image/png"], ["string", "text/plain"]], "글"))).toBe(false);
+  expect(isImageOnlyPaste(data([["string", "text/plain"]], "글"))).toBe(false);
+  expect(isImageOnlyPaste(null)).toBe(false);
 });

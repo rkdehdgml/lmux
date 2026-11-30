@@ -1196,4 +1196,14 @@ mod command_permission_tests {
             .collect();
         assert!(missing.is_empty(), "권한이 빠진 명령: {missing:?}");
     }
+
+    /// 트레이 아이콘은 setup의 TrayIconBuilder 하나만 만든다.
+    /// 설정 파일에도 trayIcon을 두면 아이콘이 2개 뜬다(2026-11-30 실제로 발생).
+    #[test]
+    fn tray_icon_is_created_only_in_code() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert!(conf["app"]["trayIcon"].is_null(), "tauri.conf.json에 trayIcon이 있으면 트레이 아이콘이 둘이 된다");
+        assert_eq!(include_str!("lib.rs").matches(concat!("TrayIconBuilder", "::new()")).count(), 1);
+    }
 }

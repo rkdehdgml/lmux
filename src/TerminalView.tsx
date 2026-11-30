@@ -5,7 +5,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { landFocus } from "./focus";
-import { clipboardAction, isTerminalReply } from "./keys";
+import { clipboardAction, isImageOnlyPaste, isTerminalReply } from "./keys";
 import { latestOnly } from "./serial";
 
 const FONT = '"JetBrains Mono Variable", "D2Coding", "Malgun Gothic", monospace';
@@ -51,6 +51,7 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
     const el = host.current!;
     const viewer = ++viewerSeq;
     let disposed = false;
+    let onPaste: ((e: ClipboardEvent) => void) | undefined;
     let observer: ResizeObserver | undefined;
     let frame = 0;
     const report = (error: unknown) => {
@@ -151,6 +152,14 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
       };
       term.onData((data) => send(data, false));
       term.onBinary((data) => send(data, true));
+      // 클립보드가 이미지뿐이면 xterm은 글자가 없어 아무것도 못 넣는다. Alt+V(Claude Code의 Windows 이미지 붙여넣기 키)를 대신 보내면 에이전트가 클립보드 이미지를 직접 읽는다.
+      onPaste = (e: ClipboardEvent) => {
+        if (!isImageOnlyPaste(e.clipboardData)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        send("\x1bv", false);
+      };
+      el.addEventListener("paste", onPaste, true);
       term.onResize(({ cols, rows }) => void resize({ cols, rows }));
       const info = await invoke<{ run: number; exit_code: number | null }>("session_attach", {
         id: sessionId,
@@ -175,6 +184,7 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
 
     return () => {
       disposed = true;
+      if (onPaste) el.removeEventListener("paste", onPaste, true);
       observer?.disconnect();
       cancelAnimationFrame(frame);
       void invoke("session_detach", { id: sessionId, viewer });

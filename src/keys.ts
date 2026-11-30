@@ -41,3 +41,10 @@ export function layoutShortcut(e: Key & { metaKey?: boolean }): LayoutShortcut |
   // Ctrl+Shift+N: 초점 패널의 세션을 N번 패널과 바꾼다.
   return e.shiftKey ? { type: "swap", index } : { type: "focus", index };
 }
+
+/** 붙여넣기 내용이 이미지뿐(글자 없음)인지. */
+export function isImageOnlyPaste(data: Pick<DataTransfer, "items" | "getData"> | null): boolean {
+  if (!data) return false;
+  const hasImage = Array.from(data.items).some((i) => i.kind === "file" && i.type.startsWith("image/"));
+  return hasImage && data.getData("text/plain") === "";
+}
