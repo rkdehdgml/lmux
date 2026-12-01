@@ -98,7 +98,7 @@ impl Workspace {
     }
 
     /// 3단계(잠금 안): `session_worktree::add`의 결과를 반영한다. 실패하면 세션과 첫 지시를 지우고,
-    /// 만든 폴더를 기록하지 못했으면 그 폴더도 되돌린다.
+    /// 만든 폴더를 기록하지 못했으면 그 폴더도 되돌린다(Git 정리는 잠금 밖 스레드에서).
     pub fn finish_session(
         &mut self,
         mut session: SessionRecord,
@@ -111,7 +111,16 @@ impl Workspace {
                 .set_session_worktree(&session.id, &text)
                 .map(|()| text)
                 .inspect_err(|_| {
-                    session_worktree::remove_if_clean(repo, &dir, &session.id);
+                    // 잠금 점유를 피하려고 Git 정리를 별도 스레드에서 한다.
+                    // Builder::spawn은 Result를 돌려줘 패닉이 없다. 스레드 생성
+                    // 실패(매우 드문 OS 오류)이면 worktree 폴더만 남는다(수동 삭제 가능).
+                    let repo = repo.to_path_buf();
+                    let dir = dir.clone();
+                    let id = session.id.clone();
+                    let _ = std::thread::Builder::new()
+                        .spawn(move || {
+                            session_worktree::remove_if_clean(&repo, &dir, &id);
+                        });
                 })
         });
         match attached {

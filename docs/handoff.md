@@ -16,8 +16,8 @@
 - 교차검증: Codex 4차까지 진행(`docs/reviews/resume-worktree.md`, `round3-brief.md`, `round4-brief.md`). **4차의 일부는 시간이 없어 반영 안 했다** — 아래 "남은 일".
 
 **남은 일(우선순위 순)**
-1. 4차 Codex 지적 중 미반영: ① [높음, 결정 필요] 아주 긴 붙여넣기 표식(`[Pasted Content…]`)만 보고 자동 Enter를 보내는 것 — 붙여넣기 전 표식이 없을 때만 인정하도록 줄였지만 "현재 붙여넣기와 연결된 신호"는 아님. 안전을 더 높이면 긴 지시에서 자동 Enter를 포기해야 함(사용자 판단). ② Codex 감시 스레드가 자연 종료한 실행을 `running()`으로 못 거름(`session.rs:290,425`). ③ 숨김 세션 롤백이 `finish_session` 안(잠금 안)에서 Git 정리. ④ e2e가 "이번 실행이 띄운 PID"만 닫도록 더 엄격히.
-2. **4차 수정(host.rs 시작 실패 시 폴더 정리, 저장 임계 구역 재확인, diff 요청 번호, e2e 사전 점검) 이후 Codex 재검증은 아직 안 했다.** 5차를 돌려 높음·중간이 없을 때까지 반복(프로젝트 규칙).
+1. 4차 Codex 지적 중 미반영: ① [높음, 결정 필요] 아주 긴 붙여넣기 표식(`[Pasted Content…]`)만 보고 자동 Enter를 보내는 것 — 사용자가 "현재 유지(보류)" 결정. ~~② Codex 감시 스레드가 자연 종료한 실행을 `running()`으로 못 거름.~~ ✅ 수정 완료(7차 검증까지 통과). ~~③ 숨김 세션 롤백이 `finish_session` 안(잠금 안)에서 Git 정리.~~ ✅ 수정 완료(7차 검증까지 통과).
+2. ~~**4차 수정 이후 Codex 재검증.** 5차~7차까지 진행, 높음·중간 없음 확인.~~ ✅ 완료.
 3. 설치본 재설치: 설치본(`%LOCALAPPDATA%\Lmux`)은 아직 옛 버전이다. 설치 파일은 `src-tauri/target/release/bundle/nsis/Lmux_0.1.0_x64-setup.exe`(git에 없음, `npx tauri build`로 만든다). **설치하면 실행 중인 Lmux와 그 안의 Claude·Codex 세션이 모두 종료**되므로 진행 중인 작업이 없을 때 한다. 옛 세션은 대화 ID가 저장돼 있지 않아 새 대화로 시작한다.
 4. **다음 단계: WSL에서 tmux로 화면 분할**(사용자 요청 2026-12-01, "현재 작업이 모두 이상 없으면 다음 단계"). 아직 설계도 시작 안 했다. superpowers 브레인스토밍부터.
 5. 알려진 한계: worktree 폴더에 Git이 무시하는 파일(node_modules 등)이 있으면 지우지 않고 남김, WSL 셸은 worktree 세션 거절, 저장소 하위 폴더 프로젝트는 worktree 불가, 새 worktree 폴더마다 Claude·Codex가 신뢰 확인을 물음, `--resume` 대상 기록이 지워졌으면 셸만 남음.

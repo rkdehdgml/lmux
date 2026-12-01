@@ -247,7 +247,8 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
 }
 
 impl Sessions {
-    /// 실행 번호를 돌려준다. 같은 id의 세션이 이미 있으면 그 번호를 돌려주고 아무것도 하지 않는다.
+    /// 실행 번호를 돌려준다. 같은 id의 세션이 살아 있으면 그 번호를 돌려주고 아무것도 하지 않는다.
+    /// 자연 종료한 세션은 맵에서 제거하고 새 PTY로 교체한다.
     /// `on_exit`는 만들어진 실행 번호와 종료 코드를 받는다.
     pub fn start(
         &self,
@@ -262,7 +263,7 @@ impl Sessions {
         if *closing {
             return Err("앱을 종료하는 중이에요".into());
         }
-        if let Ok(run) = self.with(id, |s| s.run) {
+        if let Some(run) = self.running(id) {
             return Ok(run);
         }
         let run = self.runs.fetch_add(1, Ordering::SeqCst) + 1;
@@ -274,7 +275,11 @@ impl Sessions {
             startup,
             Box::new(move |code| on_exit(run, code)),
         )?;
-        self.map.lock().unwrap().insert(id.to_string(), session);
+        // 성공 후 삽입. 자연 종료한 stale 항목은 end()로 정리해 이전 출력 기록 유실을 막는다.
+        let stale = self.map.lock().unwrap().insert(id.to_string(), session);
+        if let Some(s) = stale {
+            end(s);
+        }
         Ok(run)
     }
 
@@ -287,9 +292,17 @@ impl Sessions {
             .ok_or_else(|| "세션이 없어요".to_string())
     }
 
-    /// 이미 띄운 세션의 실행 번호.
+    /// 이미 띄운 세션의 실행 번호. 프로세스가 자연 종료했으면 None.
     pub fn running(&self, id: &str) -> Option<u64> {
-        self.with(id, |s| s.run).ok()
+        self.with(id, |s| {
+            if s.shared.output.lock().unwrap().exit_code.is_none() {
+                Some(s.run)
+            } else {
+                None
+            }
+        })
+        .ok()
+        .flatten()
     }
 
     /// 지금까지의 출력을 조각내어 먼저 보내고, 빈 데이터로 끝을 알린 뒤 실시간 출력을 이어 보낸다.
@@ -1079,6 +1092,47 @@ mod tests {
         assert_eq!(sessions.running("r"), Some(run));
         sessions.kill("r");
         assert_eq!(sessions.running("r"), None);
+    }
+
+    #[test]
+    fn running_returns_none_when_process_has_exited_naturally() {
+        let sessions = Sessions::default();
+        let cwd = std::env::temp_dir();
+        let cmd = shell::command("cmd", cwd.to_str().unwrap(), None)
+            .unwrap()
+            .0;
+        let run = sessions.start("r", cmd, 80, 24, None, |_, _| {}).unwrap();
+        assert_eq!(sessions.running("r"), Some(run));
+        sessions
+            .with("r", |s| {
+                s.shared.output.lock().unwrap().exit_code = Some(0);
+            })
+            .unwrap();
+        assert_eq!(sessions.running("r"), None);
+        sessions.kill("r");
+    }
+
+    #[test]
+    fn start_replaces_a_naturally_exited_session_with_a_new_run() {
+        let sessions = Sessions::default();
+        let cwd = std::env::temp_dir();
+        let make_cmd = || {
+            shell::command("cmd", cwd.to_str().unwrap(), None)
+                .unwrap()
+                .0
+        };
+        let run1 = sessions.start("r", make_cmd(), 80, 24, None, |_, _| {}).unwrap();
+        // 자연 종료를 시뮬레이션한다.
+        sessions
+            .with("r", |s| {
+                s.shared.output.lock().unwrap().exit_code = Some(0);
+            })
+            .unwrap();
+        // start는 새 PTY를 만들고 새 실행 번호를 돌려줘야 한다.
+        let run2 = sessions.start("r", make_cmd(), 80, 24, None, |_, _| {}).unwrap();
+        assert_ne!(run1, run2, "재시작은 새 실행 번호를 써야 한다");
+        assert_eq!(sessions.running("r"), Some(run2));
+        sessions.kill("r");
     }
 
     #[test]

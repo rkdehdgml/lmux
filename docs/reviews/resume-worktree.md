@@ -58,3 +58,18 @@
 | 중간 | E2E가 이번 실행에서 띄우지 않은 Lmux를 종료할 수 있음 | **수정함**. 시작 전에 같은 실행 파일이 이미 떠 있으면 중단 |
 
 **4차 수정 이후 Codex 재검증은 하지 못했다**(18:20 커밋 시한). 5차는 집에서.
+
+## 5차 결과: 높음 1 · 중간 1
+| 등급 | 지적 | 판정 |
+|---|---|---|
+| 높음 | `start()`가 `self.with(id, |s| s.run)`을 직접 써서 자연 종료 세션에 이전 실행 번호를 반환함 | **수정함**. `self.running(id)` 사용으로 교체. 테스트 `start_replaces_a_naturally_exited_session_with_a_new_run` (RED→GREEN) |
+| 중간 | `finish_session` 롤백 스레드 생성 실패(`thread::spawn` 패닉)가 잠금을 오염시킬 수 있음 | **수정함**. `Builder::new().spawn()`으로 교체 — `Result` 반환, 패닉 없음 |
+
+## 6차 결과: 중간 2
+| 등급 | 지적 | 판정 |
+|---|---|---|
+| 중간 | `start()`가 `remove(id)` 먼저 실행 → `spawn()` 실패 시 이전 출력 기록 유실 | **수정함**. `remove()` 제거. `spawn()` 성공 후 `insert()`로 교체, stale 항목은 `end()`로 정리 |
+| 중간 | 테스트가 첫 번째 셸을 남길 수 있음 | **수정함(위 수정으로 함께 해결)**. `start()` 안 `end(stale)` 호출이 첫 셸도 정리함 |
+
+## 7차 결과: 높음·중간 없음 ✅
+검증자: 같은 Codex 세션. cargo test --lib 348건 통과, vitest 103건 통과.
