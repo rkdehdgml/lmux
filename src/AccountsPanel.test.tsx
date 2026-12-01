@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { render, screen, cleanup } from "@testing-library/react";
 import { describe, test, expect, afterEach } from "vitest";
-import AccountsPanel, { formatTokens, windowTotal, rateBar, resetText, ageText } from "./AccountsPanel";
+import AccountsPanel, { UsageCluster, formatTokens, windowTotal, rateBar, resetText, resetLeft, resetAtText, ageText } from "./AccountsPanel";
 import type { AccountSummary } from "./api";
 
 describe("formatTokens", () => {
@@ -57,6 +57,7 @@ function makeUsage(overrides: Partial<AccountSummary> = {}): AccountSummary {
   return {
     name: "기본 계정",
     kind: "claude" as const,
+    email: null,
     paths: ["C:\\Users\\test\\.claude"],
     rateLimits: {
       fiveHour: { usedPercentage: 23.5, resetsAt: soon },
@@ -106,5 +107,81 @@ describe("AccountsPanel", () => {
     show(makeUsage());
     expect(screen.queryByText(/한도 미설정/)).toBeNull();
     expect(screen.queryByText(/추정 한도/)).toBeNull();
+  });
+});
+
+describe("resetLeft", () => {
+  const now = 1_000_000_000_000;
+  const at = (s: number) => now / 1000 + s;
+  test("남은 시간만 짧게 말한다", () => {
+    expect(resetLeft(at(4 * 86400 + 20 * 3600), now)).toBe("4일 20시간");
+    expect(resetLeft(at(4 * 3600 + 35 * 60), now)).toBe("4시간 35분");
+    expect(resetLeft(at(35 * 60), now)).toBe("35분");
+    expect(resetLeft(at(20), now)).toBe("곧");
+    expect(resetLeft(at(-5), now)).toBe("");
+    expect(resetLeft(at(0.4), now)).toBe("곧"); // 1초 미만도 곧
+    expect(resetLeft(Number.NaN, now)).toBe("");
+  });
+});
+
+describe("resetAtText", () => {
+  test("오늘이 아니면 날짜를 앞에 붙인다", () => {
+    const now = new Date(2026, 11, 1, 10, 0).getTime();
+    const sameDay = new Date(2026, 11, 1, 15, 5).getTime() / 1000;
+    const later = new Date(2026, 11, 8, 0, 30).getTime() / 1000;
+    expect(resetAtText(sameDay, now)).toBe("오후 3:05에 초기화");
+    expect(resetAtText(later, now)).toBe("12/8 오전 12:30에 초기화");
+    expect(resetAtText(1e18, now)).toBe(""); // 잘못된 날짜
+  });
+});
+
+describe("UsageCluster", () => {
+  afterEach(() => cleanup());
+  const soon = Date.now() / 1000;
+  const claude = (name: string, email: string | null) =>
+    makeUsage({
+      name,
+      email,
+      rateLimits: {
+        fiveHour: { usedPercentage: 2, resetsAt: soon + 4 * 3600 + 35 * 60 + 30 },
+        sevenDay: { usedPercentage: 25, resetsAt: soon + 4 * 86400 + 20 * 3600 + 30 },
+        updatedMs: Date.now(),
+      },
+    });
+
+  test("계정마다 이름·이메일·5시간/주간 사용량·남은 시간을 모두 보인다", () => {
+    const codex = makeUsage({
+      name: "Codex",
+      kind: "codex",
+      email: "c@x.com",
+      rateLimits: { fiveHour: null, sevenDay: { usedPercentage: 2, resetsAt: soon + 6 * 86400 + 21 * 3600 + 30 }, updatedMs: Date.now() },
+    });
+    render(
+      <UsageCluster
+        usages={[claude("기본 계정", "a@x.com"), claude("WSL:Ubuntu/dhkang", "b@x.com"), codex]}
+        tickSecs={21}
+        onOpen={() => {}}
+      />,
+    );
+    for (const s of ["기본 계정", "a@x.com", "WSL:Ubuntu/dhkang", "b@x.com", "Codex", "c@x.com"]) {
+      expect(screen.getByText(s)).toBeTruthy();
+    }
+    expect(screen.getAllByText("4시간 35분").length).toBe(2);
+    expect(screen.getAllByText("4일 20시간").length).toBe(2);
+    expect(screen.getAllByText("6일 21시간").length).toBe(1);
+    expect(screen.getAllByText("5h").length).toBe(2); // Codex는 주간만 준다
+    expect(screen.getAllByText("7d").length).toBe(3);
+  });
+
+  test("한도를 받은 적 없는 계정은 이메일과 함께 —로 보인다", () => {
+    render(
+      <UsageCluster
+        usages={[claude("기본 계정", "a@x.com"), makeUsage({ name: "WSL", email: null, rateLimits: null })]}
+        tickSecs={5}
+        onOpen={() => {}}
+      />,
+    );
+    expect(screen.getByText("a@x.com")).toBeTruthy();
+    expect(screen.getByText("—")).toBeTruthy();
   });
 });

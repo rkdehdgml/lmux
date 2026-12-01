@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::identity;
 use crate::rates::{RateLimits, fresh, key_for_account};
 use crate::usage::{WindowUsage, aggregate_codex_sessions, aggregate_folder};
 use std::collections::HashMap;
@@ -9,9 +10,11 @@ use std::path::PathBuf;
 pub struct AccountSummary {
     pub name: String,
     pub kind: String,
+    /// 로그인한 계정의 이메일. 알 수 없으면 `None`.
+    pub email: Option<String>,
     pub paths: Vec<String>,
     pub usage: WindowUsage,
-    /// Claude가 알려 준 구독 한도. Codex 계정은 항상 `None`.
+    /// 구독 한도. Claude는 statusLine으로 받은 값, Codex는 세션 기록의 마지막 값.
     #[serde(rename = "rateLimits")]
     pub rate_limits: Option<RateLimits>,
 }
@@ -86,14 +89,16 @@ impl AccountRegistry {
                         .map(|p| p.to_string_lossy().into_owned())
                         .collect(),
                     usage: combined,
-                    // Codex는 구독 한도 정보를 제공하지 않는다.
-                rate_limits: match kind {
-                        AccountKind::Claude => rates
-                            .get(&key_for_account(name))
-                            .map(|r| fresh(r.clone(), now_ms))
-                            .filter(|r| !r.is_empty()),
-                        AccountKind::Codex => None,
-                    },
+                    email: paths.first().and_then(|p| match kind {
+                        AccountKind::Claude => identity::claude_email(p),
+                        AccountKind::Codex => identity::codex_email(p),
+                    }),
+                    rate_limits: match kind {
+                        AccountKind::Claude => rates.get(&key_for_account(name)).cloned(),
+                        AccountKind::Codex => paths.first().and_then(|p| identity::codex_rate_limits(p)),
+                    }
+                    .map(|r| fresh(r, now_ms))
+                    .filter(|r| !r.is_empty()),
                 }
             })
             .collect()

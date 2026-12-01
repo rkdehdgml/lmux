@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   type AccountSummary,
@@ -9,7 +9,7 @@ import {
   type Shell,
   type StoredState,
 } from "./api";
-import AccountsPanel, { rateBar, resetAtText } from "./AccountsPanel";
+import AccountsPanel, { UsageCluster } from "./AccountsPanel";
 import ChangesPanel from "./ChangesPanel";
 import SettingsPanel, { type Tab as SettingsTab } from "./SettingsPanel";
 import { Dialog } from "./Dialog";
@@ -437,42 +437,7 @@ export default function App() {
         </div>
         <div className="topbar-spacer" />
         {usages.length > 0 && (
-          <div
-            className="usage-cluster"
-            role="button"
-            tabIndex={0}
-            onClick={() => setModal({ type: "accounts" })}
-            onKeyDown={(e) => e.key === "Enter" && setModal({ type: "accounts" })}
-            aria-label="계정 사용량 패널 열기"
-          >
-            {usages.map((acc, i) => {
-              // Claude가 알려 준 값만 보인다. 받은 적이 없으면 "—"(추측한 수치는 보이지 않는다).
-              const five = acc.rateLimits?.fiveHour;
-              const bar = rateBar(five);
-              return (
-                <Fragment key={acc.name}>
-                  {i > 0 && <span className="usage-sep" />}
-                  <span className="usage-label">{acc.name}</span>
-                  {bar && (
-                    <span className="usage-mini">
-                      <span style={{ width: `${bar.width}%` }} />
-                    </span>
-                  )}
-                  <span
-                    className="usage-pct mono"
-                    title={
-                      bar
-                        ? `5시간 한도 · ${resetAtText(five!.resetsAt)}`
-                        : "Lmux에서 이 계정의 Claude 세션이 응답하면 5시간 한도가 보여요"
-                    }
-                  >
-                    {bar ? bar.text : "—"}
-                  </span>
-                </Fragment>
-              );
-            })}
-            <span className="usage-tick mono">· {tickSecs}초</span>
-          </div>
+          <UsageCluster usages={usages} tickSecs={tickSecs} onOpen={() => setModal({ type: "accounts" })} />
         )}
         <button
           className={`btn ghost icon-btn phone-btn${mobileActive ? " active" : ""}`}

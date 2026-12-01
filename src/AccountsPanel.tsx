@@ -26,26 +26,34 @@ export function rateBar(window: RateWindow | null | undefined): RateBar | null {
   return { text: `${pct}%`, width: Math.min(100, pct) };
 }
 
-/** 초기화까지 남은 시간. 이미 지났으면 빈 문자열. */
-export function resetText(resetsAtSec: number, nowMs: number): string {
-  const left = Math.floor(resetsAtSec - nowMs / 1000);
-  if (left <= 0) return "";
-  if (left < 60) return "곧 초기화";
+/** 초기화까지 남은 시간("4시간 35분"). 이미 지났으면 빈 문자열. */
+export function resetLeft(resetsAtSec: number, nowMs: number): string {
+  const left = resetsAtSec - nowMs / 1000;
+  if (!(left > 0)) return "";
+  if (left < 60) return "곧";
   const minutes = Math.floor(left / 60);
-  if (minutes < 60) return `${minutes}분 후 초기화`;
+  if (minutes < 60) return `${minutes}분`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}시간 ${minutes % 60}분 후 초기화`;
-  return `${Math.floor(hours / 24)}일 ${hours % 24}시간 후 초기화`;
+  if (hours < 24) return `${hours}시간 ${minutes % 60}분`;
+  return `${Math.floor(hours / 24)}일 ${hours % 24}시간`;
 }
 
-/** 초기화 절대 시각. "오전 3:30에 초기화" 형식. */
-export function resetAtText(resetsAtSec: number): string {
+export function resetText(resetsAtSec: number, nowMs: number): string {
+  const left = resetLeft(resetsAtSec, nowMs);
+  return left === "곧" ? "곧 초기화" : left && `${left} 후 초기화`;
+}
+
+/** 초기화 절대 시각. 오늘이 아니면 날짜를 붙인다("12/8 오전 3:30에 초기화"). */
+export function resetAtText(resetsAtSec: number, nowMs: number = Date.now()): string {
   if (resetsAtSec <= 0) return "";
   const d = new Date(resetsAtSec * 1000);
+  if (Number.isNaN(d.getTime())) return "";
   const h = d.getHours();
   const ampm = h < 12 ? "오전" : "오후";
   const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h;
-  return `${ampm} ${h12}:${String(d.getMinutes()).padStart(2, "0")}에 초기화`;
+  const sameDay = d.toDateString() === new Date(nowMs).toDateString();
+  const day = sameDay ? "" : `${d.getMonth() + 1}/${d.getDate()} `;
+  return `${day}${ampm} ${h12}:${String(d.getMinutes()).padStart(2, "0")}에 초기화`;
 }
 
 /** 값을 받은 지 얼마나 됐는지. */
@@ -54,6 +62,67 @@ export function ageText(updatedMs: number, nowMs: number): string {
   if (minutes < 1) return "방금";
   if (minutes < 60) return `${minutes}분 전 기준`;
   return `${Math.floor(minutes / 60)}시간 전 기준`;
+}
+
+/** 헤더의 계정별 사용량: 이름·이메일, 5시간/주간 사용률과 초기화까지 남은 시간. */
+export function UsageCluster({
+  usages,
+  tickSecs,
+  onOpen,
+}: {
+  usages: AccountSummary[];
+  tickSecs: number;
+  onOpen: () => void;
+}) {
+  const now = Date.now();
+  return (
+    <div
+      className="usage-cluster"
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(e) => e.key === "Enter" && onOpen()}
+      aria-label="계정 사용량 패널 열기"
+    >
+      {usages.map((acc) => {
+        // 계정이 알려 준 값만 보인다. 받은 적이 없으면 "—"(추측한 수치는 보이지 않는다).
+        const wins: [string, RateWindow | null | undefined][] = [
+          ["5h", acc.rateLimits?.fiveHour],
+          ["7d", acc.rateLimits?.sevenDay],
+        ];
+        const shown = wins.filter(([, w]) => rateBar(w));
+        return (
+          <div className="usage-acc" key={acc.name} title={acc.email ? `${acc.name} · ${acc.email}` : acc.name}>
+            <div className="usage-acc-top">
+              <span className="usage-label">{acc.name}</span>
+              {acc.email && <span className="usage-email">{acc.email}</span>}
+            </div>
+            <div className="usage-acc-rows">
+              {shown.length === 0 && (
+                <span className="usage-pct mono" title="이 계정으로 세션이 응답하면 한도가 보여요">
+                  —
+                </span>
+              )}
+              {shown.map(([label, w]) => {
+                const bar = rateBar(w)!;
+                return (
+                  <span className="usage-win" key={label} title={resetAtText(w!.resetsAt, now)}>
+                    <span className="usage-wl">{label}</span>
+                    <span className="usage-mini">
+                      <span style={{ width: `${bar.width}%` }} />
+                    </span>
+                    <span className="usage-pct mono">{bar.text}</span>
+                    <span className="usage-reset">{resetLeft(w!.resetsAt, now)}</span>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+      <span className="usage-tick mono">· {tickSecs}초</span>
+    </div>
+  );
 }
 
 type Props = {
@@ -112,8 +181,9 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
                   <div className="acc-name-block">
                     <h2 className="acc-name">{acc.name}</h2>
                     <div className="acc-sub muted">
+                      {acc.email ? `${acc.email} · ` : ""}
                       {acc.kind === "codex" ? "Codex" : "Claude Code"}
-                      {acc.kind !== "codex" && rates ? ` · ${ageText(rates.updatedMs, Date.now())}` : ""}
+                      {rates ? ` · ${ageText(rates.updatedMs, Date.now())}` : ""}
                     </div>
                   </div>
                 </div>
@@ -124,7 +194,9 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
 
                 {!rates && (
                   <p className="acc-hint muted">
-                    한도 정보 없음 — 이 계정으로 Lmux에서 Claude 세션을 열고 응답을 받으면 Claude가 알려 주는 사용률이 여기 보여요.
+                    {acc.kind === "codex"
+                      ? "한도 정보 없음 — Codex로 한 번 작업하면 세션 기록에서 사용률을 읽어 여기 보여요."
+                      : "한도 정보 없음 — 이 계정으로 Lmux에서 Claude 세션을 열고 응답을 받으면 Claude가 알려 주는 사용률이 여기 보여요."}
                   </p>
                 )}
 

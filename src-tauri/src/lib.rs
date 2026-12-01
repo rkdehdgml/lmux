@@ -6,6 +6,7 @@ mod control;
 mod events;
 mod hook_server;
 mod hooks;
+mod identity;
 mod layout;
 mod mobile;
 mod mobile_pwa;

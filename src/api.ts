@@ -62,6 +62,8 @@ export type RateLimits = {
 export type AccountSummary = {
   name: string;
   kind: "claude" | "codex";
+  /** 로그인한 계정의 이메일(알 수 없으면 null) */
+  email: string | null;
   paths: string[];
   usage: WindowUsage;
   /** 이 계정으로 띄운 Claude 세션이 응답하기 전에는 null */

@@ -51,15 +51,17 @@ fn is_numbered_menu_line(line: &str) -> bool {
 /// 붙여넣은 글(`text`)의 첫 줄이 입력줄(`›`로 시작하는 줄)에 보이는지. Enter를 보내기 직전에,
 /// 우리가 넣은 글이 입력창에 그대로 있고 다른 창이 끼어들지 않았음을 확인하는 데 쓴다.
 pub fn draft_is_in_input(screen: &str, text: &str) -> bool {
-    // 첫 줄의 앞부분만 본다(입력줄이 길면 화면 폭에서 넘어가기 때문).
-    let Some(first) = text.lines().map(str::trim).find(|l| !l.is_empty()) else {
+    // 첫 줄의 앞부분만 본다(입력줄이 길면 화면 폭에서 넘어가기 때문). 화면이 `·` 같은 기호를 빼고
+    // 그리는 경우가 있어 글자·숫자만 비교한다.
+    let alnum = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let Some(first) = text.lines().map(str::trim).find(|l| !alnum(l).is_empty()) else {
         return false;
     };
-    let snippet: String = first.chars().take(24).collect();
+    let snippet: String = alnum(first).chars().take(24).collect();
     screen.lines().any(|line| {
         let line = line.trim_start();
         line.strip_prefix(CODEX_PROMPT_MARK)
-            .is_some_and(|rest| !is_numbered_menu_line(line) && rest.contains(&snippet))
+            .is_some_and(|rest| !is_numbered_menu_line(line) && alnum(rest).contains(&snippet))
     })
 }
 
@@ -148,6 +150,15 @@ Press enter to confirm or esc to cancel";
         assert!(draft_is_in_input(PASTED, "Reply with just the word pong. Do not use any tools."));
         // 여러 줄 지시는 첫 줄로 확인한다.
         assert!(draft_is_in_input(PASTED, "Reply with just the word pong. Do not use any tools.\n두 번째 줄"));
+    }
+
+    /// 실제 화면은 `·` 같은 기호를 빼고 그린 적이 있다(2026-12-01 확인). 글자·숫자만 비교한다.
+    #[test]
+    fn symbols_dropped_by_the_screen_do_not_hide_the_draft() {
+        let screen = "› [읽기 전용 검증 요청  파일 수정git 명령 금지] 저장소 확인해 줘\n\n  GPT-6.2-Sol medium · ~/work";
+        assert!(draft_is_in_input(screen, "[읽기 전용 검증 요청 · 파일 수정·git 명령 금지] 저장소 확인해 줘"));
+        assert!(!draft_is_in_input(screen, "[쓰기 전용 검증 요청 · 파일 수정·git 명령 금지] 저장소 확인해 줘"));
+        assert!(!draft_is_in_input(screen, "···"), "기호뿐인 지시는 확인할 수 없다");
     }
 
     #[test]
