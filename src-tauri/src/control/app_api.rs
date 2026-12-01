@@ -1,0 +1,1040 @@
+//! 제어 API의 실제 규칙: 어떤 세션이 대상인지, 언제 지시를 보낼 수 있는지.
+//! 앱 상태에는 `Host`로만 접근해서 가짜 호스트로 규칙을 시험한다.
+
+use super::api::{ApiError, ControlApi, SessionInfo, WaitResult};
+use super::patterns::{BUSY_MS, CODEX_WORKING};
+use super::screen::{render, render_history};
+use super::send::{payload, sanitize};
+use super::server::MAX_TIMEOUT_SEC;
+use super::state::{AgentState, classify, draft_is_in_input, looks_waiting};
+use crate::agent::Agent;
+use crate::events::Live;
+use crate::session::{Activity, Snapshot};
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// 저장된 세션 한 줄(실행 여부와 무관).
+#[derive(Debug, Clone)]
+pub struct SessionRow {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub project: String,
+    pub project_path: String,
+    pub agent: Agent,
+    pub shell: String,
+    /// `"1번 패널"` 또는 `"숨김"`.
+    pub place: String,
+}
+
+/// 등록된 프로젝트 한 줄.
+#[derive(Debug, Clone)]
+pub struct ProjectRow {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+
+/// 자동으로 띄운 세션의 이름.
+pub fn auto_name(agent: Agent) -> String {
+    match agent {
+        Agent::Claude => "Claude (자동)".into(),
+        _ => "Codex (자동)".into(),
+    }
+}
+
+/// 경로를 비교하기 쉽게 소문자와 `\`로 통일한다(끝의 구분자 제거).
+fn norm(path: &str) -> String {
+    path.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// 앱이 제공하는 것. 실제 구현은 Tauri 상태를, 테스트는 가짜를 쓴다.
+pub trait Host: Send + Sync + 'static {
+    fn rows(&self) -> Vec<SessionRow>;
+    fn projects(&self) -> Vec<ProjectRow>;
+    fn hook(&self, id: &str) -> Option<Live>;
+    /// 실행 중이 아니면 `None`.
+    fn snapshot(&self, id: &str) -> Option<Snapshot>;
+    /// 출력 버퍼를 복사하지 않는 조회. 기다리며 자주 확인할 때 쓴다. 실행 중이 아니면 `None`.
+    fn activity(&self, id: &str) -> Option<Activity> {
+        self.snapshot(id).map(|s| Activity {
+            run: s.run,
+            exited: s.exit_code.is_some(),
+            idle_ms: s.idle_ms,
+        })
+    }
+    fn write(&self, id: &str, run: u64, data: Vec<u8>) -> Result<(), String>;
+    fn log_send(&self, caller: Option<&str>, target: &str, text: &str);
+    /// 숨김 세션을 새로 띄우고 그 id를 돌려준다.
+    fn start_hidden(&self, project_id: &str, agent: Agent) -> Result<String, String>;
+}
+
+pub struct Control<H: Host> {
+    host: H,
+    /// 상태를 다시 확인하는 간격.
+    poll: Duration,
+    /// 붙여넣기와 Enter 사이 간격.
+    enter_delay: Duration,
+    /// 같은 대상에 대한 상태 확인·쓰기를 한 번에 하나씩 하게 하는 세션별 잠금.
+    send_locks: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
+    /// 마지막으로 지시를 보낸 시각. 화면이 반응하기 전에도 바쁜 것으로 본다.
+    sent_at: Mutex<HashMap<String, Instant>>,
+    /// 같은 프로젝트·종류의 spawn이 겹쳐 세션이 둘 생기지 않게 한다.
+    spawn_lock: Mutex<()>,
+}
+
+impl<H: Host> Control<H> {
+    pub fn new(host: H) -> Self {
+        Self::with_timing(
+            host,
+            Duration::from_millis(200),
+            Duration::from_millis(super::send::ENTER_DELAY_MS),
+        )
+    }
+
+    pub fn with_timing(host: H, poll: Duration, enter_delay: Duration) -> Self {
+        Control {
+            host,
+            poll,
+            enter_delay,
+            send_locks: Mutex::default(),
+            sent_at: Mutex::default(),
+            spawn_lock: Mutex::new(()),
+        }
+    }
+}
+
+fn kind_name(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+        Agent::Custom => "custom",
+        Agent::None => "none",
+    }
+}
+
+fn controllable(agent: Agent) -> bool {
+    matches!(agent, Agent::Claude | Agent::Codex)
+}
+
+fn busy_error(state: AgentState) -> ApiError {
+    let message = match state {
+        AgentState::Working => "대상이 작업 중이에요. 끝날 때까지 기다리려면 wait 옵션을 쓰세요",
+        AgentState::Waiting => "대상이 승인을 기다리고 있어요. 사용자가 직접 답해야 해요",
+        _ => "대상 상태를 알 수 없어서 보내지 않았어요",
+    };
+    ApiError::new(409, message)
+}
+
+impl<H: Host> Control<H> {
+    fn info(&self, row: &SessionRow, caller: Option<&str>) -> SessionInfo {
+        let snap = self.host.snapshot(&row.id);
+        let (running, state, idle_sec) = match &snap {
+            Some(s) if s.exit_code.is_none() => {
+                let screen = render(&s.bytes, s.cols, s.rows, 60);
+                let hook = self.host.hook(&row.id);
+                (true, classify(row.agent, hook.as_ref(), &screen, s.idle_ms), s.idle_ms / 1000)
+            }
+            _ => (false, AgentState::Unknown, 0),
+        };
+        SessionInfo {
+            id: row.id.clone(),
+            name: row.name.clone(),
+            project: row.project.clone(),
+            project_path: row.project_path.clone(),
+            agent: kind_name(row.agent).into(),
+            shell: row.shell.clone(),
+            running,
+            place: row.place.clone(),
+            state,
+            idle_sec,
+            is_self: caller == Some(row.id.as_str()),
+        }
+    }
+
+    /// 세션 id, 또는 `codex`·`claude` 같은 종류 이름으로 대상을 찾는다.
+    /// 종류 이름은 실행 중인 세션이 하나일 때만 인정한다.
+    fn resolve(&self, target: &str, caller: Option<&str>) -> Result<SessionRow, ApiError> {
+        let rows = self.host.rows();
+        if let Some(row) = rows.iter().find(|r| r.id == target) {
+            return Ok(row.clone());
+        }
+        let kind = match target {
+            "codex" => Agent::Codex,
+            "claude" => Agent::Claude,
+            _ => return Err(ApiError::new(404, format!("세션을 찾을 수 없어요: {target}"))),
+        };
+        let running: Vec<&SessionRow> = rows
+            .iter()
+            .filter(|r| {
+                r.agent == kind
+                    // 호출한 세션 자신은 대상 후보가 아니다.
+                    && caller != Some(r.id.as_str())
+                    && self.host.activity(&r.id).is_some_and(|a| !a.exited)
+            })
+            .collect();
+        match running.as_slice() {
+            [] => Err(ApiError::new(
+                404,
+                format!("실행 중인 {target} 세션이 없어요. `lmuxctl spawn {target}`으로 띄울 수 있어요"),
+            )),
+            [one] => Ok((*one).clone()),
+            many => {
+                let mut error = ApiError::new(
+                    409,
+                    format!("{target} 세션이 {}개예요. id로 지정해 주세요", many.len()),
+                );
+                error.candidates = many.iter().map(|r| self.info(r, caller)).collect();
+                Err(error)
+            }
+        }
+    }
+
+    /// 대상이 Claude·Codex 세션이고 실행 중인지 확인하고 지금 모습을 돌려준다.
+    fn live(&self, target: &str, caller: Option<&str>) -> Result<(SessionRow, Snapshot), ApiError> {
+        let row = self.resolve(target, caller)?;
+        if !controllable(row.agent) {
+            return Err(ApiError::new(
+                403,
+                "에이전트(Claude·Codex)로 띄운 세션만 다룰 수 있어요",
+            ));
+        }
+        match self.host.snapshot(&row.id) {
+            Some(s) if s.exit_code.is_none() => Ok((row, s)),
+            _ => Err(ApiError::new(409, "세션이 실행 중이 아니에요")),
+        }
+    }
+
+    fn send_lock(&self, id: &str) -> std::sync::Arc<Mutex<()>> {
+        let mut locks = self.send_locks.lock().unwrap_or_else(PoisonError::into_inner);
+        std::sync::Arc::clone(locks.entry(id.to_string()).or_default())
+    }
+
+    fn sent_recently(&self, id: &str) -> bool {
+        let sent = self.sent_at.lock().unwrap_or_else(PoisonError::into_inner);
+        sent.get(id)
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(BUSY_MS))
+    }
+
+    /// 보내기 전 상태. 출력 버퍼를 복사하지 않고 알 수 있으면 그렇게 한다.
+    /// - 방금 지시를 보냈으면 바쁨.
+    /// - Claude는 훅 상태만 본다.
+    /// - Codex는 출력이 계속 나오는 동안은 바쁨이고, 조용해진 뒤에야 화면을 해석한다.
+    fn send_state(&self, row: &SessionRow, act: &Activity) -> AgentState {
+        if self.sent_recently(&row.id) {
+            return AgentState::Working;
+        }
+        let hook = self.host.hook(&row.id);
+        if row.agent == Agent::Claude {
+            return classify(Agent::Claude, hook.as_ref(), "", act.idle_ms);
+        }
+        if act.idle_ms < BUSY_MS {
+            return AgentState::Working;
+        }
+        match self.host.snapshot(&row.id) {
+            Some(s) if s.run == act.run => self.state_of(row, &s),
+            _ => AgentState::Unknown,
+        }
+    }
+
+    fn state_of(&self, row: &SessionRow, snap: &Snapshot) -> AgentState {
+        let screen = render(&snap.bytes, snap.cols, snap.rows, 60);
+        classify(row.agent, self.host.hook(&row.id).as_ref(), &screen, snap.idle_ms)
+    }
+
+    /// 거절 안내 문구를 정할 때만 쓴다. 출력이 막 나온 Codex는 가볍게는 "작업 중"으로만 보이지만,
+    /// 승인 질문이 막 떴을 수도 있다. 그 경우 사용자에게 "승인 대기"라고 알려야 하므로 한 번 화면을 본다.
+    fn refine_for_message(&self, row: &SessionRow, run: Option<u64>, state: AgentState) -> AgentState {
+        if state != AgentState::Working || row.agent != Agent::Codex {
+            return state;
+        }
+        match run.and_then(|r| self.same_run_snapshot(&row.id, r)) {
+            Some(s) if self.state_of(row, &s) == AgentState::Waiting => AgentState::Waiting,
+            _ => state,
+        }
+    }
+
+    /// 실행 중인 같은 실행(`run`)의 스냅샷만 인정한다. 다시 시작됐거나 끝났으면 `None`.
+    fn same_run_snapshot(&self, id: &str, run: u64) -> Option<Snapshot> {
+        self.host
+            .snapshot(id)
+            .filter(|s| s.run == run && s.exit_code.is_none())
+    }
+}
+
+impl<H: Host> ControlApi for Control<H> {
+    fn sessions(&self, caller: Option<&str>) -> Vec<SessionInfo> {
+        self.host.rows().iter().map(|r| self.info(r, caller)).collect()
+    }
+
+    fn screen(&self, id: &str, lines: usize) -> Result<String, ApiError> {
+        let (_, snap) = self.live(id, None)?;
+        // 사람이 결과를 읽는 용도라 화면 위로 밀려난 줄까지 포함한다.
+        Ok(render_history(&snap.bytes, snap.cols, snap.rows, lines))
+    }
+
+    fn send(
+        &self,
+        caller: Option<&str>,
+        id: &str,
+        text: &str,
+        wait: Option<u64>,
+    ) -> Result<(), ApiError> {
+        let text = sanitize(text).map_err(|m| ApiError::new(400, m))?;
+        let target = self.resolve(id, caller)?;
+        if caller == Some(target.id.as_str()) {
+            return Err(ApiError::new(409, "자기 자신에게는 지시를 보낼 수 없어요"));
+        }
+        if !controllable(target.agent) {
+            return Err(ApiError::new(
+                403,
+                "에이전트(Claude·Codex)로 띄운 세션만 다룰 수 있어요",
+            ));
+        }
+        let deadline =
+            Instant::now() + Duration::from_secs(wait.unwrap_or(0).min(MAX_TIMEOUT_SEC));
+        let not_running = || ApiError::new(409, "세션이 실행 중이 아니에요");
+        let mut pinned: Option<u64> = None;
+        loop {
+            // 상태 확인부터 Enter까지 같은 대상에 대해 한 번에 하나만 한다.
+            let lock = self.send_lock(&target.id);
+            let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let act = self
+                .host
+                .activity(&target.id)
+                .filter(|a| !a.exited)
+                .ok_or_else(not_running)?;
+            match pinned {
+                Some(run) if run != act.run => {
+                    return Err(ApiError::new(
+                        409,
+                        "기다리는 동안 세션이 다시 시작되어 지시를 보내지 않았어요",
+                    ));
+                }
+                _ => pinned = Some(act.run),
+            }
+            let state = self.send_state(&target, &act);
+            if state == AgentState::Idle {
+                let snap = self.same_run_snapshot(&target.id, act.run).ok_or_else(not_running)?;
+                if !snap.bracketed_paste && text.contains('\n') {
+                    return Err(ApiError::new(
+                        400,
+                        "대상이 붙여넣기 모드를 켜지 않아 여러 줄 지시는 보낼 수 없어요(줄마다 제출될 수 있어요). 한 줄로 보내 주세요",
+                    ));
+                }
+                self.host
+                    .write(&target.id, act.run, payload(&text, snap.bracketed_paste))
+                    .map_err(|m| ApiError::new(500, m))?;
+                self.sent_at
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(target.id.clone(), Instant::now());
+                std::thread::sleep(self.enter_delay);
+                // 붙여넣는 사이 승인 질문이 떴거나 세션이 다시 시작됐으면 Enter를 보내지 않는다.
+                // (질문에 Enter가 들어가면 사용자 대신 승인하게 된다)
+                let after = self.same_run_snapshot(&target.id, act.run).ok_or_else(|| {
+                    ApiError::new(
+                        409,
+                        "붙여넣는 사이 세션이 끝났거나 다시 시작되어 Enter를 보내지 않았어요",
+                    )
+                })?;
+                let screen = render(&after.bytes, after.cols, after.rows, 60);
+                if looks_waiting(target.agent, &screen) {
+                    return Err(ApiError::new(
+                        409,
+                        "지시를 붙여넣은 뒤 승인 질문이 떠서 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
+                    ));
+                }
+                // 알려진 승인 표식이 아니어도, "우리가 넣은 글이 입력창에 그대로 있다"고 확실히 보이지 않으면
+                // Enter를 보내지 않는다(다른 창이 끼어들었을 수 있다).
+                let hook = self.host.hook(&target.id);
+                if matches!(hook, Some(Live::Waiting { .. })) {
+                    return Err(ApiError::new(
+                        409,
+                        "지시를 붙여넣은 뒤 승인을 기다리는 상태가 되어 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
+                    ));
+                }
+                let intact = match target.agent {
+                    Agent::Claude => matches!(
+                        classify(Agent::Claude, hook.as_ref(), "", u64::MAX),
+                        AgentState::Idle
+                    ),
+                    Agent::Codex => {
+                        !screen.contains(CODEX_WORKING) && draft_is_in_input(&screen, &text)
+                    }
+                    _ => false,
+                };
+                if !intact {
+                    return Err(ApiError::new(
+                        409,
+                        "지시를 붙여넣은 뒤 화면을 알아볼 수 없어 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
+                    ));
+                }
+                self.host
+                    .write(&target.id, act.run, b"\r".to_vec())
+                    .map_err(|m| ApiError::new(500, m))?;
+                self.host.log_send(caller, &target.id, &text);
+                return Ok(());
+            }
+            drop(guard);
+            if Instant::now() >= deadline {
+                return Err(busy_error(self.refine_for_message(&target, pinned, state)));
+            }
+            std::thread::sleep(self.poll);
+        }
+    }
+
+    fn wait(&self, id: &str, idle: u64, timeout: u64) -> Result<WaitResult, ApiError> {
+        let row = self.resolve(id, None)?;
+        if !controllable(row.agent) {
+            return Err(ApiError::new(
+                403,
+                "에이전트(Claude·Codex)로 띄운 세션만 다룰 수 있어요",
+            ));
+        }
+        let deadline = Instant::now() + Duration::from_secs(timeout.min(MAX_TIMEOUT_SEC));
+        let ended = WaitResult { ended: true, timed_out: false };
+        let mut pinned: Option<u64> = None;
+        loop {
+            // 출력 버퍼를 복사하지 않는 가벼운 조회만 쓴다.
+            let Some(act) = self.host.activity(&row.id).filter(|a| !a.exited) else {
+                return Ok(ended);
+            };
+            match pinned {
+                // 기다리는 동안 다시 시작됐으면 처음 보던 실행은 끝난 것이다.
+                Some(run) if run != act.run => return Ok(ended),
+                _ => pinned = Some(act.run),
+            }
+            if act.idle_ms >= idle.min(MAX_TIMEOUT_SEC).saturating_mul(1000) {
+                return Ok(WaitResult { ended: false, timed_out: false });
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(WaitResult { ended: false, timed_out: true });
+            }
+            std::thread::sleep(self.poll.min(left));
+        }
+    }
+
+    fn spawn(
+        &self,
+        caller: Option<&str>,
+        agent: &str,
+        project: Option<&str>,
+    ) -> Result<SessionInfo, ApiError> {
+        let kind = match agent {
+            "codex" => Agent::Codex,
+            "claude" => Agent::Claude,
+            _ => return Err(ApiError::new(400, "codex 또는 claude만 띄울 수 있어요")),
+        };
+        // 같은 요청이 겹쳐 숨김 세션이 둘 생기지 않게 확인부터 시작까지 한 번에 하나씩 한다.
+        let _serial = self.spawn_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let rows = self.host.rows();
+        let projects = self.host.projects();
+        let project_id = match (project, caller) {
+            (Some(p), _) => {
+                // 이름이 같거나, 경로가 그 프로젝트 폴더 안이면 그 프로젝트다(가장 깊은 폴더 우선).
+                let want = norm(p);
+                projects
+                    .iter()
+                    .filter(|r| {
+                        r.name.to_lowercase() == p.to_lowercase() || {
+                            let root = norm(&r.path);
+                            want == root || want.starts_with(&format!("{root}\\"))
+                        }
+                    })
+                    .max_by_key(|r| norm(&r.path).len())
+                    .map(|r| r.id.clone())
+                    .ok_or_else(|| ApiError::new(404, format!("등록된 프로젝트를 찾을 수 없어요: {p}")))?
+            }
+            (None, Some(c)) => rows
+                .iter()
+                .find(|r| r.id == c)
+                .map(|r| r.project_id.clone())
+                .ok_or_else(|| ApiError::new(404, "호출한 세션을 찾을 수 없어요"))?,
+            (None, None) => {
+                return Err(ApiError::new(400, "프로젝트를 알 수 없어요. --project로 지정해 주세요"));
+            }
+        };
+        // 같은 프로젝트에 같은 종류가 실행 중이면 그것을 쓴다.
+        let reusable = rows.iter().find(|r| {
+            r.project_id == project_id
+                && r.agent == kind
+                && self.host.activity(&r.id).is_some_and(|a| !a.exited)
+        });
+        if let Some(row) = reusable {
+            return Ok(self.info(row, caller));
+        }
+        let id = self
+            .host
+            .start_hidden(&project_id, kind)
+            .map_err(|m| ApiError::new(500, m))?;
+        let row = self
+            .host
+            .rows()
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| ApiError::new(500, "새 세션을 찾을 수 없어요"))?;
+        Ok(self.info(&row, caller))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::state::AgentState;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    const IDLE_SCREEN: &str = "> OpenAI Codex\n\n› Ask Codex to do anything\n\n? for shortcuts";
+    const WORKING_SCREEN: &str = "• Working (5s • esc to interrupt)\n\n› Ask Codex to do anything";
+    const APPROVAL_SCREEN: &str = "Would you like to run the following command?\n\n› 1. Yes, proceed (y)\n\nPress enter to confirm or esc to cancel";
+
+    #[derive(Clone)]
+    struct Fake {
+        project: String,
+        agent: Agent,
+        screen: String,
+        idle_ms: u64,
+        running: bool,
+        exit_code: Option<u32>,
+        bracketed: bool,
+        hook: Option<Live>,
+        run: u64,
+        /// 첫 쓰기가 일어나면 화면이 이렇게 바뀐다(붙여넣은 뒤 승인 질문이 뜨는 경우).
+        after_write_screen: Option<String>,
+        /// `snapshot`이 느린 척한다(경합 시험용).
+        slow_snapshot: bool,
+        /// 첫 쓰기가 일어나면 훅 상태가 이렇게 바뀐다.
+        after_write_hook: Option<Live>,
+    }
+
+    impl Fake {
+        fn codex(screen: &str) -> Self {
+            Fake { project: "p1".into(), agent: Agent::Codex, screen: screen.into(), idle_ms: 60_000, running: true, exit_code: None, bracketed: true, hook: None, run: 3, after_write_screen: None, slow_snapshot: false, after_write_hook: None }
+        }
+    }
+
+    #[derive(Default)]
+    struct Inner {
+        sessions: HashMap<String, Fake>,
+        writes: Vec<(String, Vec<u8>)>,
+        logs: Vec<String>,
+        started: Vec<(String, Agent)>,
+        snapshot_calls: usize,
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeHost(Arc<Mutex<Inner>>);
+
+    impl FakeHost {
+        fn with(sessions: &[(&str, Fake)]) -> Self {
+            let host = FakeHost::default();
+            for (id, f) in sessions {
+                host.0.lock().unwrap().sessions.insert((*id).into(), f.clone());
+            }
+            host
+        }
+        fn set(&self, id: &str, f: impl FnOnce(&mut Fake)) {
+            f(self.0.lock().unwrap().sessions.get_mut(id).unwrap());
+        }
+        fn writes(&self) -> Vec<(String, Vec<u8>)> {
+            self.0.lock().unwrap().writes.clone()
+        }
+    }
+
+    impl Host for FakeHost {
+        fn rows(&self) -> Vec<SessionRow> {
+            let inner = self.0.lock().unwrap();
+            let mut rows: Vec<SessionRow> = inner
+                .sessions
+                .iter()
+                .map(|(id, f)| SessionRow {
+                    id: id.clone(),
+                    project_id: f.project.clone(),
+                    name: format!("이름-{id}"),
+                    project: if f.project == "p1" { "lmux".into() } else { "other".into() },
+                    project_path: if f.project == "p1" { "C:\\lmux".into() } else { "C:\\other".into() },
+                    agent: f.agent,
+                    shell: "cmd".into(),
+                    place: if id == "s1" { "1번 패널".into() } else { "숨김".into() },
+                })
+                .collect();
+            rows.sort_by(|a, b| a.id.cmp(&b.id));
+            rows
+        }
+        fn projects(&self) -> Vec<ProjectRow> {
+            vec![
+                ProjectRow { id: "p1".into(), name: "lmux".into(), path: "C:\\lmux".into() },
+                ProjectRow { id: "p2".into(), name: "other".into(), path: "C:\\other".into() },
+            ]
+        }
+        fn hook(&self, id: &str) -> Option<Live> {
+            self.0.lock().unwrap().sessions.get(id).and_then(|f| f.hook.clone())
+        }
+        fn activity(&self, id: &str) -> Option<Activity> {
+            let inner = self.0.lock().unwrap();
+            let f = inner.sessions.get(id)?;
+            f.running.then(|| Activity { run: f.run, exited: f.exit_code.is_some(), idle_ms: f.idle_ms })
+        }
+        fn snapshot(&self, id: &str) -> Option<Snapshot> {
+            let slow = self.0.lock().unwrap().sessions.get(id).is_some_and(|f| f.slow_snapshot);
+            if slow {
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            let mut inner = self.0.lock().unwrap();
+            inner.snapshot_calls += 1;
+            let f = inner.sessions.get(id)?;
+            f.running.then(|| Snapshot {
+                bytes: f.screen.replace('\n', "\r\n").into_bytes(),
+                cols: 80,
+                rows: 24,
+                run: f.run,
+                exit_code: f.exit_code,
+                idle_ms: f.idle_ms,
+                bracketed_paste: f.bracketed,
+            })
+        }
+        fn write(&self, id: &str, _run: u64, data: Vec<u8>) -> Result<(), String> {
+            let mut inner = self.0.lock().unwrap();
+            let first = inner.writes.is_empty();
+            inner.writes.push((id.into(), data.clone()));
+            if first && let Some(f) = inner.sessions.get_mut(id) {
+                if let Some(screen) = f.after_write_screen.take() {
+                    f.screen = screen;
+                } else if f.agent == Agent::Codex {
+                    // 실제 Codex처럼 붙여넣은 글이 입력줄에 보이고 안내가 모델·폴더 줄로 바뀐다.
+                    let text = String::from_utf8_lossy(&data).replace("\x1b[200~", "").replace("\x1b[201~", "");
+                    f.screen = format!("› {}\n\n  GPT-6.2-Sol medium · C:\\work", text.lines().next().unwrap_or(""));
+                }
+                if let Some(hook) = f.after_write_hook.take() {
+                    f.hook = Some(hook);
+                }
+            }
+            Ok(())
+        }
+        fn log_send(&self, caller: Option<&str>, target: &str, text: &str) {
+            self.0.lock().unwrap().logs.push(format!("{caller:?}->{target}:{text}"));
+        }
+        fn start_hidden(&self, project_id: &str, agent: Agent) -> Result<String, String> {
+            std::thread::sleep(Duration::from_millis(10));
+            let mut inner = self.0.lock().unwrap();
+            inner.started.push((project_id.into(), agent));
+            let fake = Fake { project: project_id.into(), agent, ..Fake::codex(IDLE_SCREEN) };
+            inner.sessions.insert("new".into(), fake);
+            Ok("new".into())
+        }
+    }
+
+    fn control(host: &FakeHost) -> Control<FakeHost> {
+        Control::with_timing(host.clone(), Duration::from_millis(10), Duration::from_millis(5))
+    }
+
+    fn status(r: Result<(), ApiError>) -> u16 {
+        r.unwrap_err().status
+    }
+
+    #[test]
+    fn list_marks_self_hidden_and_state() {
+        let host = FakeHost::with(&[
+            ("s1", Fake { agent: Agent::Claude, hook: Some(Live::Working), ..Fake::codex("") }),
+            ("s2", Fake::codex(WORKING_SCREEN)),
+            ("s3", Fake { agent: Agent::None, ..Fake::codex("") }),
+        ]);
+        let list = control(&host).sessions(Some("s1"));
+        let by = |id: &str| list.iter().find(|i| i.id == id).unwrap().clone();
+        assert!(by("s1").is_self && !by("s2").is_self);
+        assert_eq!(by("s1").place, "1번 패널");
+        assert_eq!(by("s2").place, "숨김");
+        assert_eq!(by("s1").state, AgentState::Working);
+        assert_eq!(by("s2").state, AgentState::Working);
+        assert_eq!(by("s3").state, AgentState::Unknown, "에이전트가 아니면 알 수 없음");
+        assert_eq!(by("s2").agent, "codex");
+        assert_eq!(by("s2").idle_sec, 60);
+    }
+
+    #[test]
+    fn list_shows_a_stopped_session_as_not_running() {
+        let host = FakeHost::with(&[("s2", Fake { running: false, ..Fake::codex(IDLE_SCREEN) })]);
+        let info = control(&host).sessions(None).remove(0);
+        assert!(!info.running);
+        assert_eq!(info.state, AgentState::Unknown);
+    }
+
+    #[test]
+    fn kind_name_with_two_running_sessions_is_409_with_candidates() {
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN)), ("s3", Fake::codex(IDLE_SCREEN))]);
+        let err = control(&host).send(Some("s1"), "codex", "hi", None).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert_eq!(err.candidates.len(), 2);
+        assert!(host.writes().is_empty(), "자동으로 고르지 않는다");
+    }
+
+    #[test]
+    fn kind_name_ignores_stopped_sessions_and_none_is_404_with_spawn_hint() {
+        let host = FakeHost::with(&[("s2", Fake { running: false, ..Fake::codex(IDLE_SCREEN) })]);
+        let err = control(&host).send(None, "codex", "hi", None).unwrap_err();
+        assert_eq!(err.status, 404);
+        assert!(err.message.contains("spawn"), "{}", err.message);
+        // 실행 중인 하나만 있으면 그것을 고른다.
+        let host = FakeHost::with(&[("s2", Fake { running: false, ..Fake::codex(IDLE_SCREEN) }), ("s3", Fake::codex(IDLE_SCREEN))]);
+        control(&host).send(Some("s1"), "codex", "hi", None).unwrap();
+        assert_eq!(host.writes()[0].0, "s3");
+    }
+
+    #[test]
+    fn unknown_id_is_404() {
+        let host = FakeHost::with(&[]);
+        assert_eq!(status(control(&host).send(None, "zzz", "hi", None)), 404);
+        assert_eq!(control(&host).screen("zzz", 10).unwrap_err().status, 404);
+    }
+
+    #[test]
+    fn send_screen_and_wait_reject_sessions_that_are_not_claude_or_codex() {
+        let host = FakeHost::with(&[
+            ("s2", Fake { agent: Agent::None, ..Fake::codex(IDLE_SCREEN) }),
+            ("s3", Fake { agent: Agent::Custom, ..Fake::codex(IDLE_SCREEN) }),
+        ]);
+        let c = control(&host);
+        for id in ["s2", "s3"] {
+            assert_eq!(status(c.send(None, id, "hi", None)), 403, "{id}");
+            assert_eq!(c.screen(id, 10).unwrap_err().status, 403, "{id}");
+            assert_eq!(c.wait(id, 1, 1).unwrap_err().status, 403, "{id}");
+        }
+        assert!(host.writes().is_empty());
+    }
+
+    #[test]
+    fn send_to_self_and_to_an_ended_or_stopped_session_is_rejected() {
+        let host = FakeHost::with(&[
+            ("s1", Fake::codex(IDLE_SCREEN)),
+            ("s2", Fake { exit_code: Some(0), ..Fake::codex(IDLE_SCREEN) }),
+            ("s3", Fake { running: false, ..Fake::codex(IDLE_SCREEN) }),
+        ]);
+        let c = control(&host);
+        assert_eq!(status(c.send(Some("s1"), "s1", "hi", None)), 409);
+        assert_eq!(status(c.send(None, "s2", "hi", None)), 409);
+        assert_eq!(status(c.send(None, "s3", "hi", None)), 409);
+        assert!(host.writes().is_empty());
+    }
+
+    #[test]
+    fn send_while_working_waiting_or_unknown_is_409_with_the_reason() {
+        let host = FakeHost::with(&[
+            ("w", Fake::codex(WORKING_SCREEN)),
+            ("a", Fake::codex(APPROVAL_SCREEN)),
+            ("u", Fake::codex("아무 표식 없음")),
+        ]);
+        let c = control(&host);
+        let w = c.send(None, "w", "hi", None).unwrap_err();
+        let a = c.send(None, "a", "hi", None).unwrap_err();
+        let u = c.send(None, "u", "hi", None).unwrap_err();
+        assert_eq!((w.status, a.status, u.status), (409, 409, 409));
+        assert!(w.message.contains("작업 중"), "{}", w.message);
+        assert!(a.message.contains("승인"), "{}", a.message);
+        assert!(u.message.contains("알 수 없"), "{}", u.message);
+        assert!(host.writes().is_empty(), "거절하면 아무것도 쓰지 않는다");
+    }
+
+    #[test]
+    fn a_just_finished_codex_is_not_sent_to() {
+        let host = FakeHost::with(&[("s2", Fake { idle_ms: 500, ..Fake::codex(IDLE_SCREEN) })]);
+        assert_eq!(status(control(&host).send(None, "s2", "hi", None)), 409);
+    }
+
+    #[test]
+    fn send_rejects_control_chars_and_empty_text() {
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
+        let c = control(&host);
+        assert_eq!(status(c.send(None, "s2", "a\x1b[31m", None)), 400);
+        assert_eq!(status(c.send(None, "s2", "  ", None)), 400);
+        assert!(host.writes().is_empty());
+    }
+
+    #[test]
+    fn send_writes_a_bracketed_payload_then_enter_and_logs() {
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
+        control(&host).send(Some("s1"), "s2", "검증해 줘\n두 번째 줄\n", None).unwrap();
+        let writes = host.writes();
+        let mut want = b"\x1b[200~".to_vec();
+        want.extend_from_slice("검증해 줘\n두 번째 줄".as_bytes());
+        want.extend_from_slice(b"\x1b[201~");
+        assert_eq!(writes, vec![("s2".to_string(), want), ("s2".to_string(), b"\r".to_vec())]);
+        assert_eq!(host.0.lock().unwrap().logs, vec!["Some(\"s1\")->s2:검증해 줘\n두 번째 줄".to_string()]);
+    }
+
+    #[test]
+    fn send_without_bracketed_paste_sends_plain_text() {
+        let host = FakeHost::with(&[("s2", Fake { bracketed: false, ..Fake::codex(IDLE_SCREEN) })]);
+        control(&host).send(None, "s2", "hi", None).unwrap();
+        assert_eq!(host.writes()[0].1, b"hi");
+    }
+
+    #[test]
+    fn send_with_wait_sends_once_the_target_becomes_idle() {
+        let host = FakeHost::with(&[("s2", Fake::codex(WORKING_SCREEN))]);
+        let h = host.clone();
+        let flip = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            h.set("s2", |f| f.screen = IDLE_SCREEN.into());
+        });
+        control(&host).send(None, "s2", "hi", Some(5)).unwrap();
+        flip.join().unwrap();
+        assert_eq!(host.writes().len(), 2);
+        // 시간 안에 끝나지 않으면 거절한다.
+        let host = FakeHost::with(&[("s2", Fake::codex(WORKING_SCREEN))]);
+        assert_eq!(status(control(&host).send(None, "s2", "hi", Some(0))), 409);
+    }
+
+    #[test]
+    fn screen_renders_the_current_text() {
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
+        let text = control(&host).screen("s2", 40).unwrap();
+        assert!(text.contains("› Ask Codex to do anything") && !text.contains('\x1b'), "{text}");
+        assert_eq!(control(&host).screen("s2", 1).unwrap(), "? for shortcuts");
+    }
+
+    fn snapshot_calls(host: &FakeHost) -> usize {
+        host.0.lock().unwrap().snapshot_calls
+    }
+
+    #[test]
+    fn concurrent_sends_to_one_target_are_serialized_so_only_one_gets_through() {
+        let host = FakeHost::with(&[("s2", Fake { slow_snapshot: true, ..Fake::codex(IDLE_SCREEN) })]);
+        let c = Arc::new(control(&host));
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let c = Arc::clone(&c);
+                std::thread::spawn(move || c.send(Some("s1"), "s2", &format!("지시{i}"), None).is_ok())
+            })
+            .collect();
+        let ok = handles.into_iter().map(|h| h.join().unwrap()).filter(|ok| *ok).count();
+        assert_eq!(ok, 1, "동시에 보낸 8개 중 하나만 전달돼야 한다");
+        assert_eq!(host.writes().len(), 2, "붙여넣기 한 번과 Enter 한 번");
+    }
+
+    #[test]
+    fn a_sent_instruction_marks_the_target_busy_even_if_it_shows_no_output_yet() {
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
+        let c = control(&host);
+        c.send(None, "s2", "첫째", None).unwrap();
+        // 화면과 출력 시각은 그대로(아직 반응이 없다) — 그래도 방금 보냈으니 바쁘다.
+        let err = c.send(None, "s2", "둘째", None).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert!(err.message.contains("작업 중"), "{}", err.message);
+        assert_eq!(host.writes().len(), 2);
+    }
+
+    #[test]
+    fn enter_is_not_sent_when_an_approval_appears_after_the_paste() {
+        let host = FakeHost::with(&[("s2", Fake { after_write_screen: Some(APPROVAL_SCREEN.into()), ..Fake::codex(IDLE_SCREEN) })]);
+        let err = control(&host).send(None, "s2", "지시", None).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert!(err.message.contains("승인") && err.message.contains("Enter"), "{}", err.message);
+        let writes = host.writes();
+        assert_eq!(writes.len(), 1, "붙여넣기만 있고 Enter는 없다: {writes:?}");
+        assert!(!writes.iter().any(|(_, d)| d == b"\r"));
+        assert!(host.0.lock().unwrap().logs.is_empty(), "전달 확인 전에는 기록하지 않는다");
+    }
+
+    #[test]
+    fn enter_is_not_sent_when_a_claude_approval_hook_arrives_after_the_paste() {
+        let host = FakeHost::with(&[(
+            "s2",
+            Fake { agent: Agent::Claude, hook: Some(Live::Done), after_write_hook: Some(Live::Waiting { request: "r".into() }), ..Fake::codex("") },
+        )]);
+        let err = control(&host).send(None, "s2", "지시", None).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert!(err.message.contains("Enter"), "{}", err.message);
+        assert_eq!(host.writes().len(), 1, "붙여넣기만 있고 Enter는 없다");
+    }
+
+    /// 실제 Codex 0.172.0에서 붙여넣은 직후 화면(입력줄에 글이 보이고 `? for shortcuts` 안내는 사라진다).
+    #[test]
+    fn enter_is_sent_when_the_real_codex_shows_the_pasted_draft_in_its_input_line() {
+        let real = "› Reply with just the word pong. Do not use any tools.\n\n  GPT-6.2-Sol medium · ~\\work";
+        let host = FakeHost::with(&[("s2", Fake { after_write_screen: Some(real.into()), ..Fake::codex(IDLE_SCREEN) })]);
+        control(&host).send(None, "s2", "Reply with just the word pong. Do not use any tools.", None).unwrap();
+        assert_eq!(host.writes().len(), 2, "붙여넣기와 Enter");
+    }
+
+    #[test]
+    fn enter_is_not_sent_when_the_screen_becomes_unrecognizable_after_the_paste() {
+        let host = FakeHost::with(&[("s2", Fake { after_write_screen: Some("모르는 화면".into()), ..Fake::codex(IDLE_SCREEN) })]);
+        let err = control(&host).send(None, "s2", "지시", None).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert!(err.message.contains("Enter") && err.message.contains("알아볼 수 없"), "{}", err.message);
+        assert_eq!(host.writes().len(), 1);
+    }
+
+    #[test]
+    fn a_target_restarted_while_waiting_is_not_written_to() {
+        let host = FakeHost::with(&[("s2", Fake::codex(WORKING_SCREEN))]);
+        let h = host.clone();
+        let flip = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            h.set("s2", |f| {
+                f.screen = IDLE_SCREEN.into();
+                f.run = 4;
+            });
+        });
+        let err = control(&host).send(None, "s2", "hi", Some(5)).unwrap_err();
+        flip.join().unwrap();
+        assert_eq!(err.status, 409);
+        assert!(err.message.contains("다시 시작"), "{}", err.message);
+        assert!(host.writes().is_empty());
+    }
+
+    #[test]
+    fn wait_ends_when_the_session_is_restarted() {
+        let host = FakeHost::with(&[("s2", Fake { idle_ms: 0, ..Fake::codex(WORKING_SCREEN) })]);
+        let h = host.clone();
+        let flip = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            h.set("s2", |f| f.run = 9);
+        });
+        let result = control(&host).wait("s2", 5, 5).unwrap();
+        flip.join().unwrap();
+        assert_eq!(result, WaitResult { ended: true, timed_out: false });
+    }
+
+    #[test]
+    fn a_huge_wait_value_does_not_overflow() {
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
+        control(&host).send(None, "s2", "hi", Some(u64::MAX)).unwrap();
+        // 타임아웃이 아주 커도 조용한 대상이면 바로 돌아오고, idle이 아주 커도 넘치지 않는다.
+        assert_eq!(control(&host).wait("s2", 5, u64::MAX).unwrap(), WaitResult { ended: false, timed_out: false });
+        assert!(control(&host).wait("s2", u64::MAX, 0).unwrap().timed_out);
+    }
+
+    #[test]
+    fn multi_line_text_is_rejected_when_the_target_has_no_bracketed_paste() {
+        let host = FakeHost::with(&[("s2", Fake { bracketed: false, ..Fake::codex(IDLE_SCREEN) })]);
+        let err = control(&host).send(None, "s2", "a\nb", None).unwrap_err();
+        assert_eq!(err.status, 400);
+        assert!(host.writes().is_empty(), "줄마다 제출되는 일을 막는다");
+        control(&host).send(None, "s2", "한 줄은 괜찮다", None).unwrap();
+    }
+
+    #[test]
+    fn kind_name_does_not_pick_the_caller_itself() {
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN)), ("s3", Fake::codex(IDLE_SCREEN))]);
+        control(&host).send(Some("s2"), "codex", "hi", None).unwrap();
+        assert_eq!(host.writes()[0].0, "s3");
+    }
+
+    #[test]
+    fn parallel_spawns_of_the_same_kind_create_one_session() {
+        let host = FakeHost::with(&[("s1", Fake { agent: Agent::Claude, ..Fake::codex("") })]);
+        let c = Arc::new(control(&host));
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let c = Arc::clone(&c);
+                std::thread::spawn(move || c.spawn(Some("s1"), "codex", None).unwrap().id)
+            })
+            .collect();
+        let ids: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(started(&host).len(), 1, "{ids:?}");
+        assert!(ids.iter().all(|id| id == "new"));
+    }
+
+    #[test]
+    fn screen_includes_history_beyond_the_visible_rows() {
+        let long: String = (1..=100).map(|i| format!("줄{i}\n")).collect();
+        let host = FakeHost::with(&[("s2", Fake::codex(&long))]);
+        let text = control(&host).screen("s2", 200).unwrap();
+        assert!(text.starts_with("줄1\n") && text.ends_with("줄100"), "{}", &text[..20.min(text.len())]);
+        assert_eq!(text.lines().count(), 100);
+    }
+
+    /// 승인 화면이 막 떴을 때(출력이 3초 안)도 "작업 중"이 아니라 "승인 대기"로 안내해야 한다.
+    #[test]
+    fn a_just_drawn_approval_screen_is_reported_as_waiting_not_working() {
+        let host = FakeHost::with(&[("s2", Fake { idle_ms: 500, ..Fake::codex(APPROVAL_SCREEN) })]);
+        let err = control(&host).send(None, "s2", "hi", None).unwrap_err();
+        assert!(err.message.contains("승인"), "{}", err.message);
+        assert!(host.writes().is_empty());
+    }
+
+    #[test]
+    fn polling_a_busy_codex_needs_no_screen_snapshot() {
+        let host = FakeHost::with(&[("s2", Fake { idle_ms: 500, ..Fake::codex("화면 해석이 필요 없다") })]);
+        let err = control(&host).send(None, "s2", "hi", Some(0)).unwrap_err();
+        assert!(err.message.contains("작업 중"), "{}", err.message);
+        assert!(snapshot_calls(&host) <= 1, "거절할 때 안내 문구를 정하려고 한 번만 본다");
+        // 기다리는 동안(폴링 100번쯤)에는 출력 버퍼를 복사하지 않는다. 마지막 안내 문구를 정할 때만 본다.
+        let before = snapshot_calls(&host);
+        let _ = control(&host).send(None, "s2", "hi", Some(1));
+        assert!(snapshot_calls(&host) - before <= 1, "폴링마다 복사하면 안 된다: {}", snapshot_calls(&host));
+    }
+
+    fn started(host: &FakeHost) -> Vec<(String, Agent)> {
+        host.0.lock().unwrap().started.clone()
+    }
+
+    #[test]
+    fn auto_names_are_labeled() {
+        assert_eq!(auto_name(Agent::Codex), "Codex (자동)");
+        assert_eq!(auto_name(Agent::Claude), "Claude (자동)");
+    }
+
+    #[test]
+    fn spawn_creates_a_hidden_session_in_the_callers_project() {
+        let host = FakeHost::with(&[("s1", Fake { agent: Agent::Claude, ..Fake::codex("") })]);
+        let info = control(&host).spawn(Some("s1"), "codex", None).unwrap();
+        assert_eq!(started(&host), vec![("p1".to_string(), Agent::Codex)]);
+        assert_eq!((info.id.as_str(), info.agent.as_str(), info.place.as_str()), ("new", "codex", "숨김"));
+    }
+
+    #[test]
+    fn spawn_finds_the_project_by_name_or_by_a_path_inside_it() {
+        let host = FakeHost::with(&[]);
+        let c = control(&host);
+        c.spawn(None, "codex", Some("OTHER")).unwrap();
+        host.0.lock().unwrap().sessions.clear();
+        c.spawn(None, "claude", Some("c:\\other\\sub\\deep")).unwrap();
+        assert_eq!(started(&host), vec![("p2".to_string(), Agent::Codex), ("p2".to_string(), Agent::Claude)]);
+    }
+
+    #[test]
+    fn spawn_reuses_a_running_session_of_the_same_kind_and_project() {
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
+        let info = control(&host).spawn(Some("s2"), "codex", None).unwrap();
+        assert_eq!(info.id, "s2");
+        assert!(started(&host).is_empty(), "이미 있으면 새로 띄우지 않는다");
+        // 종료된 세션이나 다른 프로젝트의 세션은 재사용하지 않는다.
+        let host = FakeHost::with(&[
+            ("s2", Fake { exit_code: Some(0), ..Fake::codex(IDLE_SCREEN) }),
+            ("s3", Fake { project: "p2".into(), ..Fake::codex(IDLE_SCREEN) }),
+            ("s1", Fake { agent: Agent::Claude, ..Fake::codex("") }),
+        ]);
+        let info = control(&host).spawn(Some("s1"), "codex", None).unwrap();
+        assert_eq!(info.id, "new");
+    }
+
+    #[test]
+    fn spawn_rejects_other_kinds_and_unknown_or_missing_projects() {
+        let host = FakeHost::with(&[("s1", Fake { agent: Agent::Claude, ..Fake::codex("") })]);
+        let c = control(&host);
+        for kind in ["custom", "none", "bash", ""] {
+            assert_eq!(c.spawn(Some("s1"), kind, None).unwrap_err().status, 400, "{kind:?}");
+        }
+        assert_eq!(c.spawn(None, "codex", None).unwrap_err().status, 400, "호출자도 프로젝트도 없음");
+        assert_eq!(c.spawn(Some("s1"), "codex", Some("없는 프로젝트")).unwrap_err().status, 404);
+        assert!(started(&host).is_empty());
+    }
+
+    #[test]
+    fn wait_returns_when_output_stops_ended_or_timed_out() {
+        // 이미 조용하면 바로.
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
+        assert_eq!(control(&host).wait("s2", 5, 5).unwrap(), WaitResult { ended: false, timed_out: false });
+        // 계속 출력 중이면 시간 초과.
+        host.set("s2", |f| f.idle_ms = 0);
+        assert_eq!(control(&host).wait("s2", 5, 0).unwrap(), WaitResult { ended: false, timed_out: true });
+        // 끝난 세션.
+        host.set("s2", |f| f.exit_code = Some(1));
+        assert_eq!(control(&host).wait("s2", 5, 5).unwrap(), WaitResult { ended: true, timed_out: false });
+    }
+}

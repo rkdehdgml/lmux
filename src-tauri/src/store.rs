@@ -22,6 +22,8 @@ const MAX_STUCK: usize = 32;
 const VERSION: u32 = 1;
 const MAX_LAYOUTS: usize = 20;
 const MAX_LAYOUT_NAME: usize = 40;
+/// 프로젝트·세션 이름의 최대 글자 수.
+pub const MAX_NAME: usize = 60;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -370,6 +372,15 @@ fn write(dir: &Path, state: &State) -> std::io::Result<()> {
     fs::rename(temp, dir.join(FILE))
 }
 
+/// 앞뒤 공백을 지운 이름. 비었거나 `MAX_NAME`자를 넘으면 오류.
+fn checked_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME {
+        return Err(format!("이름은 1~{MAX_NAME}자로 입력해 주세요"));
+    }
+    Ok(name.into())
+}
+
 impl Store {
     /// 두 번째 값은 사용자에게 보여 줄 경고.
     pub fn open(dir: &Path) -> (Store, Option<String>) {
@@ -534,6 +545,32 @@ impl Store {
             if state.sessions.len() == before {
                 return Err("세션이 없어요".into());
             }
+            Ok(())
+        })
+    }
+
+    pub fn rename_project(&mut self, id: &str, name: &str) -> Result<(), String> {
+        let name = checked_name(name)?;
+        self.change(|state| {
+            let project = state
+                .projects
+                .iter_mut()
+                .find(|p| p.id == id)
+                .ok_or("프로젝트가 없어요")?;
+            project.name = name;
+            Ok(())
+        })
+    }
+
+    pub fn rename_session(&mut self, id: &str, name: &str) -> Result<(), String> {
+        let name = checked_name(name)?;
+        self.change(|state| {
+            let session = state
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == id)
+                .ok_or("세션이 없어요")?;
+            session.name = name;
             Ok(())
         })
     }
@@ -1027,6 +1064,65 @@ mod tests {
         let (mut store, _) = Store::open(&data);
         assert!(add(&mut store, &temp.sub("w")).is_err());
         assert!(store.state().projects.is_empty());
+    }
+
+    #[test]
+    fn renames_a_project_and_a_session_and_keeps_them_after_reopening() {
+        let temp = Temp::new("rename");
+        let data = temp.0.join("data");
+        let (project, session) = {
+            let (mut store, _) = Store::open(&data);
+            let project = add(&mut store, &temp.sub("w")).unwrap();
+            let session = store
+                .add_session(&project.id, "옛 세션", "cmd", Agent::None, "")
+                .unwrap();
+            store.rename_project(&project.id, "  새 프로젝트 ").unwrap();
+            store.rename_session(&session.id, "새 세션").unwrap();
+            (project, session)
+        };
+        let (store, _) = Store::open(&data);
+        let state = store.state();
+        let p = state.projects.iter().find(|p| p.id == project.id).unwrap();
+        let s = state.sessions.iter().find(|s| s.id == session.id).unwrap();
+        // 앞뒤 공백은 지우고, 이름 외의 값은 그대로다.
+        assert_eq!(p.name, "새 프로젝트");
+        assert_eq!(p.path, project.path);
+        assert_eq!(s.name, "새 세션");
+        assert_eq!((s.project_id.as_str(), s.shell.as_str()), (project.id.as_str(), "cmd"));
+    }
+
+    #[test]
+    fn rejects_empty_too_long_and_unknown_names_without_changing_anything() {
+        let temp = Temp::new("rename-bad");
+        let (mut store, _) = Store::open(&temp.0.join("data"));
+        let project = add(&mut store, &temp.sub("w")).unwrap();
+        let session = store
+            .add_session(&project.id, "세션", "cmd", Agent::None, "")
+            .unwrap();
+        let too_long = "가".repeat(MAX_NAME + 1);
+        for bad in ["", "   ", too_long.as_str()] {
+            assert!(store.rename_project(&project.id, bad).is_err(), "{bad:?}");
+            assert!(store.rename_session(&session.id, bad).is_err(), "{bad:?}");
+        }
+        assert!(store.rename_project("없음", "x").is_err());
+        assert!(store.rename_session("없음", "x").is_err());
+        assert_eq!(store.state().projects[0].name, "이름");
+        assert_eq!(store.state().sessions[0].name, "세션");
+        // 글자 수 기준이라 한글 MAX_NAME자는 허용한다.
+        store.rename_session(&session.id, &"가".repeat(MAX_NAME)).unwrap();
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_memory_unchanged() {
+        let temp = Temp::new("rename-fail");
+        let data = temp.0.join("data");
+        let (mut store, _) = Store::open(&data);
+        let project = add(&mut store, &temp.sub("w")).unwrap();
+        // 저장 파일 자리에 폴더를 두어 저장(이름 바꾸기)이 실패하게 만든다.
+        fs::remove_file(data.join(FILE)).unwrap();
+        fs::create_dir(data.join(FILE)).unwrap();
+        assert!(store.rename_project(&project.id, "바꾼 이름").is_err());
+        assert_eq!(store.state().projects[0].name, "이름");
     }
 
     fn pane(session: &str) -> Node {

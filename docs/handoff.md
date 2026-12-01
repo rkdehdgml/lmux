@@ -8,14 +8,15 @@
 - 검증 상태: vitest 83개, cargo test 190개 통과. 실제 앱 e2e(`scripts/e2e/stage-4.sh`가 stage-2·3을 이어서 실행, `paste-image.sh`)는 통과했으나 **stage-3은 PC 부하가 있으면 간헐적으로 실패**한다(타이밍). 실패하면 Lmux가 모두 꺼져 있는지 확인하고 다시 돌린다.
 
 ## 다음 작업 (노트북에서)
-### A. 에이전트 제어 CLI `lmuxctl` — 설계 승인 대기
-- 설계: `docs/superpowers/specs/2026-11-30-agent-control-cli-design.md`(빌더 검토 반영 완료, **사용자 승인 전**).
-- 목적: 분할 화면 왼쪽 Claude가 오른쪽 Codex(또는 숨김 Codex)를 찾아 지시·화면 읽기·완료 대기. Orca CLI 스킬과 같은 흐름을 Lmux 안에서.
-- 정해진 것: 방식 A(로컬 서버 + 동봉 CLI + 스킬), **지시는 확인 창 없이 자동 전송**, 대상 세션이 없으면 **숨김 세션으로 자동 생성**(사용자 결정 2026-11-30).
-- **사용자에게 아직 못 받은 답 2가지**(설계서 11절): (1) 일반 셸에서 직접 `codex`를 친 세션도 제어 대상으로 칠지(권장: 제외) (2) 실제 Codex를 한두 번 실행해 승인 화면 패턴을 확인해도 되는지(읽기 전용 샌드박스로).
-- 순서: 위 두 질문 답 받기 → 설계서 승인 → `superpowers:writing-plans`로 계획 → 구현(스킬 활용) → 실제 앱·설치본 검증 → Codex 교차검증(높음·중간 0까지) → 기록.
+### A. 에이전트 제어 CLI `lmuxctl` — **구현 완료 2026-12-01**(미커밋이면 `git log`로 확인)
+- 설계 `docs/superpowers/specs/2026-11-30-agent-control-cli-design.md`, 계획 `docs/superpowers/plans/2026-12-01-agent-control-cli.md`, 결정 D59~D65, 사용법 `skills/lmux-cli/SKILL.md`.
+- 코드: `src-tauri/src/control/`(서버·규칙·상태 판별·화면 변환·접속 파일·기록·환경 변수), `src-tauri/src/bin/lmuxctl.rs`(CLI), `session.rs`(스냅샷), `lib.rs`(`start_session` 분리·서버 시작).
+- 검증: cargo test 267 + CLI 20, vitest 87. 실제 앱 e2e `scripts/e2e/control.sh`(가짜 Codex 33개), `scripts/e2e/control-real-codex.sh`(실제 Codex 0.172.0, 사용량 소모·승인은 하지 않음).
+- **아직 안 한 것**: 설치본에서 `lmuxctl`이 세션 PATH에 보이는지(설치는 사용자 설치본을 덮어써서 하지 않음), 실제 Claude가 이 스킬로 Codex를 부리는 전체 시나리오, Codex 파일 수정·네트워크 승인 화면과 거부(Esc) 직후 화면.
+- 알려진 불안정: `stage-4.sh`의 "실제 훅 명령(UserPromptSubmit) → 작업 중"이 전체 체인에서 가끔 실패(단독 실행은 통과). 원인 미특정.
 
-### B. 프로젝트·세션 이름 수정 (요청 2026-11-30, 미구현)
+### B. 프로젝트·세션 이름 수정 (요청 2026-11-30, **구현 완료 2026-12-01**, 미커밋이면 `git log`로 확인)
+- 구현: `store.rs`(`rename_project`·`rename_session`, 1~60자), `lib.rs` 명령 2개 + 권한, `Sidebar.tsx` 연필 단추(Enter·벗어남 저장, Esc 취소), `scripts/e2e/rename.sh`. 아래는 구현 전 계획 기록이다.
 - 지금은 프로젝트·세션 이름을 바꿀 수 없다(사이드바에 수정 단추 없음). **이름만이라도** 바꿀 수 있게 한다.
 - 범위(제안): 프로젝트 이름 변경, 세션 이름 변경. 폴더 경로·셸·에이전트 변경은 이번에 넣지 않는다.
 - 만들 곳: `src-tauri/src/store.rs`에 이름 변경 함수(빈 이름·너무 긴 이름·중복 규칙 검증, 저장 실패 시 메모리 롤백 — 기존 `a_failed_save_leaves_memory_unchanged` 방식), `lib.rs`에 명령 2개(`project_rename`, `session_rename`).
@@ -26,7 +27,7 @@
 ## Claude Code에서 이어가기 (노트북용 프롬프트)
 프로젝트 폴더에서 `claude`를 실행하고 이렇게 요청한다.
 
-> 먼저 `bash scripts/check-tooling.sh`를 실행해서 docs/tooling.md의 스킬·플러그인·도구가 설치됐는지 확인해줘. 빠진 게 있으면 목록을 보여 주고 나에게 한 번 확인받은 뒤 `--install`로 설치해(프로그램은 안내만 하고, 플러그인을 설치했으면 Claude Code 재시작이 필요하다고 알려줘). 그다음 CLAUDE.md, docs/handoff.md, docs/progress.md, docs/decisions.md를 읽고, docs/superpowers/specs/2026-11-30-agent-control-cli-design.md도 읽어줘. 먼저 handoff.md의 "다음 작업 B(이름 수정)"을 superpowers 스킬로 구현·테스트·실제 앱 확인까지 해줘. 그다음 "다음 작업 A"의 설계서 11절 질문 2가지를 나에게 물어보고, 내가 답하고 설계서를 승인하면 writing-plans로 넘어가. git 명령은 내가 지시할 때만 써.
+> 먼저 `bash scripts/check-tooling.sh`를 실행해서 docs/tooling.md의 스킬·플러그인·도구가 설치됐는지 확인해줘. 빠진 게 있으면 목록을 보여 주고 나에게 한 번 확인받은 뒤 `--install`로 설치해(프로그램은 안내만 하고, 플러그인을 설치했으면 Claude Code 재시작이 필요하다고 알려줘). 그다음 CLAUDE.md, docs/handoff.md, docs/progress.md, docs/decisions.md를 읽고, docs/superpowers/specs/2026-11-30-agent-control-cli-design.md도 읽어줘. 먼저 handoff.md의 "다음 작업 B(이름 수정)"을 superpowers 스킬로 구현·테스트·실제 앱 확인까지 해줘. (A는 구현이 끝났다.) git 명령은 내가 지시할 때만 써.
 
 ## 노트북 준비물
 Windows 11 기준. 괄호는 이 작업을 한 PC에서 확인한 버전이다.

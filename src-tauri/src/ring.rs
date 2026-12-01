@@ -9,7 +9,7 @@ const MAX_LINE: usize = 64 * 1024;
 
 /// DEC 개인 모드(`ESC [ ? n h|l`)와 터미널 리셋(`ESC c`)만 읽는 작은 상태 파서.
 /// 조각 경계에 걸친 시퀀스도 이어서 읽는다.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Modes {
     set: BTreeMap<u16, bool>,
     seq: Vec<u8>,
@@ -103,6 +103,15 @@ impl Ring {
         }
     }
 
+    /// DEC 개인 모드 `n`의 지금 상태. 밀려난 구간과 링 안의 줄을 모두 반영한다.
+    pub fn mode(&self, n: u16) -> bool {
+        let mut modes = self.modes.clone();
+        for line in &self.lines {
+            modes.feed(line);
+        }
+        modes.set.get(&n).copied().unwrap_or(false)
+    }
+
     pub fn snapshot(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.bytes);
         for (mode, on) in &self.modes.set {
@@ -121,6 +130,20 @@ impl Ring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_counts_lines_still_in_the_ring_and_dropped_ones() {
+        let mut r = Ring::new(2);
+        assert!(!r.mode(2004));
+        r.push(b"\x1b[?2004h\r\n");
+        assert!(r.mode(2004), "아직 링 안에 있는 줄의 모드");
+        for i in 0..5 {
+            r.push(format!("line{i}\r\n").as_bytes());
+        }
+        assert!(r.mode(2004), "밀려난 뒤에도 유지");
+        r.push(b"\x1b[?2004l");
+        assert!(!r.mode(2004));
+    }
 
     #[test]
     fn keeps_only_last_lines() {

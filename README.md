@@ -77,6 +77,13 @@ npm test
 - 모바일 서버는 Tailscale 100.64.0.0/10 대역에서만 접속을 허용합니다.
 - 터미널 입력 권한은 신뢰하는 기기에만 부여하세요.
 
+### 에이전트 제어 (`lmuxctl`)
+Lmux 세션 안의 Claude가 같은 Lmux의 다른 에이전트 세션(예: 오른쪽에 띄운 Codex)을 찾아 지시하고 결과를 읽게 합니다.
+- 설치 때 `lmuxctl.exe`가 앱과 같은 폴더에 깔리고, Lmux가 띄운 세션에서는 `lmuxctl`만 입력하면 됩니다.
+- `lmuxctl sessions` · `screen` · `send` · `wait` · `spawn` (자세한 사용법은 `lmuxctl help`와 [`skills/lmux-cli/SKILL.md`](skills/lmux-cli/SKILL.md)).
+- 제어 대상은 Lmux에서 **Claude·Codex 에이전트로 띄운 세션**뿐이며, 서버는 127.0.0.1에서만 열리고 토큰이 있어야 합니다. 지시는 대상이 쉬는 중일 때만 보내고, 승인 대기 중이면 보내지 않습니다.
+- Claude가 쓰게 하려면 `skills/lmux-cli/`를 `~/.claude/skills/`로 복사하세요(Lmux는 사용자 설정을 자동으로 바꾸지 않습니다).
+
 ### 라이선스
 
 [MIT](LICENSE)
@@ -149,6 +156,12 @@ npm test
 **Notes:**
 - The mobile server only accepts connections from Tailscale 100.64.0.0/10 addresses.
 - Grant terminal input permission only to trusted devices.
+
+### Agent control (`lmuxctl`)
+Lets a Claude running inside a Lmux session find another agent session in the same Lmux (e.g. a Codex pane), send it instructions and read its screen.
+- `lmuxctl.exe` is installed next to the app; inside Lmux sessions just type `lmuxctl` (`sessions`, `screen`, `send`, `wait`, `spawn`; see `lmuxctl help` and `skills/lmux-cli/SKILL.md`).
+- Only sessions started as **Claude or Codex agents** can be controlled. The server listens on 127.0.0.1 only and requires a token. Instructions are sent only when the target is idle, never while it is waiting for an approval.
+- Copy `skills/lmux-cli/` to `~/.claude/skills/` to let Claude use it (Lmux does not modify your settings).
 
 ### License
 

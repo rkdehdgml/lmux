@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { render, cleanup } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { render, cleanup, fireEvent, screen } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
 import { Sidebar } from "./Sidebar";
 import type { StoredState } from "./api";
 
@@ -20,16 +20,80 @@ const state: StoredState = {
   savedLayouts: [],
 };
 
+function show(extra: Partial<React.ComponentProps<typeof Sidebar>> = {}) {
+  const props = {
+    state,
+    runs: {},
+    hooks: {},
+    shells: [],
+    visible: [],
+    places: {},
+    onDragStart: () => () => {},
+    onSelect: () => {},
+    onAddProject: () => {},
+    onNewSession: () => {},
+    onRemoveProject: () => {},
+    onDeleteSession: () => {},
+    onRenameProject: vi.fn(),
+    onRenameSession: vi.fn(),
+    ...extra,
+  };
+  const view = render(<Sidebar {...props} />);
+  return { props, container: view.container };
+}
+
 test("세션은 자기 프로젝트의 들여쓰기 묶음 안에 있다", () => {
-  const { container } = render(
-    <Sidebar
-      state={state} runs={{}} hooks={{}} shells={[]} visible={[]} places={{}}
-      onDragStart={() => () => {}} onSelect={() => {}} onAddProject={() => {}}
-      onNewSession={() => {}} onRemoveProject={() => {}} onDeleteSession={() => {}}
-    />,
-  );
+  const { container } = show();
   const groups = [...container.querySelectorAll(".project")].map((p) =>
     [...p.querySelectorAll(".project-children > .sess-wrap .sess-name")].map((n) => n.textContent),
   );
   expect(groups).toEqual([["첫째", "둘째"], ["셋째"]]);
+});
+
+test("프로젝트 이름: 연필 단추 → 입력 → Enter로 저장", () => {
+  const { props } = show();
+  fireEvent.click(screen.getByRole("button", { name: "알파 이름 바꾸기" }));
+  const input = screen.getByRole("textbox", { name: "알파 이름" }) as HTMLInputElement;
+  expect(input.value).toBe("알파");
+  fireEvent.change(input, { target: { value: "  새 알파 " } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(props.onRenameProject).toHaveBeenCalledWith(expect.objectContaining({ id: "p1" }), "새 알파");
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+test("세션 이름: Enter로 저장", () => {
+  const { props } = show();
+  fireEvent.click(screen.getByRole("button", { name: "둘째 이름 바꾸기" }));
+  const input = screen.getByRole("textbox", { name: "둘째 이름" });
+  fireEvent.change(input, { target: { value: "검증용" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(props.onRenameSession).toHaveBeenCalledWith(expect.objectContaining({ id: "s2" }), "검증용");
+});
+
+test("Esc는 취소, 비우거나 그대로면 저장하지 않는다", () => {
+  const { props } = show();
+  fireEvent.click(screen.getByRole("button", { name: "알파 이름 바꾸기" }));
+  let input = screen.getByRole("textbox", { name: "알파 이름" });
+  fireEvent.change(input, { target: { value: "바꿈" } });
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText("알파")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "알파 이름 바꾸기" }));
+  input = screen.getByRole("textbox", { name: "알파 이름" });
+  fireEvent.change(input, { target: { value: "   " } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.click(screen.getByRole("button", { name: "첫째 이름 바꾸기" }));
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "첫째 이름" }), { key: "Enter" });
+  expect(props.onRenameProject).not.toHaveBeenCalled();
+  expect(props.onRenameSession).not.toHaveBeenCalled();
+});
+
+test("입력칸을 벗어나면 바뀐 이름을 저장한다", () => {
+  const { props } = show();
+  fireEvent.click(screen.getByRole("button", { name: "셋째 이름 바꾸기" }));
+  const input = screen.getByRole("textbox", { name: "셋째 이름" });
+  fireEvent.change(input, { target: { value: "셋째-2" } });
+  fireEvent.blur(input);
+  expect(props.onRenameSession).toHaveBeenCalledWith(expect.objectContaining({ id: "s3" }), "셋째-2");
 });

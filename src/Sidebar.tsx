@@ -1,6 +1,6 @@
-import type { CSSProperties, PointerEvent } from "react";
+import { type CSSProperties, type PointerEvent, useRef, useState } from "react";
 import type { Project, SessionRecord, Shell, StoredState } from "./api";
-import { CloseIcon, FolderIcon, PlusIcon, TrashIcon } from "./icons";
+import { CloseIcon, FolderIcon, PencilIcon, PlusIcon, TrashIcon } from "./icons";
 import { KindBadge } from "./KindBadge";
 import {
   contextColor,
@@ -33,7 +33,39 @@ type Props = {
   onNewSession: (projectId?: string) => void;
   onRemoveProject: (project: Project) => void;
   onDeleteSession: (session: SessionRecord) => void;
+  /** 이름만 바꾼다. 저장하지 못하면 거절된다. */
+  onRenameProject: (project: Project, name: string) => void;
+  onRenameSession: (session: SessionRecord, name: string) => void;
 };
+
+/** 이름 입력칸. Enter·벗어남은 저장, Esc는 취소. 비었거나 그대로면 저장하지 않는다. */
+function NameInput(props: { name: string; onSave: (name: string) => void; onDone: () => void }) {
+  const [value, setValue] = useState(props.name);
+  const finished = useRef(false);
+  const finish = (save: boolean) => {
+    if (finished.current) return;
+    finished.current = true;
+    const next = value.trim();
+    if (save && next && next !== props.name) props.onSave(next);
+    props.onDone();
+  };
+  return (
+    <input
+      className="name-input"
+      aria-label={`${props.name} 이름`}
+      value={value}
+      maxLength={60}
+      autoFocus
+      onFocus={(e) => e.currentTarget.select()}
+      onChange={(e) => setValue(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") finish(true);
+        if (e.key === "Escape") finish(false);
+      }}
+      onBlur={() => finish(true)}
+    />
+  );
+}
 
 export function shellName(shells: Shell[], id: string) {
   return shells.find((s) => s.id === id)?.name ?? id;
@@ -41,6 +73,8 @@ export function shellName(shells: Shell[], id: string) {
 
 export function Sidebar(props: Props) {
   const { state, runs, hooks, shells, selected, visible } = props;
+  // 이름을 고치고 있는 항목: "p:<프로젝트 id>" 또는 "s:<세션 id>"
+  const [editing, setEditing] = useState<string>();
   return (
     <aside className="sidebar" aria-label="프로젝트와 세션">
       <div className="side-head">
@@ -54,7 +88,22 @@ export function Sidebar(props: Props) {
           <div className="project" key={project.id}>
             <div className="project-head" title={project.path}>
               <FolderIcon />
-              <span className="project-name">{project.name}</span>
+              {editing === `p:${project.id}` ? (
+                <NameInput
+                  name={project.name}
+                  onSave={(name) => props.onRenameProject(project, name)}
+                  onDone={() => setEditing(undefined)}
+                />
+              ) : (
+                <span className="project-name">{project.name}</span>
+              )}
+              <button
+                className="btn ghost icon-btn quiet"
+                aria-label={`${project.name} 이름 바꾸기`}
+                onClick={() => setEditing(`p:${project.id}`)}
+              >
+                <PencilIcon />
+              </button>
               <button
                 className="btn ghost icon-btn quiet"
                 aria-label={`${project.name} 새 세션`}
@@ -81,6 +130,17 @@ export function Sidebar(props: Props) {
               const dotClass = live ? live.type : status;
               const shown = visible.includes(session.id);
               const subText = hookStatusText(live) ?? statusText(runs[session.id]);
+              if (editing === `s:${session.id}`) {
+                return (
+                  <div key={session.id} className="sess-wrap on">
+                    <NameInput
+                      name={session.name}
+                      onSave={(name) => props.onRenameSession(session, name)}
+                      onDone={() => setEditing(undefined)}
+                    />
+                  </div>
+                );
+              }
               return (
                 <div
                   key={session.id}
@@ -118,6 +178,16 @@ export function Sidebar(props: Props) {
                         </span>
                       )}
                     </span>
+                  </button>
+                  <button
+                    className="btn ghost icon-btn quiet sess-del"
+                    aria-label={`${session.name} 이름 바꾸기`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditing(`s:${session.id}`);
+                    }}
+                  >
+                    <PencilIcon />
                   </button>
                   <button
                     className="btn ghost icon-btn quiet sess-del"

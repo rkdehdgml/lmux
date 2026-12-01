@@ -17,3 +17,6 @@ backups/
 *.log
 .DS_Store
 Thumbs.db
+
+# 구현 진행 장부(작업 중 임시 기록)
+.superpowers/

@@ -43,6 +43,10 @@ struct Output {
     /// 화면에 넘겼는데 아직 답이 오지 않은 커서 위치 질의.
     pending_queries: usize,
     queried_at: Instant,
+    /// 마지막으로 출력이 들어온 시각.
+    last_output: Instant,
+    /// 이 세션 터미널의 크기(열, 행). 화면 글자 변환에 쓴다.
+    size: (u16, u16),
 }
 
 impl Output {
@@ -81,9 +85,37 @@ impl Shared {
                 latest_viewer: 0,
                 pending_queries: 0,
                 queried_at: Instant::now(),
+                last_output: Instant::now(),
+                size: (80, 24),
             }),
             drained: Condvar::new(),
             input,
+        }
+    }
+
+    fn set_size(&self, cols: u16, rows: u16) {
+        self.output.lock().unwrap().size = (cols, rows);
+    }
+
+    fn activity(&self, run: u64) -> Activity {
+        let out = self.output.lock().unwrap();
+        Activity {
+            run,
+            exited: out.exit_code.is_some(),
+            idle_ms: u64::try_from(out.last_output.elapsed().as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    fn snapshot(&self, run: u64) -> Snapshot {
+        let out = self.output.lock().unwrap();
+        Snapshot {
+            bytes: out.ring.snapshot(),
+            cols: out.size.0,
+            rows: out.size.1,
+            run,
+            exit_code: out.exit_code,
+            idle_ms: u64::try_from(out.last_output.elapsed().as_millis()).unwrap_or(u64::MAX),
+            bracketed_paste: out.ring.mode(2004),
         }
     }
 
@@ -164,6 +196,30 @@ struct Session {
     shared: Arc<Shared>,
     master: Master,
     killer: Box<dyn ChildKiller + Send + Sync>,
+}
+
+/// 세션의 지금 모습. 에이전트 제어가 화면 글자와 상태를 판단하는 재료다.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    /// 링버퍼의 원시 출력(ANSI 포함).
+    pub bytes: Vec<u8>,
+    pub cols: u16,
+    pub rows: u16,
+    pub run: u64,
+    pub exit_code: Option<u32>,
+    /// 마지막 출력 뒤 지난 시간(ms).
+    pub idle_ms: u64,
+    /// 붙여넣기 괄호 모드(DEC 2004)가 켜져 있는지.
+    pub bracketed_paste: bool,
+}
+
+/// 출력 버퍼를 복사하지 않는 가벼운 조회. 기다리는 동안 자주 확인할 때 쓴다.
+#[derive(Debug, Clone, Copy)]
+pub struct Activity {
+    pub run: u64,
+    pub exited: bool,
+    /// 마지막 출력 뒤 지난 시간(ms).
+    pub idle_ms: u64,
 }
 
 #[derive(serde::Serialize, Clone, Copy, Debug)]
@@ -293,11 +349,26 @@ impl Sessions {
         shared.write(viewer, data)
     }
 
+    pub fn activity(&self, id: &str) -> Result<Activity, String> {
+        let (run, shared) = self.with(id, |s| (s.run, s.shared.clone()))?;
+        Ok(shared.activity(run))
+    }
+
+    pub fn snapshot(&self, id: &str) -> Result<Snapshot, String> {
+        let (run, shared) = self.with(id, |s| (s.run, s.shared.clone()))?;
+        Ok(shared.snapshot(run))
+    }
+
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
-        let master = self.with(id, |s| s.master.clone())?;
+        let (master, shared) = self.with(id, |s| (s.master.clone(), s.shared.clone()))?;
         let master = master.lock().unwrap();
         match master.as_ref() {
-            Some(m) => m.resize(pty_size(cols, rows)).map_err(|e| e.to_string()),
+            Some(m) => {
+                m.resize(pty_size(cols, rows)).map_err(|e| e.to_string())?;
+                let size = pty_size(cols, rows);
+                shared.set_size(size.cols, size.rows);
+                Ok(())
+            }
             None => Ok(()),
         }
     }
@@ -336,6 +407,8 @@ fn spawn(
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
 
     let shared = Arc::new(Shared::new(Input::spawn(writer)));
+    let start_size = pty_size(cols, rows);
+    shared.set_size(start_size.cols, start_size.rows);
     let master: Master = Arc::new(Mutex::new(Some(pair.master)));
     let killer = child.clone_killer();
 
@@ -511,6 +584,7 @@ fn deliver(shared: &Shared, batch: Vec<u8>, stall: Duration) {
         }
     }
     out.ring.push(&batch);
+    out.last_output = Instant::now();
     let queries = count_queries(&batch);
     let len = batch.len();
     if out.viewer.as_ref().is_some_and(|v| (v.sink)(batch)) {
@@ -1005,6 +1079,62 @@ mod tests {
         assert_eq!(sessions.running("r"), Some(run));
         sessions.kill("r");
         assert_eq!(sessions.running("r"), None);
+    }
+
+    #[test]
+    fn activity_reports_run_exit_and_idle_without_copying_the_output() {
+        let (input, _replies) = memory_input();
+        let shared = Shared::new(input);
+        deliver(&shared, vec![b'x'; 4096], STALL_TIMEOUT);
+        let a = shared.activity(5);
+        assert_eq!((a.run, a.exited), (5, false));
+        assert!(a.idle_ms < 1000);
+        thread::sleep(Duration::from_millis(60));
+        assert!(shared.activity(5).idle_ms >= 60);
+        shared.output.lock().unwrap().exit_code = Some(1);
+        assert!(shared.activity(5).exited);
+        assert!(Sessions::default().activity("없음").is_err());
+    }
+
+    #[test]
+    fn snapshot_reports_size_and_recent_output() {
+        let (input, _replies) = memory_input();
+        let shared = Shared::new(input);
+        shared.set_size(100, 30);
+        deliver(&shared, b"hi".to_vec(), STALL_TIMEOUT);
+        let first = shared.snapshot(7);
+        assert_eq!((first.cols, first.rows, first.run), (100, 30, 7));
+        assert_eq!(first.bytes, b"hi");
+        assert_eq!(first.exit_code, None);
+        assert!(first.idle_ms < 1000);
+        thread::sleep(Duration::from_millis(80));
+        assert!(shared.snapshot(7).idle_ms >= 80, "출력이 없으면 idle_ms가 늘어난다");
+    }
+
+    #[test]
+    fn snapshot_tracks_bracketed_paste_including_lines_still_in_the_ring() {
+        let (input, _replies) = memory_input();
+        let shared = Shared::new(input);
+        assert!(!shared.snapshot(1).bracketed_paste);
+        deliver(&shared, b"\x1b[?2004hprompt\r\n".to_vec(), STALL_TIMEOUT);
+        assert!(shared.snapshot(1).bracketed_paste);
+        deliver(&shared, b"\x1b[?2004l".to_vec(), STALL_TIMEOUT);
+        assert!(!shared.snapshot(1).bracketed_paste);
+    }
+
+    #[test]
+    fn snapshot_of_a_real_session_follows_resize_and_unknown_session_errors() {
+        let sessions = Sessions::default();
+        assert!(sessions.snapshot("없음").is_err());
+        let cwd = std::env::temp_dir();
+        let cmd = shell::command("cmd", cwd.to_str().unwrap(), None).unwrap().0;
+        let run = sessions.start("snap", cmd, 80, 24, None, |_, _| {}).unwrap();
+        let snap = sessions.snapshot("snap").unwrap();
+        assert_eq!((snap.cols, snap.rows, snap.run), (80, 24, run));
+        sessions.resize("snap", 100, 30).unwrap();
+        let snap = sessions.snapshot("snap").unwrap();
+        assert_eq!((snap.cols, snap.rows), (100, 30));
+        sessions.kill("snap");
     }
 
     #[test]

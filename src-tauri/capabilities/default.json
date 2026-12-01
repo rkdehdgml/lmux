@@ -13,6 +13,8 @@
     "allow-project-remove",
     "allow-session-create",
     "allow-session-delete",
+    "allow-project-rename",
+    "allow-session-rename",
     "allow-session-start",
     "allow-session-attach",
     "allow-session-detach",

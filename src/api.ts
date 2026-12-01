@@ -172,6 +172,8 @@ export const api = {
   removeProject: (id: string) => invoke<StoredState>("project_remove", { id }),
   createSession: (session: NewSession) => invoke<Created>("session_create", session),
   deleteSession: (id: string) => invoke<StoredState>("session_delete", { id }),
+  renameProject: (id: string, name: string) => invoke<StoredState>("project_rename", { id, name }),
+  renameSession: (id: string, name: string) => invoke<StoredState>("session_rename", { id, name }),
   start: (id: string) =>
     invoke<{ run: number; os_build: number }>("session_start", { id, cols: 80, rows: 24 }),
   kill: (id: string) => invoke("session_kill", { id }),

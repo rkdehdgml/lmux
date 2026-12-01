@@ -1,0 +1,244 @@
+//! 에이전트 세션이 지시를 받을 수 있는 상태인지 판별한다.
+
+use super::patterns::{BUSY_MS, CODEX_FOOTER, CODEX_PROMPT_MARK, CODEX_WAITING, CODEX_WORKING};
+use crate::agent::Agent;
+use crate::events::Live;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentState {
+    Idle,
+    Working,
+    Waiting,
+    Unknown,
+}
+
+/// Claude는 훅 상태를, Codex는 화면 글자를 본다. 근거가 없으면 `Unknown`(보내지 않는다).
+pub fn classify(agent: Agent, hook: Option<&Live>, screen: &str, idle_ms: u64) -> AgentState {
+    match agent {
+        Agent::Claude => match hook {
+            Some(Live::Working) => AgentState::Working,
+            Some(Live::Waiting { .. }) => AgentState::Waiting,
+            Some(Live::Done) => AgentState::Idle,
+            // 훅이 없으면 에이전트가 끝나 셸만 남은 것인지 알 수 없다. 보내지 않는다.
+            None => AgentState::Unknown,
+        },
+        Agent::Codex => classify_codex(screen, idle_ms),
+        Agent::None | Agent::Custom => AgentState::Unknown,
+    }
+}
+
+fn quiet_or_busy(idle_ms: u64) -> AgentState {
+    if idle_ms < BUSY_MS {
+        AgentState::Working
+    } else {
+        AgentState::Idle
+    }
+}
+
+/// `› 1. Yes, …`처럼 번호가 붙은 선택 메뉴 줄인지. 입력줄과 달리 사용자가 답해야 하는 질문이다.
+fn is_numbered_menu_line(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix(CODEX_PROMPT_MARK)
+        .map(str::trim_start)
+        .is_some_and(|rest| {
+            let digits = rest.chars().take_while(char::is_ascii_digit).count();
+            digits > 0 && rest[digits..].starts_with('.')
+        })
+}
+
+/// 붙여넣은 글(`text`)의 첫 줄이 입력줄(`›`로 시작하는 줄)에 보이는지. Enter를 보내기 직전에,
+/// 우리가 넣은 글이 입력창에 그대로 있고 다른 창이 끼어들지 않았음을 확인하는 데 쓴다.
+pub fn draft_is_in_input(screen: &str, text: &str) -> bool {
+    // 첫 줄의 앞부분만 본다(입력줄이 길면 화면 폭에서 넘어가기 때문).
+    let Some(first) = text.lines().map(str::trim).find(|l| !l.is_empty()) else {
+        return false;
+    };
+    let snippet: String = first.chars().take(24).collect();
+    screen.lines().any(|line| {
+        let line = line.trim_start();
+        line.strip_prefix(CODEX_PROMPT_MARK)
+            .is_some_and(|rest| !is_numbered_menu_line(line) && rest.contains(&snippet))
+    })
+}
+
+/// 화면에 사용자가 답해야 하는 질문(승인·신뢰 확인 등)이 떠 있는지. 보낸 직후 재확인에도 쓴다.
+pub fn looks_waiting(agent: Agent, screen: &str) -> bool {
+    agent == Agent::Codex
+        && (CODEX_WAITING.iter().any(|m| screen.contains(m))
+            || screen.lines().any(is_numbered_menu_line))
+}
+
+fn classify_codex(screen: &str, idle_ms: u64) -> AgentState {
+    if looks_waiting(Agent::Codex, screen) {
+        return AgentState::Waiting;
+    }
+    if screen.contains(CODEX_WORKING) {
+        return AgentState::Working;
+    }
+    let has_prompt = screen
+        .lines()
+        .any(|l| l.trim_start().starts_with(CODEX_PROMPT_MARK));
+    // 입력줄이 있어도 마지막 줄이 Codex의 안내가 아니면(셸로 돌아갔거나 모르는 화면) 알 수 없다.
+    let footer_is_last = screen
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .is_some_and(|l| l.contains(CODEX_FOOTER));
+    if !has_prompt || !footer_is_last {
+        return AgentState::Unknown;
+    }
+    quiet_or_busy(idle_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 실제 Codex 0.172.0 화면에서 옮긴 글자.
+    const IDLE: &str = "\
+>_ OpenAI Codex (v0.172.0)
+   ~\\AppData\\Local\\Temp\\lmux-e2e\\codex-probe\\work
+
+To get started, describe a task or try one of these commands:
+
+/init - create an AGENTS.md file with instructions for Codex
+/status - show current session configuration
+
+› Ask Codex to do anything
+
+GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\lmux-e2e\\codex-probe\\work
+← for agents · ? for shortcuts";
+
+    const WORKING: &str = "\
+› Create a file named probe.txt in the current directory containing the word hi.
+
+• Working (5s • esc to interrupt)
+
+› Ask Codex to do anything
+
+GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\lmux-e2e\\codex-probe\\work";
+
+    const APPROVAL: &str = "\
+• Running Set-Content -LiteralPath 'probe.txt' -Value 'hi' -NoNewline
+
+Would you like to run the following command?
+
+Environment: local
+
+$ Set-Content -LiteralPath 'probe.txt' -Value 'hi' -NoNewline
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with `Set-Content` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+Press enter to confirm or esc to cancel";
+
+    const QUIET: u64 = 10_000;
+
+    /// 실제 Codex 0.172.0: 지시를 붙여넣은 직후 화면(입력줄에 글이 있고 안내가 모델·폴더 줄로 바뀐다).
+    const PASTED: &str = "\
+› Reply with just the word pong. Do not use any tools.
+
+  GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\lmux-e2e\\control-real\\work";
+
+    #[test]
+    fn the_pasted_draft_is_recognized_in_the_real_codex_input_line() {
+        assert!(draft_is_in_input(PASTED, "Reply with just the word pong. Do not use any tools."));
+        // 여러 줄 지시는 첫 줄로 확인한다.
+        assert!(draft_is_in_input(PASTED, "Reply with just the word pong. Do not use any tools.\n두 번째 줄"));
+    }
+
+    #[test]
+    fn a_different_or_missing_draft_is_not_recognized() {
+        assert!(!draft_is_in_input(PASTED, "전혀 다른 지시"));
+        assert!(!draft_is_in_input(IDLE, "Reply with just the word pong"), "안내문만 있는 입력줄");
+        assert!(!draft_is_in_input("모르는 화면", "Reply"));
+        assert!(!draft_is_in_input(APPROVAL, "Yes, proceed"), "선택 메뉴 줄은 입력줄이 아니다");
+        assert!(!draft_is_in_input(PASTED, "   \n"));
+    }
+
+    #[test]
+    fn codex_approval_screen_is_waiting() {
+        assert_eq!(classify(Agent::Codex, None, APPROVAL, QUIET), AgentState::Waiting);
+    }
+
+    #[test]
+    fn codex_working_line_is_working() {
+        assert_eq!(classify(Agent::Codex, None, WORKING, QUIET), AgentState::Working);
+    }
+
+    #[test]
+    fn codex_idle_prompt_is_idle() {
+        assert_eq!(classify(Agent::Codex, None, IDLE, QUIET), AgentState::Idle);
+    }
+
+    #[test]
+    fn codex_just_finished_is_working_within_busy_ms() {
+        // 표식은 없고 입력줄만 있지만 방금까지 출력이 있었다.
+        assert_eq!(classify(Agent::Codex, None, IDLE, 500), AgentState::Working);
+    }
+
+    #[test]
+    fn codex_prompt_after_busy_ms_is_idle() {
+        assert_eq!(classify(Agent::Codex, None, IDLE, BUSY_MS), AgentState::Idle);
+    }
+
+    #[test]
+    fn codex_without_any_marker_is_unknown() {
+        assert_eq!(classify(Agent::Codex, None, "빈 화면", QUIET), AgentState::Unknown);
+        assert_eq!(classify(Agent::Codex, None, "", QUIET), AgentState::Unknown);
+    }
+
+    #[test]
+    fn waiting_wins_over_working_when_both_are_visible() {
+        let both = format!("{WORKING}\n{APPROVAL}");
+        assert_eq!(classify(Agent::Codex, None, &both, QUIET), AgentState::Waiting);
+    }
+
+    #[test]
+    fn claude_hook_states_map_directly() {
+        let ask = Live::Waiting { request: "r".into() };
+        assert_eq!(classify(Agent::Claude, Some(&Live::Working), "", 0), AgentState::Working);
+        assert_eq!(classify(Agent::Claude, Some(&ask), "", QUIET), AgentState::Waiting);
+        // 완료는 화면과 출력 시간에 상관없이 대기.
+        assert_eq!(classify(Agent::Claude, Some(&Live::Done), "", 0), AgentState::Idle);
+    }
+
+    /// Claude가 끝나도 바깥 셸은 살아 있다. 훅이 없으면 지금 에이전트가 입력을 받는지 알 수 없다.
+    #[test]
+    fn claude_without_a_hook_is_unknown() {
+        assert_eq!(classify(Agent::Claude, None, "", 100), AgentState::Unknown);
+        assert_eq!(classify(Agent::Claude, None, "", QUIET), AgentState::Unknown);
+        assert_eq!(classify(Agent::Claude, None, "PS C:\\work>", QUIET), AgentState::Unknown);
+    }
+
+    /// Codex가 끝나면 화면에 이전 입력줄이 남은 채 셸 프롬프트가 이어진다.
+    #[test]
+    fn codex_screen_with_a_shell_prompt_after_it_is_unknown_not_idle() {
+        let after_exit = format!("{IDLE}\nPS C:\\work>");
+        assert_eq!(classify(Agent::Codex, None, &after_exit, QUIET), AgentState::Unknown);
+    }
+
+    #[test]
+    fn codex_prompt_without_the_footer_as_last_line_is_unknown() {
+        let no_footer = "› Ask Codex to do anything\n\n다른 내용";
+        assert_eq!(classify(Agent::Codex, None, no_footer, QUIET), AgentState::Unknown);
+    }
+
+    /// 신뢰 확인 같은 번호 선택 메뉴도 `›`로 시작한다. 입력줄이 아니라 사용자가 답할 질문이다.
+    #[test]
+    fn numbered_selection_menus_are_waiting() {
+        let trust = "Do you trust the contents of this directory?\n\n› 1. Yes, continue\n  2. No, quit\n\nPress enter to continue";
+        assert_eq!(classify(Agent::Codex, None, trust, QUIET), AgentState::Waiting);
+        let menu_without_footer_text = "› 2. 어떤 선택지\n  3. 다른 선택지";
+        assert_eq!(classify(Agent::Codex, None, menu_without_footer_text, QUIET), AgentState::Waiting);
+    }
+
+    #[test]
+    fn other_agents_are_never_controllable() {
+        assert_eq!(classify(Agent::None, None, IDLE, QUIET), AgentState::Unknown);
+        assert_eq!(classify(Agent::Custom, None, IDLE, QUIET), AgentState::Unknown);
+    }
+}

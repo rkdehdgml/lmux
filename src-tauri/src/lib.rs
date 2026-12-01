@@ -2,6 +2,7 @@ mod account;
 mod agent;
 mod changes;
 mod context;
+mod control;
 mod events;
 mod hook_server;
 mod hooks;
@@ -219,6 +220,36 @@ fn session_create(
     })
 }
 
+/// 이름만 바꾼다. 폴더·셸·에이전트는 그대로다.
+#[tauri::command(async)]
+fn project_rename(workspace: Shared<'_>, id: String, name: String) -> Result<StoredState, String> {
+    let mut ws = lock(&workspace)?;
+    ws.store.rename_project(&id, &name)?;
+    Ok(ws.store.state().clone())
+}
+
+#[tauri::command(async)]
+fn session_rename(
+    workspace: Shared<'_>,
+    hook_states: State<'_, Arc<HookStates>>,
+    id: String,
+    name: String,
+) -> Result<StoredState, String> {
+    let mut ws = lock(&workspace)?;
+    ws.store.rename_session(&id, &name)?;
+    // 알림 문구에 쓰는 이름도 같이 바꾼다.
+    if let Some(entry) = hook_states.states.lock().unwrap().get_mut(&id) {
+        entry.name = ws
+            .store
+            .state()
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .map_or_else(|| id.clone(), |s| s.name.clone());
+    }
+    Ok(ws.store.state().clone())
+}
+
 #[tauri::command(async)]
 fn session_delete(
     workspace: Shared<'_>,
@@ -234,18 +265,29 @@ fn session_delete(
 
 /// 저장한 기록대로 셸을 띄운다. 이미 떠 있으면 그 실행 번호를 돌려준다.
 #[tauri::command(async)]
-#[allow(clippy::too_many_arguments)]
 fn session_start(
     app: AppHandle,
-    workspace: Shared<'_>,
-    sessions: State<'_, Sessions>,
-    hook_server: State<'_, HookServer>,
-    hook_states: State<'_, Arc<HookStates>>,
-    file_tracker: State<'_, Arc<FileTracker>>,
     id: String,
     cols: u16,
     rows: u16,
 ) -> Result<SessionStarted, String> {
+    start_session(&app, &id, cols, rows)
+}
+
+/// 화면 없이도 세션을 시작하는 핵심. 에이전트 제어(`spawn`)도 이것을 쓴다.
+fn start_session(
+    app: &AppHandle,
+    id: &str,
+    cols: u16,
+    rows: u16,
+) -> Result<SessionStarted, String> {
+    let workspace: Shared<'_> = app.state();
+    let sessions: State<'_, Sessions> = app.state();
+    let hook_server: State<'_, HookServer> = app.state();
+    let hook_states: State<'_, Arc<HookStates>> = app.state();
+    let file_tracker: State<'_, Arc<FileTracker>> = app.state();
+    let id = id.to_string();
+    let exit_app = app.clone();
     let os_build = windows::build_number();
     // 이미 띄운 셸에 다시 붙을 때는 폴더나 셸 설치를 확인하지 않는다.
     if let Some(run) = sessions.running(&id) {
@@ -279,7 +321,10 @@ fn session_start(
 
     // 폴더 확인은 응답 없는 네트워크 경로에서 오래 걸릴 수 있어 잠금 밖에서 한다.
     let launch = lock(&workspace)?.launch(&id)?;
-    let (command, typed) = shell::command(&launch.shell, &launch.cwd, launch.startup.as_deref())?;
+    let (mut command, typed) =
+        shell::command(&launch.shell, &launch.cwd, launch.startup.as_deref())?;
+    // 이 세션에서 lmuxctl을 부르면 누가 불렀는지 알 수 있게 한다(WSL 제외).
+    control::env::apply(&mut command, &id, launch.shell.starts_with("wsl:"));
     // 삭제와 겹쳐 기록 없는 셸이 남지 않도록 기록을 다시 확인하고 시작이 끝날 때까지 잠근다.
     let mut ws = lock(&workspace)?;
     ws.launch(&id)?;
@@ -289,7 +334,7 @@ fn session_start(
 
     let exit_id = id.clone();
     let run = sessions.start(&id, command, cols, rows, typed, move |run, code| {
-        let _ = app.emit(
+        let _ = exit_app.emit(
             "session-exit",
             SessionExit {
                 id: exit_id,
@@ -900,6 +945,30 @@ pub fn run() {
             .expect("훅 수신 서버를 시작하지 못했어요");
             app.manage(server);
 
+            // 에이전트 제어 서버: 데이터 잠금을 가진 인스턴스만 연다. 실패해도 앱은 계속 쓸 수 있다.
+            let owns_data = app
+                .state::<Mutex<Workspace>>()
+                .lock()
+                .map(|ws| ws.store.owns_lock())
+                .unwrap_or(false);
+            if owns_data {
+                let token = control::new_token();
+                let api = Arc::new(control::app_api::Control::new(control::host::AppHost::new(
+                    app.handle().clone(),
+                    dir.clone(),
+                )));
+                match control::server::ControlServer::start(token.clone(), api) {
+                    Ok(server) => match control::discovery::write(&dir, server.port(), &token) {
+                        Ok(()) => {
+                            app.manage(server);
+                            app.manage(control::DataDir(dir.clone()));
+                        }
+                        Err(e) => eprintln!("제어 접속 파일을 쓰지 못했어요: {e}"),
+                    },
+                    Err(e) => eprintln!("에이전트 제어 서버를 시작하지 못했어요: {e}"),
+                }
+            }
+
             // 30초마다 "usage-tick" 이벤트 발송 (프론트가 account_list를 호출해 갱신)
             let tick_app = app.handle().clone();
             std::thread::spawn(move || {
@@ -957,6 +1026,8 @@ pub fn run() {
             project_add,
             project_remove,
             session_create,
+            project_rename,
+            session_rename,
             session_delete,
             session_start,
             session_attach,
@@ -1013,6 +1084,14 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                // 종료하는 동안 들어오는 제어 요청은 거절한다(세션을 새로 만들다 끊기는 일을 막는다).
+                if let Some(server) = app.try_state::<control::server::ControlServer>() {
+                    server.stop_accepting();
+                }
+                // 낡은 접속 파일이 남아 CLI가 죽은 서버로 접속하지 않게 한다.
+                if let Some(dir) = app.try_state::<control::DataDir>() {
+                    control::discovery::remove(&dir.0);
+                }
                 app.state::<Sessions>().kill_all();
                 if let Ok(mut ws) = app.state::<Mutex<Workspace>>().lock() {
                     // 데이터 잠금을 가진 인스턴스만 훅 파일을 정리한다.

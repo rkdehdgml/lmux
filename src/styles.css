@@ -1098,3 +1098,16 @@ body.dragging * {
 .settings-input { font-family:inherit;font-size:13px;background:#0E1014;border:1px solid #262B36;border-radius:8px;color:#E8EAF0;padding:7px 10px }
 .acc-hint { margin: 0; font-size: 12.5px; line-height: 1.5 }
 .acc-tokens { font-size: 11.5px }
+.name-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--working);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.name-input:focus { outline: none }
+.sess-wrap > .name-input { margin: 6px 8px }

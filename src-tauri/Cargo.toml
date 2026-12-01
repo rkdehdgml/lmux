@@ -2,6 +2,7 @@
 name = "lmux"
 version = "0.1.0"
 description = "Windows용 가벼운 AI 코딩 에이전트 멀티플렉서"
+default-run = "lmux"
 authors = ["Lmux contributors"]
 edition = "2024"
 
@@ -28,11 +29,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_SystemInformation",
     "Win32_System_Power",
+    "Win32_System_Threading",
 ] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
 tiny_http = "0.12"
+vt100 = "0.18"
 anyhow = "1"
 # Mobile server
 axum = "0.7"

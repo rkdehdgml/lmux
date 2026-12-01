@@ -163,6 +163,19 @@ export default function App() {
       })
       .catch((error) => setNotice(String(error)));
     const failed = (error: unknown) => setNotice(String(error));
+    // 화면 밖에서 세션이 생기면(에이전트 제어의 spawn) 사이드바만 새로 읽는다.
+    const unlistenState = listen<void>("state-changed", () => {
+      api.appState().then(({ state }) => setState(state), failed);
+    });
+    // 백엔드가 시작한 세션도 실행 중으로 보이게 실행 번호를 받는다.
+    const unlistenSpawned = listen<{ id: string; run: number; os_build: number }>(
+      "session-spawned",
+      ({ payload }) =>
+        patch(payload.id, (r) => ({
+          exit: r.exit,
+          started: { run: payload.run, osBuild: payload.os_build },
+        })),
+    );
     api.shells(false).then(
       (shells) => setShells((now) => (now.complete ? now : { shells, complete: false })),
       failed,
@@ -171,8 +184,10 @@ export default function App() {
     return () => {
       void unlistenHook.then((off) => off());
       void unlisten.then((off) => off());
+      void unlistenState.then((off) => off());
+      void unlistenSpawned.then((off) => off());
     };
-  }, [onExited]);
+  }, [onExited, patch]);
 
   useEffect(() => {
     api.getSettings().then((s) => applyTheme(s.theme)).catch(() => {});
@@ -498,6 +513,12 @@ export default function App() {
           onNewSession={(projectId) => setModal({ type: "session", projectId })}
           onRemoveProject={(project) => setModal({ type: "remove-project", project })}
           onDeleteSession={(session) => setModal({ type: "delete-session", session })}
+          onRenameProject={(project, name) =>
+            api.renameProject(project.id, name).then(setState, (error) => setNotice(String(error)))
+          }
+          onRenameSession={(session, name) =>
+            api.renameSession(session.id, name).then(setState, (error) => setNotice(String(error)))
+          }
         />
         <main className="main">
           <LayoutBar
