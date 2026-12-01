@@ -6,7 +6,11 @@ use super::patterns::{BUSY_MS, CODEX_WORKING};
 use super::screen::{render, render_history};
 use super::send::{payload, sanitize};
 use super::server::MAX_TIMEOUT_SEC;
-use super::state::{AgentState, classify, draft_is_in_input, looks_waiting};
+use super::state::{AgentState, classify, draft_is_in_input_checked, has_paste_marker, looks_waiting};
+
+/// 붙여넣은 글이 입력창에 보이는지 확인하는 최대 횟수. 간격은 붙여넣기 뒤 대기 시간(300ms)이라 약 3초다.
+/// 1000자가 넘는 글은 Codex가 입력창에 다 그리기까지 걸려, 한 번만 보면 Enter를 잘못 거부한다.
+const INTACT_TRIES: u32 = 10;
 use crate::agent::Agent;
 use crate::events::Live;
 use crate::session::{Activity, Snapshot};
@@ -323,6 +327,8 @@ impl<H: Host> ControlApi for Control<H> {
                         "대상이 붙여넣기 모드를 켜지 않아 여러 줄 지시는 보낼 수 없어요(줄마다 제출될 수 있어요). 한 줄로 보내 주세요",
                     ));
                 }
+                // 붙여넣기 전부터 접힌 표식이 있었다면 그것을 우리 글로 인정하지 않는다.
+                let marker_before = has_paste_marker(&render(&snap.bytes, snap.cols, snap.rows, 60));
                 self.host
                     .write(&target.id, act.run, payload(&text, snap.bracketed_paste))
                     .map_err(|m| ApiError::new(500, m))?;
@@ -330,46 +336,56 @@ impl<H: Host> ControlApi for Control<H> {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(target.id.clone(), Instant::now());
-                std::thread::sleep(self.enter_delay);
-                // 붙여넣는 사이 승인 질문이 떴거나 세션이 다시 시작됐으면 Enter를 보내지 않는다.
-                // (질문에 Enter가 들어가면 사용자 대신 승인하게 된다)
-                let after = self.same_run_snapshot(&target.id, act.run).ok_or_else(|| {
-                    ApiError::new(
-                        409,
-                        "붙여넣는 사이 세션이 끝났거나 다시 시작되어 Enter를 보내지 않았어요",
-                    )
-                })?;
-                let screen = render(&after.bytes, after.cols, after.rows, 60);
-                if looks_waiting(target.agent, &screen) {
-                    return Err(ApiError::new(
-                        409,
-                        "지시를 붙여넣은 뒤 승인 질문이 떠서 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
-                    ));
-                }
-                // 알려진 승인 표식이 아니어도, "우리가 넣은 글이 입력창에 그대로 있다"고 확실히 보이지 않으면
-                // Enter를 보내지 않는다(다른 창이 끼어들었을 수 있다).
-                let hook = self.host.hook(&target.id);
-                if matches!(hook, Some(Live::Waiting { .. })) {
-                    return Err(ApiError::new(
-                        409,
-                        "지시를 붙여넣은 뒤 승인을 기다리는 상태가 되어 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
-                    ));
-                }
-                let intact = match target.agent {
-                    Agent::Claude => matches!(
-                        classify(Agent::Claude, hook.as_ref(), "", u64::MAX),
-                        AgentState::Idle
-                    ),
-                    Agent::Codex => {
-                        !screen.contains(CODEX_WORKING) && draft_is_in_input(&screen, &text)
+                // 긴 글은 Codex가 입력창에 다 그리기까지 시간이 걸린다. 승인 질문은 매번 바로 막고,
+                // 글이 보이는지만 몇 번 더 확인한 뒤에도 안 보이면 Enter를 보내지 않는다.
+                let mut tries = 0;
+                loop {
+                    std::thread::sleep(self.enter_delay);
+                    // 붙여넣는 사이 승인 질문이 떴거나 세션이 다시 시작됐으면 Enter를 보내지 않는다.
+                    // (질문에 Enter가 들어가면 사용자 대신 승인하게 된다)
+                    let after = self.same_run_snapshot(&target.id, act.run).ok_or_else(|| {
+                        ApiError::new(
+                            409,
+                            "붙여넣는 사이 세션이 끝났거나 다시 시작되어 Enter를 보내지 않았어요",
+                        )
+                    })?;
+                    let screen = render(&after.bytes, after.cols, after.rows, 60);
+                    if looks_waiting(target.agent, &screen) {
+                        return Err(ApiError::new(
+                            409,
+                            "지시를 붙여넣은 뒤 승인 질문이 떠서 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
+                        ));
                     }
-                    _ => false,
-                };
-                if !intact {
-                    return Err(ApiError::new(
-                        409,
-                        "지시를 붙여넣은 뒤 화면을 알아볼 수 없어 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
-                    ));
+                    // 알려진 승인 표식이 아니어도, "우리가 넣은 글이 입력창에 그대로 있다"고 확실히 보이지 않으면
+                    // Enter를 보내지 않는다(다른 창이 끼어들었을 수 있다).
+                    let hook = self.host.hook(&target.id);
+                    if matches!(hook, Some(Live::Waiting { .. })) {
+                        return Err(ApiError::new(
+                            409,
+                            "지시를 붙여넣은 뒤 승인을 기다리는 상태가 되어 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
+                        ));
+                    }
+                    let intact = match target.agent {
+                        Agent::Claude => matches!(
+                            classify(Agent::Claude, hook.as_ref(), "", u64::MAX),
+                            AgentState::Idle
+                        ),
+                        Agent::Codex => {
+                            !screen.contains(CODEX_WORKING)
+                                && draft_is_in_input_checked(&screen, &text, !marker_before)
+                        }
+                        _ => false,
+                    };
+                    if intact {
+                        break;
+                    }
+                    tries += 1;
+                    if tries >= INTACT_TRIES {
+                        return Err(ApiError::new(
+                            409,
+                            "지시를 붙여넣은 뒤 화면을 알아볼 수 없어 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
+                        ));
+                    }
                 }
                 self.host
                     .write(&target.id, act.run, b"\r".to_vec())
@@ -508,11 +524,15 @@ mod tests {
         slow_snapshot: bool,
         /// 첫 쓰기가 일어나면 훅 상태가 이렇게 바뀐다.
         after_write_hook: Option<Live>,
+        /// 긴 글은 Codex가 입력창에 늦게 그린다: 붙여넣은 뒤 이 횟수만큼 `snapshot`을 부른 다음에야 글이 보인다.
+        draft_after_snapshots: usize,
+        /// 아직 그려지지 않은 글 화면(남은 `snapshot` 횟수, 화면).
+        pending: Option<(usize, String)>,
     }
 
     impl Fake {
         fn codex(screen: &str) -> Self {
-            Fake { project: "p1".into(), agent: Agent::Codex, screen: screen.into(), idle_ms: 60_000, running: true, exit_code: None, bracketed: true, hook: None, run: 3, after_write_screen: None, slow_snapshot: false, after_write_hook: None }
+            Fake { project: "p1".into(), agent: Agent::Codex, screen: screen.into(), idle_ms: 60_000, running: true, exit_code: None, bracketed: true, hook: None, run: 3, after_write_screen: None, slow_snapshot: false, after_write_hook: None, draft_after_snapshots: 0, pending: None }
         }
     }
 
@@ -585,7 +605,15 @@ mod tests {
             }
             let mut inner = self.0.lock().unwrap();
             inner.snapshot_calls += 1;
-            let f = inner.sessions.get(id)?;
+            let f = inner.sessions.get_mut(id)?;
+            if let Some((left, screen)) = f.pending.as_mut() {
+                if *left == 0 {
+                    f.screen = std::mem::take(screen);
+                    f.pending = None;
+                } else {
+                    *left -= 1;
+                }
+            }
             f.running.then(|| Snapshot {
                 bytes: f.screen.replace('\n', "\r\n").into_bytes(),
                 cols: 80,
@@ -606,7 +634,12 @@ mod tests {
                 } else if f.agent == Agent::Codex {
                     // 실제 Codex처럼 붙여넣은 글이 입력줄에 보이고 안내가 모델·폴더 줄로 바뀐다.
                     let text = String::from_utf8_lossy(&data).replace("\x1b[200~", "").replace("\x1b[201~", "");
-                    f.screen = format!("› {}\n\n  GPT-6.2-Sol medium · C:\\work", text.lines().next().unwrap_or(""));
+                    let drawn = format!("› {}\n\n  GPT-6.2-Sol medium · C:\\work", text.lines().next().unwrap_or(""));
+                    if f.draft_after_snapshots > 0 {
+                        f.pending = Some((f.draft_after_snapshots, drawn));
+                    } else {
+                        f.screen = drawn;
+                    }
                 }
                 if let Some(hook) = f.after_write_hook.take() {
                     f.hook = Some(hook);
@@ -762,6 +795,43 @@ mod tests {
         want.extend_from_slice(b"\x1b[201~");
         assert_eq!(writes, vec![("s2".to_string(), want), ("s2".to_string(), b"\r".to_vec())]);
         assert_eq!(host.0.lock().unwrap().logs, vec!["Some(\"s1\")->s2:검증해 줘\n두 번째 줄".to_string()]);
+    }
+
+    #[test]
+    fn enter_waits_for_a_slow_draft_to_appear_in_the_input() {
+        // 긴 글은 Codex가 입력창에 늦게 그린다. 몇 번 더 확인해 보이면 Enter를 보낸다.
+        let host = FakeHost::with(&[("s2", Fake { draft_after_snapshots: 4, ..Fake::codex(IDLE_SCREEN) })]);
+        control(&host).send(Some("s1"), "s2", "아주 긴 지시", None).unwrap();
+        let writes = host.writes();
+        assert_eq!(writes.last().unwrap().1, b"\r");
+    }
+
+    #[test]
+    fn enter_is_withheld_when_a_collapsed_paste_marker_was_already_on_screen_before_pasting() {
+        // 이전에 남은 표식으로 "우리 글이 들어갔다"고 착각하면 엉뚱한 입력을 제출할 수 있다.
+        let old = "> OpenAI Codex\n\n› [Pasted Content 99 chars]\n\n? for shortcuts";
+        let host = FakeHost::with(&[("s2", Fake { draft_after_snapshots: 1_000_000, ..Fake::codex(old) })]);
+        let long = "가나다라 ".repeat(400);
+        let err = control(&host).send(Some("s1"), "s2", &long, None).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert!(host.writes().iter().all(|(_, d)| d != b"\r"), "Enter를 보내면 안 된다");
+    }
+
+    #[test]
+    fn enter_is_sent_when_a_long_paste_newly_collapses_into_a_marker() {
+        let collapsed = "› [Pasted Content 2662 chars]\n\n  GPT-6.2-Sol medium · C:\\work";
+        let host = FakeHost::with(&[("s2", Fake { after_write_screen: Some(collapsed.into()), ..Fake::codex(IDLE_SCREEN) })]);
+        let long = "가나다라 ".repeat(400);
+        control(&host).send(Some("s1"), "s2", &long, None).unwrap();
+        assert_eq!(host.writes().last().unwrap().1, b"\r");
+    }
+
+    #[test]
+    fn enter_is_still_withheld_when_the_draft_never_appears() {
+        let host = FakeHost::with(&[("s2", Fake { draft_after_snapshots: 1_000_000, ..Fake::codex(IDLE_SCREEN) })]);
+        let err = control(&host).send(Some("s1"), "s2", "지시", None).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert!(host.writes().iter().all(|(_, d)| d != b"\r"), "Enter를 보내면 안 된다");
     }
 
     #[test]

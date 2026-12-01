@@ -1,7 +1,8 @@
 //! 저장한 기록으로 세션을 어떻게 띄울지 정한다.
 
-use crate::agent::{Agent, command_line};
+use crate::agent::{Agent, command_line, resume_line};
 use crate::hooks;
+use crate::session_worktree;
 use crate::shell;
 use crate::store::{SessionRecord, Store};
 use std::collections::HashMap;
@@ -16,6 +17,19 @@ pub struct Launch {
     pub cwd: String,
     /// 셸이 뜬 뒤 입력할 명령 줄.
     pub startup: Option<String>,
+}
+
+/// 지울 작업 폴더 하나. `run`은 잃을 것이 없을 때만 지운다(`session_worktree::remove_if_clean`).
+pub struct WorktreeCleanup {
+    repo: PathBuf,
+    dir: PathBuf,
+    session_id: String,
+}
+
+impl WorktreeCleanup {
+    pub fn run(self) -> bool {
+        session_worktree::remove_if_clean(&self.repo, &self.dir, &self.session_id)
+    }
 }
 
 pub struct Workspace {
@@ -47,6 +61,73 @@ impl Workspace {
         }
     }
 
+    /// 1단계(작업 공간 잠금 안): 세션 기록을 만든다. worktree 방식이면 git으로 폴더를 만들어야 할
+    /// 저장소 경로를 함께 돌려준다. 느린 git 실행은 잠금 밖에서 하도록 나눈 것이다(`finish_session`).
+    pub fn begin_session(
+        &mut self,
+        project_id: &str,
+        name: &str,
+        shell_id: &str,
+        agent: Agent,
+        custom_command: &str,
+        prompt: &str,
+    ) -> Result<(SessionRecord, Option<PathBuf>), String> {
+        shell::kind(shell_id)?;
+        if prompt.chars().count() > MAX_PROMPT {
+            return Err(format!("첫 지시는 {MAX_PROMPT}자까지 넣을 수 있어요"));
+        }
+        let worktree_repo = self
+            .store
+            .state()
+            .projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .filter(|p| p.worktree)
+            .map(|p| PathBuf::from(&p.path));
+        // Windows Git이 만든 worktree의 .git 파일은 Windows 경로를 가리켜 WSL의 Git이 열지 못한다.
+        if worktree_repo.is_some() && shell_id.starts_with("wsl:") {
+            return Err("WSL 셸에서는 worktree 방식을 쓸 수 없어요. 다른 셸을 고르거나 프로젝트의 worktree 방식을 꺼 주세요".into());
+        }
+        let session = self
+            .store
+            .add_session(project_id, name, shell_id, agent, custom_command)?;
+        if !prompt.trim().is_empty() {
+            self.prompts.insert(session.id.clone(), prompt.into());
+        }
+        Ok((session, worktree_repo))
+    }
+
+    /// 3단계(잠금 안): `session_worktree::add`의 결과를 반영한다. 실패하면 세션과 첫 지시를 지우고,
+    /// 만든 폴더를 기록하지 못했으면 그 폴더도 되돌린다.
+    pub fn finish_session(
+        &mut self,
+        mut session: SessionRecord,
+        repo: &Path,
+        made: Result<PathBuf, String>,
+    ) -> Result<SessionRecord, String> {
+        let attached = made.and_then(|dir| {
+            let text = dir.to_string_lossy().into_owned();
+            self.store
+                .set_session_worktree(&session.id, &text)
+                .map(|()| text)
+                .inspect_err(|_| {
+                    session_worktree::remove_if_clean(repo, &dir, &session.id);
+                })
+        });
+        match attached {
+            Ok(dir) => {
+                session.worktree_path = Some(dir);
+                Ok(session)
+            }
+            Err(e) => {
+                let _ = self.store.remove_session(&session.id);
+                self.prompts.remove(&session.id);
+                Err(e)
+            }
+        }
+    }
+
+    /// 세션을 만든다(세 단계를 한 번에). 화면 명령은 git을 잠금 밖에서 돌리려고 단계를 나눠 쓴다.
     pub fn create_session(
         &mut self,
         project_id: &str,
@@ -56,17 +137,15 @@ impl Workspace {
         custom_command: &str,
         prompt: &str,
     ) -> Result<SessionRecord, String> {
-        shell::kind(shell_id)?;
-        if prompt.chars().count() > MAX_PROMPT {
-            return Err(format!("첫 지시는 {MAX_PROMPT}자까지 넣을 수 있어요"));
+        let (session, repo) =
+            self.begin_session(project_id, name, shell_id, agent, custom_command, prompt)?;
+        match repo {
+            None => Ok(session),
+            Some(repo) => {
+                let made = session_worktree::add(&repo, &session.id);
+                self.finish_session(session, &repo, made)
+            }
         }
-        let session = self
-            .store
-            .add_session(project_id, name, shell_id, agent, custom_command)?;
-        if !prompt.trim().is_empty() {
-            self.prompts.insert(session.id.clone(), prompt.into());
-        }
-        Ok(session)
     }
 
     pub fn launch(&self, id: &str) -> Result<Launch, String> {
@@ -99,16 +178,27 @@ impl Workspace {
                 win
             }
         });
+        let kind = shell::kind(&session.shell)?;
+        // 저장한 대화 ID가 있으면 이어받고, 없거나 쓸 수 없으면 새 대화로 시작한다.
+        let resumed = session
+            .agent_session
+            .as_deref()
+            .and_then(|id| resume_line(kind, session.agent, id, settings_path.as_deref()));
         Ok(Launch {
             shell: session.shell.clone(),
-            cwd: project.path.clone(),
-            startup: command_line(
-                shell::kind(&session.shell)?,
-                session.agent,
-                &session.custom_command,
-                prompt,
-                settings_path.as_deref(),
-            ),
+            cwd: session
+                .worktree_path
+                .clone()
+                .unwrap_or_else(|| project.path.clone()),
+            startup: resumed.or_else(|| {
+                command_line(
+                    kind,
+                    session.agent,
+                    &session.custom_command,
+                    prompt,
+                    settings_path.as_deref(),
+                )
+            }),
         })
     }
 
@@ -142,6 +232,31 @@ impl Workspace {
     /// 훅 설정 파일은 세션이 살아 있는 동안 유지해야 하므로 여기서 지우지 않는다.
     pub fn launched(&mut self, id: &str) {
         self.prompts.remove(id);
+    }
+
+    /// 세션의 작업 폴더(worktree) 정리 정보. 기록을 지우기 **전에** 얻어 두고, 기록 삭제가 성공한 뒤
+    /// 작업 공간 잠금 밖에서 `run`한다(삭제가 실패했는데 폴더만 사라지는 일과 잠금 점유를 막는다).
+    pub fn worktree_cleanup(&self, session_id: &str) -> Option<WorktreeCleanup> {
+        let state = self.store.state();
+        let session = state.sessions.iter().find(|s| s.id == session_id)?;
+        let dir = session.worktree_path.as_ref()?;
+        let project = state.projects.iter().find(|p| p.id == session.project_id)?;
+        Some(WorktreeCleanup {
+            repo: PathBuf::from(&project.path),
+            dir: PathBuf::from(dir),
+            session_id: session_id.into(),
+        })
+    }
+
+    /// 프로젝트의 모든 세션에 대한 정리 정보.
+    pub fn project_worktree_cleanups(&self, project_id: &str) -> Vec<WorktreeCleanup> {
+        self.store
+            .state()
+            .sessions
+            .iter()
+            .filter(|s| s.project_id == project_id)
+            .filter_map(|s| self.worktree_cleanup(&s.id))
+            .collect()
     }
 
     /// 세션·프로젝트 삭제 시 프롬프트와 훅 설정을 함께 지운다.
@@ -362,6 +477,173 @@ mod tests {
         ws.forget(&session.id);
         assert!(!path.exists(), "settings file removed by forget");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn git_in(dir: &std::path::Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    /// 커밋이 있는 Git 프로젝트 하나를 가진 작업 공간.
+    fn git_workspace(name: &str, commit: bool) -> (Workspace, String, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("lmux-wt-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let work = dir.join("repo");
+        std::fs::create_dir_all(&work).unwrap();
+        git_in(&work, &["init", "-q"]);
+        if commit {
+            std::fs::write(work.join("a.txt"), "x").unwrap();
+            git_in(&work, &["add", "."]);
+            git_in(
+                &work,
+                &["-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "-q", "-m", "i"],
+            );
+        }
+        let mut ws = Workspace::open(&dir.join("data"));
+        let project = ws
+            .store
+            .add_project("g", store::inspect(work.to_str().unwrap()).unwrap(), "cmd", Agent::None)
+            .unwrap();
+        (ws, project.id, dir)
+    }
+
+    #[test]
+    fn worktree_projects_give_each_session_its_own_folder() {
+        let (mut ws, project, dir) = git_workspace("own", true);
+        let repo = dir.join("repo").to_str().unwrap().to_string();
+        // 꺼져 있으면 프로젝트 폴더에서 일한다.
+        let plain = ws.create_session(&project, "", "cmd", Agent::None, "", "").unwrap();
+        assert_eq!(plain.worktree_path, None);
+        assert_eq!(ws.launch(&plain.id).unwrap().cwd, repo);
+
+        ws.store.set_project_worktree(&project, true).unwrap();
+        let a = ws.create_session(&project, "", "cmd", Agent::None, "", "").unwrap();
+        let b = ws.create_session(&project, "", "cmd", Agent::None, "", "").unwrap();
+        let (pa, pb) = (a.worktree_path.clone().unwrap(), b.worktree_path.clone().unwrap());
+        assert_ne!(pa, pb);
+        assert!(std::path::Path::new(&pa).join("a.txt").exists());
+        assert_eq!(ws.launch(&a.id).unwrap().cwd, pa);
+        assert_eq!(ws.launch(&b.id).unwrap().cwd, pb);
+        // 저장한 기록에도 남는다.
+        let saved = ws.store.state().sessions.iter().find(|s| s.id == a.id).unwrap().clone();
+        assert_eq!(saved.worktree_path.as_deref(), Some(pa.as_str()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_worktree_leaves_no_session_behind() {
+        // 커밋이 없는 저장소는 HEAD가 없어 worktree를 만들 수 없다.
+        let (mut ws, project, dir) = git_workspace("fail", false);
+        ws.store.set_project_worktree(&project, true).unwrap();
+        let err = ws
+            .create_session(&project, "", "cmd", Agent::None, "", "")
+            .unwrap_err();
+        assert!(err.contains("worktree"), "{err}");
+        assert!(ws.store.state().sessions.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_wsl_shell_cannot_use_a_windows_git_worktree() {
+        // Windows Git이 만든 worktree의 .git 파일은 Windows 경로를 가리켜 WSL의 Git이 열지 못한다.
+        let (mut ws, project, dir) = git_workspace("wsl", true);
+        ws.store.set_project_worktree(&project, true).unwrap();
+        let err = ws
+            .create_session(&project, "", "wsl:Ubuntu", Agent::None, "", "x")
+            .unwrap_err();
+        assert!(err.contains("WSL"), "{err}");
+        assert!(ws.store.state().sessions.is_empty(), "세션이 남으면 안 된다");
+        assert!(!dir.join("repo.worktrees").exists(), "폴더도 만들지 않는다");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn creation_can_run_git_outside_the_lock_and_still_roll_back() {
+        let (mut ws, project, dir) = git_workspace("twophase", true);
+        ws.store.set_project_worktree(&project, true).unwrap();
+        // 1단계(잠금 안): 기록만 만들고 git으로 할 일을 돌려준다.
+        let (session, todo) = ws
+            .begin_session(&project, "", "cmd", Agent::None, "", "첫 지시")
+            .unwrap();
+        let repo = todo.expect("worktree를 만들어야 한다");
+        assert_eq!(session.worktree_path, None, "아직 폴더가 없다");
+        // 2단계(잠금 밖): git. 3단계(잠금 안): 성공이면 기록, 실패면 세션을 지운다.
+        let made = session_worktree::add(&repo, &session.id);
+        let done = ws.finish_session(session.clone(), &repo, made).unwrap();
+        assert!(done.worktree_path.is_some());
+
+        let (second, todo) = ws.begin_session(&project, "", "cmd", Agent::None, "", "").unwrap();
+        let repo = todo.unwrap();
+        let err = ws
+            .finish_session(second.clone(), &repo, Err("git이 실패했어요".into()))
+            .unwrap_err();
+        assert!(err.contains("git"), "{err}");
+        assert!(ws.store.state().sessions.iter().all(|s| s.id != second.id), "실패하면 세션도 지운다");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cleanup_info_taken_before_the_record_is_removed_still_works() {
+        // 기록을 먼저 지우고(실패하면 폴더는 그대로) 그 뒤 잠금 밖에서 폴더를 정리한다.
+        let (mut ws, project, dir) = git_workspace("late-clean", true);
+        ws.store.set_project_worktree(&project, true).unwrap();
+        let s = ws.create_session(&project, "", "cmd", Agent::None, "", "").unwrap();
+        let wt = s.worktree_path.clone().unwrap();
+        let cleanup = ws.worktree_cleanup(&s.id).expect("정리할 폴더가 있다");
+        ws.store.remove_session(&s.id).unwrap();
+        assert!(std::path::Path::new(&wt).exists(), "기록을 지워도 폴더는 아직 있다");
+        assert!(cleanup.run());
+        assert!(!std::path::Path::new(&wt).exists());
+        assert!(ws.worktree_cleanup("nope").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cleanup_removes_only_clean_worktrees() {
+        let (mut ws, project, dir) = git_workspace("clean", true);
+        ws.store.set_project_worktree(&project, true).unwrap();
+        let clean = ws.create_session(&project, "", "cmd", Agent::None, "", "").unwrap();
+        let dirty = ws.create_session(&project, "", "cmd", Agent::None, "", "").unwrap();
+        let (pc, pd) = (clean.worktree_path.clone().unwrap(), dirty.worktree_path.clone().unwrap());
+        std::fs::write(std::path::Path::new(&pd).join("wip.txt"), "wip").unwrap();
+        ws.worktree_cleanup(&clean.id).map(WorktreeCleanup::run);
+        ws.worktree_cleanup(&dirty.id).map(WorktreeCleanup::run);
+        assert!(!std::path::Path::new(&pc).exists(), "깨끗한 폴더는 지운다");
+        assert!(std::path::Path::new(&pd).join("wip.txt").exists(), "작업 중인 폴더는 남긴다");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn launch_resumes_the_saved_agent_conversation() {
+        let (mut ws, project, dir) = workspace("resume");
+        let claude = ws
+            .create_session(&project, "c", "gitbash", Agent::Claude, "", "")
+            .unwrap();
+        let codex = ws
+            .create_session(&project, "x", "gitbash", Agent::Codex, "", "")
+            .unwrap();
+        // 저장한 ID가 없으면 새 대화로 시작한다.
+        assert_eq!(ws.launch(&claude.id).unwrap().startup.as_deref(), Some("claude"));
+        ws.store.set_agent_session(&claude.id, "c-1").unwrap();
+        ws.store.set_agent_session(&codex.id, "x-1").unwrap();
+        ws.write_hook_settings(&claude.id, 9903, false).unwrap();
+        let c = ws.launch(&claude.id).unwrap().startup.unwrap();
+        assert!(c.starts_with("claude --resume c-1 --settings"), "{c}");
+        assert_eq!(
+            ws.launch(&codex.id).unwrap().startup.as_deref(),
+            Some("codex resume x-1")
+        );
+        // 모양이 이상한 ID는 새 대화로 되돌린다.
+        ws.store.set_agent_session(&codex.id, "x;calc").unwrap();
+        assert_eq!(ws.launch(&codex.id).unwrap().startup.as_deref(), Some("codex"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

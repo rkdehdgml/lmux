@@ -1,6 +1,7 @@
 mod account;
 mod agent;
 mod changes;
+mod codex_resume;
 mod context;
 mod control;
 mod events;
@@ -14,6 +15,7 @@ mod notifications;
 mod rates;
 mod ring;
 mod session;
+mod session_worktree;
 mod shell;
 mod store;
 mod usage;
@@ -176,11 +178,22 @@ fn project_add(
     path: String,
     shell: String,
     agent: Agent,
+    worktree: Option<bool>,
 ) -> Result<Created, String> {
     shell::kind(&shell)?;
     let folder = store::inspect(&path)?;
+    if worktree == Some(true) {
+        store::worktree_allowed(folder.kind, &folder.path)?;
+    }
     let mut ws = lock(&workspace)?;
     let project = ws.store.add_project(&name, folder, &shell, agent)?;
+    if worktree == Some(true)
+        && let Err(e) = ws.store.set_project_worktree(&project.id, true)
+    {
+        // 설정만 실패했을 때 반쪽 등록을 남기지 않는다(다시 시도하면 "이미 등록한 폴더"가 되므로).
+        let _ = ws.store.remove_project(&project.id);
+        return Err(e);
+    }
     Ok(Created {
         id: project.id,
         state: ws.store.state().clone(),
@@ -194,12 +207,21 @@ fn project_remove(
     sessions: State<'_, Sessions>,
     id: String,
 ) -> Result<StoredState, String> {
-    let mut ws = lock(&workspace)?;
-    for session in ws.store.remove_project(&id)? {
-        ws.forget(&session);
-        sessions.kill(&session);
+    let (state, cleanups) = {
+        let mut ws = lock(&workspace)?;
+        // 정리 정보는 기록을 지우기 전에 얻고, 기록 삭제가 **성공한 뒤** 셸을 끝내고 잠금 밖에서 정리한다
+        // (기록 삭제가 실패했는데 셸만 죽거나 폴더만 사라지는 일을 막는다).
+        let cleanups = ws.project_worktree_cleanups(&id);
+        for session in ws.store.remove_project(&id)? {
+            ws.forget(&session);
+            sessions.kill(&session);
+        }
+        (ws.store.state().clone(), cleanups)
+    };
+    for cleanup in cleanups {
+        cleanup.run();
     }
-    Ok(ws.store.state().clone())
+    Ok(state)
 }
 
 #[tauri::command(async)]
@@ -213,8 +235,19 @@ fn session_create(
     custom_command: String,
     prompt: String,
 ) -> Result<Created, String> {
-    let mut ws = lock(&workspace)?;
-    let session = ws.create_session(&project_id, &name, &shell, agent, &custom_command, &prompt)?;
+    // 느린 git(worktree 만들기)은 작업 공간 잠금 밖에서 한다. 잠금 안에서 하면 그동안 다른 명령이 모두 멈춘다.
+    let (session, repo) = {
+        let mut ws = lock(&workspace)?;
+        ws.begin_session(&project_id, &name, &shell, agent, &custom_command, &prompt)?
+    };
+    let session = match repo {
+        None => session,
+        Some(repo) => {
+            let made = session_worktree::add(&repo, &session.id);
+            lock(&workspace)?.finish_session(session, &repo, made)?
+        }
+    };
+    let ws = lock(&workspace)?;
     Ok(Created {
         id: session.id,
         state: ws.store.state().clone(),
@@ -226,6 +259,18 @@ fn session_create(
 fn project_rename(workspace: Shared<'_>, id: String, name: String) -> Result<StoredState, String> {
     let mut ws = lock(&workspace)?;
     ws.store.rename_project(&id, &name)?;
+    Ok(ws.store.state().clone())
+}
+
+/// 프로젝트의 worktree 방식을 켜고 끈다. 이미 만든 세션의 작업 폴더는 그대로 둔다.
+#[tauri::command(async)]
+fn project_set_worktree(
+    workspace: Shared<'_>,
+    id: String,
+    enabled: bool,
+) -> Result<StoredState, String> {
+    let mut ws = lock(&workspace)?;
+    ws.store.set_project_worktree(&id, enabled)?;
     Ok(ws.store.state().clone())
 }
 
@@ -257,11 +302,19 @@ fn session_delete(
     sessions: State<'_, Sessions>,
     id: String,
 ) -> Result<StoredState, String> {
-    let mut ws = lock(&workspace)?;
-    ws.store.remove_session(&id)?;
-    ws.forget(&id);
-    sessions.kill(&id);
-    Ok(ws.store.state().clone())
+    let (state, cleanup) = {
+        let mut ws = lock(&workspace)?;
+        // 정리 정보는 기록을 지우기 전에 얻고, 기록 삭제가 **성공한 뒤** 셸을 끝내고 잠금 밖에서 정리한다.
+        let cleanup = ws.worktree_cleanup(&id);
+        ws.store.remove_session(&id)?;
+        ws.forget(&id);
+        sessions.kill(&id);
+        (ws.store.state().clone(), cleanup)
+    };
+    if let Some(cleanup) = cleanup {
+        cleanup.run();
+    }
+    Ok(state)
 }
 
 /// 저장한 기록대로 셸을 띄운다. 이미 떠 있으면 그 실행 번호를 돌려준다.
@@ -334,6 +387,8 @@ fn start_session(
     hook_states.states.lock().unwrap().remove(&id);
 
     let exit_id = id.clone();
+    // Codex 대화 기록 탐색의 기준 시각은 셸을 띄우기 전에 잡는다.
+    let launched_at = std::time::SystemTime::now();
     let run = sessions.start(&id, command, cols, rows, typed, move |run, code| {
         let _ = exit_app.emit(
             "session-exit",
@@ -364,27 +419,81 @@ fn start_session(
         },
     );
 
-    // 세션이 속한 프로젝트 경로를 FileTracker에 등록한다.
-    if let Some(project_path) = ws
-        .store
-        .state()
-        .sessions
-        .iter()
-        .find(|s| s.id == id)
-        .and_then(|s| {
-            ws.store
-                .state()
-                .projects
-                .iter()
-                .find(|p| p.id == s.project_id)
-                .map(|p| p.path.clone())
-        })
+    // 세션이 실제로 일하는 폴더(worktree 방식이면 그 작업 폴더)를 FileTracker에 등록한다.
     {
-        file_tracker.register_session(&id, &project_path);
+        file_tracker.register_session(&id, &launch.cwd);
+        // Codex는 훅이 없으므로 대화 기록 파일에서 ID를 찾는다(WSL의 Codex는 기록이 WSL 안에 있어 제외).
+        let needs_id = ws.store.state().sessions.iter().any(|s| {
+            s.id == id
+                && s.agent == agent::Agent::Codex
+                && s.agent_session.is_none()
+                && !s.shell.starts_with("wsl:")
+        });
+        if needs_id {
+            watch_codex_conversation(app.clone(), id.clone(), run, launch.cwd.clone(), launched_at);
+        }
     }
 
     ws.launched(&id);
     Ok(SessionStarted { run, os_build })
+}
+
+/// 시작한 Codex 세션의 대화 ID를 찾아 저장한다. 첫 지시를 보내야 기록 파일이 생기므로
+/// 5초마다 최대 30분 본다. 세션이 끝나거나 다시 시작되면 멈춘다.
+/// `since`는 셸을 띄우기 전에 잡은 시각이다. 디스크 탐색은 작업 공간 잠금 밖에서 하고,
+/// 저장 직전에 같은 실행이 아직 살아 있고 ID가 비어 있는지 다시 확인한다.
+/// 후보가 모호하면(`codex_resume::find`) 저장하지 않고 새 대화로 남긴다.
+fn watch_codex_conversation(app: AppHandle, id: String, run: u64, cwd: String, since: std::time::SystemTime) {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::Path::new(&p).join(".codex")));
+    let Some(home) = home else { return };
+    std::thread::spawn(move || {
+        let alive = |app: &AppHandle| {
+            let sessions: State<'_, Sessions> = app.state();
+            sessions.running(&id) == Some(run)
+        };
+        for _ in 0..360 {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            if !alive(&app) {
+                return;
+            }
+            let workspace: Shared<'_> = app.state();
+            let taken: Vec<String> = {
+                let Ok(ws) = lock(&workspace) else { return };
+                if ws
+                    .store
+                    .state()
+                    .sessions
+                    .iter()
+                    .any(|s| s.id == id && s.agent_session.is_some())
+                {
+                    return;
+                }
+                ws.store.state().sessions.iter().filter_map(|s| s.agent_session.clone()).collect()
+            };
+            let Some(found) = codex_resume::find(&home, &cwd, since, &taken) else { continue };
+            // 탐색 중에 세션이 끝났거나 다시 시작됐으면 이 ID는 버린다.
+            if !alive(&app) {
+                return;
+            }
+            let Ok(mut ws) = lock(&workspace) else { return };
+            // 잠금을 기다리는 사이 세션이 끝났거나 다시 시작됐을 수 있으니, 잠금 안에서 한 번 더 본다.
+            if !alive(&app) {
+                return;
+            }
+            // 저장 직전에, 그 사이 다른 세션이 같은 ID를 가져갔거나 이 세션이 이미 ID를 얻었는지 다시 본다.
+            let claimed = ws.store.state().sessions.iter().any(|s| {
+                s.agent_session.as_deref() == Some(found.as_str()) || (s.id == id && s.agent_session.is_some())
+            });
+            if claimed {
+                continue;
+            }
+            if ws.store.owns_lock() && ws.store.set_agent_session(&id, &found).is_ok() {
+                return;
+            }
+        }
+    });
 }
 
 /// 승인 대기 중인 훅 요청에 응답한다.
@@ -1028,6 +1137,7 @@ pub fn run() {
             project_remove,
             session_create,
             project_rename,
+            project_set_worktree,
             session_rename,
             session_delete,
             session_start,
@@ -1165,6 +1275,19 @@ fn process_hook_event(
         Ok(h) => h,
         Err(_) => return,
     };
+
+    // 응답이 끝난 때(Stop)의 ID를 저장해 재시작 때 이어받는다. Claude는 첫 응답이 끝나야 대화 기록
+    // 파일을 만들므로, 지시를 보낸 직후에 저장하면 그 전에 앱을 닫았을 때 --resume이 실패한다.
+    if ev.hook == "Stop"
+        && let Some(conversation) = events::conversation_id(&ev.body)
+    {
+        let workspace: Shared<'_> = app.state();
+        if let Ok(mut ws) = lock(&workspace)
+            && ws.store.owns_lock()
+        {
+            let _ = ws.store.set_agent_session(&ev.session, &conversation);
+        }
+    }
 
     // PostToolUse: 파일 경로 추출·추적, 충돌 감지
     if ev.hook == "PostToolUse" {

@@ -49,6 +49,7 @@ const state: StoredState = {
     kind: "folder" as const,
     defaultShell: "cmd",
     defaultAgent: "none" as const,
+    worktree: false,
   })),
   sessions: [
     ["s1", "b"],

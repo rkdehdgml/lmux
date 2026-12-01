@@ -11,6 +11,7 @@ export function NewProject({ shells, onClose, onAdded }: Props) {
   const [name, setName] = useState<string>();
   const [shell, setShell] = useState("powershell");
   const [agent, setAgent] = useState<Agent>("claude");
+  const [worktree, setWorktree] = useState(false);
   const [found, setFound] = useState<{ kind: Kind; name: string }>();
 
   // 입력하는 동안에는 늦게 온 이전 경로의 결과를 버린다.
@@ -42,7 +43,7 @@ export function NewProject({ shells, onClose, onAdded }: Props) {
       submit="추가하고 세션 열기"
       onClose={onClose}
       onSubmit={async () => {
-        onAdded(await api.addProject({ name: name ?? "", path, shell, agent }));
+        onAdded(await api.addProject({ name: name ?? "", path, shell, agent, worktree: worktree && found?.kind === "git" }));
       }}
     >
       <div className="field">
@@ -106,6 +107,22 @@ export function NewProject({ shells, onClose, onAdded }: Props) {
           </select>
         </div>
       </div>
+      {found?.kind === "git" && (
+        <div className="field">
+          <label className="row" htmlFor="np-worktree">
+            <input
+              id="np-worktree"
+              type="checkbox"
+              checked={worktree}
+              onChange={(e) => setWorktree(e.target.checked)}
+            />
+            <span>세션마다 별도 작업 폴더(worktree)에서 작업</span>
+          </label>
+          <span className="hint muted">
+            세션을 만들 때마다 폴더 옆에 작업 복사본과 브랜치(lmux/세션번호)를 만들어, 세션끼리 파일이 섞이지 않아요.
+          </span>
+        </div>
+      )}
       <p className="info muted">한 폴더에서 세션을 여러 개 열 수 있어요.</p>
     </Dialog>
   );

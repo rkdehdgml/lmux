@@ -29,6 +29,9 @@ pub fn classify(agent: Agent, hook: Option<&Live>, screen: &str, idle_ms: u64) -
     }
 }
 
+/// 이 글자 수를 넘는 붙여넣기는 Codex가 입력줄에 접어 보인다(1483자는 그대로 보이고 2000자대는 접혔다).
+const COLLAPSED_PASTE_MIN: usize = 1000;
+
 fn quiet_or_busy(idle_ms: u64) -> AgentState {
     if idle_ms < BUSY_MS {
         AgentState::Working
@@ -51,9 +54,30 @@ fn is_numbered_menu_line(line: &str) -> bool {
 /// 붙여넣은 글(`text`)의 첫 줄이 입력줄(`›`로 시작하는 줄)에 보이는지. Enter를 보내기 직전에,
 /// 우리가 넣은 글이 입력창에 그대로 있고 다른 창이 끼어들지 않았음을 확인하는 데 쓴다.
 pub fn draft_is_in_input(screen: &str, text: &str) -> bool {
+    draft_is_in_input_checked(screen, text, true)
+}
+
+/// 입력줄이 `[Pasted Content N chars]`로 접힌 붙여넣기 표식인지(Codex가 아주 긴 붙여넣기를 이렇게 보인다).
+pub fn has_paste_marker(screen: &str) -> bool {
+    screen.lines().any(|line| {
+        line.trim_start().strip_prefix(CODEX_PROMPT_MARK).is_some_and(|rest| {
+            let rest = rest.trim();
+            rest.starts_with("[Pasted Content ") && rest.ends_with("chars]")
+        })
+    })
+}
+
+/// `allow_marker`가 거짓이면 접힌 표식을 우리 글로 보지 않는다. 붙여넣기 **전** 화면에 이미 표식이 있었다면
+/// (이전에 남은 입력) 그 표식으로 "우리 글이 들어갔다"고 착각하면 엉뚱한 입력을 제출하게 된다.
+pub fn draft_is_in_input_checked(screen: &str, text: &str, allow_marker: bool) -> bool {
     // 첫 줄의 앞부분만 본다(입력줄이 길면 화면 폭에서 넘어가기 때문). 화면이 `·` 같은 기호를 빼고
     // 그리는 경우가 있어 글자·숫자만 비교한다.
     let alnum = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    // Codex는 아주 긴 붙여넣기를 입력줄에 접어 보여 준다. 글 내용이 화면에 없으므로
+    // 긴 글(접히는 크기)을 보냈을 때만, 입력줄이 이 표식인 것을 우리 글로 본다.
+    if allow_marker && text.chars().count() > COLLAPSED_PASTE_MIN && has_paste_marker(screen) {
+        return true;
+    }
     let Some(first) = text.lines().map(str::trim).find(|l| !alnum(l).is_empty()) else {
         return false;
     };
@@ -97,6 +121,30 @@ fn classify_codex(screen: &str, idle_ms: u64) -> AgentState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Codex는 아주 긴 붙여넣기를 입력창에 `[Pasted Content N chars]`로 접어 보여 준다(글 내용은 보이지 않는다).
+    #[test]
+    fn a_collapsed_long_paste_placeholder_counts_as_our_draft() {
+        let screen = "• You have 2 usage limit resets available.\n› [Pasted Content 2662 chars]\n  GPT-6.2-Sol medium · C:\\work\n  ← for agents";
+        let long = "가나다라 ".repeat(400);
+        assert!(draft_is_in_input(screen, &long));
+        // 짧은 글이 이렇게 접힐 리 없으므로, 이전에 남은 표식으로 보고 인정하지 않는다.
+        assert!(!draft_is_in_input(screen, "짧은 지시"));
+        // 입력줄이 아닌 곳의 같은 글자는 인정하지 않는다.
+        let quoted = "  [Pasted Content 2662 chars]\n  GPT-6.2-Sol medium";
+        assert!(!draft_is_in_input(quoted, &long));
+    }
+
+    /// 실제 Codex에 1000자가 넘는 한 줄 지시를 붙여넣은 직후의 화면(scripts/e2e/send-long.sh로 얻음).
+    /// 이 화면에서도 "입력창에 우리가 넣은 글이 그대로 있음"으로 알아봐야 Enter를 보낸다.
+    #[test]
+    fn a_long_one_line_draft_pasted_into_real_codex_is_recognized() {
+        let screen = include_str!("testdata/codex-long-draft-screen.txt");
+        let text = include_str!("testdata/codex-long-draft-text.txt");
+        assert!(!screen.contains(CODEX_WORKING), "작업 중 표식이 보이면 안 됨");
+        assert!(!looks_waiting(Agent::Codex, screen), "승인 질문으로 오인하면 안 됨");
+        assert!(draft_is_in_input(screen, text), "입력창의 글을 알아봐야 함");
+    }
 
     /// 실제 Codex 0.172.0 화면에서 옮긴 글자.
     const IDLE: &str = "\

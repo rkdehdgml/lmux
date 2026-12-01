@@ -1,0 +1,4 @@
+D:\dev\lmux 교차검증 요청(읽기 전용). 파일을 수정·생성·삭제하지 말고 git 명령은 읽기 전용(status·diff·log)만 쓰세요. 승인이 필요한 쓰기 작업은 하지 마세요. 결과는 이 화면에만 출력하세요.
+검토 대상: Claude가 추가한 '재시작 때 에이전트 대화 이어받기' 기능(미커밋 변경). git diff 와 새 파일 src-tauri/src/codex_resume.rs 를 보세요. 변경 파일: src-tauri/src/agent.rs(resume_line), store.rs(SessionRecord.agent_session, set_agent_session), workspace.rs(launch가 resume_line 우선), events.rs(conversation_id), lib.rs(process_hook_event에서 UserPromptSubmit 때 저장, start_session 끝의 watch_codex_conversation), codex_resume.rs(Codex 기록 파일에서 대화 ID 탐색).
+확인할 것: (1) 셸에 입력되는 resume 명령의 인젝션·인용 문제 (2) Claude 훅의 session_id 저장이 맞는 세션에 가는지, 잠금·교착 위험(lib.rs에서 workspace 잠금) (3) Codex 탐색 스레드의 경쟁 조건·누수·잘못된 대화를 잡을 가능성 (4) 기존 저장 파일 호환 (5) 테스트가 놓친 경우. 추측이면 추측이라고 쓰고, 근거는 파일:줄로.
+출력 형식: 항목마다 [높음|중간|낮음] 제목 / 근거(파일:줄) / 실패 시나리오 / 제안 수정. 높음·중간이 없으면 '높음·중간 없음'이라고 명시하세요.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type ChangedFile, type ChangeSummary, type GitWorktreeInfo, type Project, type SessionRecord } from "./api";
 
 type Props = {
@@ -88,7 +88,10 @@ function FileLine({
   );
 }
 
-export default function ChangesPanel({ project, sessions, onClose }: Props) {
+export default function ChangesPanel({ project: base, sessions, onClose }: Props) {
+  // worktree 세션이 있으면 그 세션의 작업 폴더로 바꿔 볼 수 있다.
+  const [root, setRoot] = useState(base.path);
+  const project = useMemo(() => ({ ...base, path: root }), [base, root]);
   const [summary, setSummary] = useState<ChangeSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +104,13 @@ export default function ChangesPanel({ project, sessions, onClose }: Props) {
   const [worktrees, setWorktrees] = useState<GitWorktreeInfo[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const toastRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 폴더를 바꾸면 이전 폴더 조회의 늦은 응답이 새 폴더 화면을 덮지 않도록 요청마다 번호를 매긴다.
+  const loadSeq = useRef(0);
+  // 지금 보고 있는 폴더. 오래 걸리는 작업(커밋·되돌리기·diff)이 끝났을 때 폴더가 바뀌었는지 본다.
+  const rootRef = useRef(root);
+  rootRef.current = root;
+  // diff는 폴더를 왕복하거나 파일을 연달아 눌러도 가장 마지막 요청의 응답만 보여 준다.
+  const diffSeq = useRef(0);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -109,20 +119,24 @@ export default function ChangesPanel({ project, sessions, onClose }: Props) {
   }, []);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    const stale = () => seq !== loadSeq.current;
     setLoading(true);
     setError(null);
     try {
       const s = await api.getChanges(project.path);
+      if (stale()) return;
       setSummary(s);
       setCheckedFiles(new Set(s.files.map(f => f.relPath)));
       if (project.kind === "git") {
         const wt = await api.gitWorktreeList(project.path);
+        if (stale()) return;
         setWorktrees(wt);
       }
     } catch (e) {
-      setError(String(e));
+      if (!stale()) setError(String(e));
     } finally {
-      setLoading(false);
+      if (!stale()) setLoading(false);
     }
   }, [project]);
 
@@ -130,15 +144,17 @@ export default function ChangesPanel({ project, sessions, onClose }: Props) {
   useEffect(() => () => { if (toastRef.current) clearTimeout(toastRef.current); }, []);
 
   const selectFile = useCallback(async (relPath: string) => {
+    const seq = ++diffSeq.current;
+    const current = () => seq === diffSeq.current && rootRef.current === project.path;
     setSelectedFile(relPath);
     setDiffLoading(true);
     try {
       const d = await api.getDiff(project.path, relPath, project.kind === "git");
-      setDiff(d);
+      if (current()) setDiff(d);
     } catch {
-      setDiff("");
+      if (current()) setDiff("");
     } finally {
-      setDiffLoading(false);
+      if (current()) setDiffLoading(false);
     }
   }, [project]);
 
@@ -151,6 +167,7 @@ export default function ChangesPanel({ project, sessions, onClose }: Props) {
   }, []);
 
   const handleCommit = useCallback(async () => {
+    if (loading || !summary) return;
     if (!commitMsg.trim()) { showToast("커밋 메시지를 입력해 주세요."); return; }
     const files = [...checkedFiles];
     if (files.length === 0) { showToast("커밋할 파일을 선택해 주세요."); return; }
@@ -161,13 +178,17 @@ export default function ChangesPanel({ project, sessions, onClose }: Props) {
       } else {
         await api.gitCommit(project.path, files, commitMsg);
       }
+      if (rootRef.current !== project.path) {
+        showToast("다른 폴더로 바꾼 사이 이전 폴더의 커밋이 끝났어요.");
+        return;
+      }
       showToast("커밋 완료!");
       setCommitMsg("");
       load();
     } catch (e) {
       showToast(String(e));
     }
-  }, [project, checkedFiles, commitMsg, load, showToast]);
+  }, [project, checkedFiles, commitMsg, loading, summary, load, showToast]);
 
   const handleRevert = useCallback(async () => {
     if (project.kind !== "svn") return;
@@ -176,6 +197,10 @@ export default function ChangesPanel({ project, sessions, onClose }: Props) {
     if (!window.confirm(`${files.length}개 파일을 되돌릴까요?`)) return;
     try {
       await api.svnRevert(project.path, files);
+      if (rootRef.current !== project.path) {
+        showToast("다른 폴더로 바꾼 사이 이전 폴더의 되돌리기가 끝났어요.");
+        return;
+      }
       showToast("되돌리기 완료!");
       load();
     } catch (e) {
@@ -186,6 +211,10 @@ export default function ChangesPanel({ project, sessions, onClose }: Props) {
   const handleUpdate = useCallback(async () => {
     try {
       const r = await api.svnUpdate(project.path);
+      if (rootRef.current !== project.path) {
+        showToast("다른 폴더로 바꾼 사이 이전 폴더의 업데이트가 끝났어요.");
+        return;
+      }
       showToast(r || "svn update 완료!");
       load();
     } catch (e) {
@@ -223,6 +252,34 @@ export default function ChangesPanel({ project, sessions, onClose }: Props) {
               </h2>
               <KindBadge kind={project.kind} />
             </div>
+            {sessions.some((x) => x.worktreePath) && (
+              <label className="muted" style={{ fontSize: "12.5px", display: "block", marginTop: 3 }}>
+                작업 폴더{" "}
+                <select
+                  className="input"
+                  aria-label="작업 폴더"
+                  value={root}
+                  onChange={(e) => {
+                    // 이전 폴더의 목록·선택·diff를 비워, 새 목록이 오기 전에 잘못 커밋하지 않게 한다.
+                    setSummary(null);
+                    setCheckedFiles(new Set());
+                    setSelectedFile(null);
+                    setDiff("");
+                    diffSeq.current += 1;
+                    setRoot(e.target.value);
+                  }}
+                >
+                  <option value={base.path}>프로젝트 폴더</option>
+                  {sessions
+                    .filter((x) => x.worktreePath)
+                    .map((x) => (
+                      <option key={x.id} value={x.worktreePath ?? ""}>
+                        {x.name} (worktree)
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
             {!loading && summary && (
               <div className="muted" style={{ fontSize: "12.5px", marginTop: 3 }}>
                 {revisionLine} · 파일 {summary.files.length}개&nbsp;
@@ -335,7 +392,7 @@ export default function ChangesPanel({ project, sessions, onClose }: Props) {
                 <button className="btn" onClick={handleRevert}>되돌리기 (svn revert)</button>
               </>
             )}
-            <button className="btn primary" onClick={handleCommit}>
+            <button className="btn primary" disabled={loading || !summary} onClick={handleCommit}>
               {project.kind === "svn" ? `파일 ${checkedCount}개 SVN 커밋` : `파일 ${checkedCount}개 Git 커밋`}
             </button>
           </div>

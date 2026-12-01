@@ -484,6 +484,9 @@ export default function App() {
           onRenameSession={(session, name) =>
             api.renameSession(session.id, name).then(setState, (error) => setNotice(String(error)))
           }
+          onToggleWorktree={(project, enabled) =>
+            api.setProjectWorktree(project.id, enabled).then(setState, (error) => setNotice(String(error)))
+          }
         />
         <main className="main">
           <LayoutBar

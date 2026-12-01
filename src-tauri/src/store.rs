@@ -45,6 +45,9 @@ pub struct Project {
     /// 등록할 때 읽은 실제 경로. 같은 폴더를 다시 등록하는지 비교한다.
     #[serde(default)]
     pub identity: String,
+    /// 켜면 새 세션마다 별도 작업 폴더(git worktree)에서 일한다. Git 프로젝트에서만 켤 수 있다.
+    #[serde(default)]
+    pub worktree: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -57,6 +60,12 @@ pub struct SessionRecord {
     pub agent: Agent,
     #[serde(default)]
     pub custom_command: String,
+    /// 에이전트(Claude·Codex)가 정한 대화 ID. 다시 시작할 때 이어받는 데 쓴다.
+    #[serde(default)]
+    pub agent_session: Option<String>,
+    /// worktree 방식으로 만든 세션의 작업 폴더. 없으면 프로젝트 폴더에서 일한다.
+    #[serde(default)]
+    pub worktree_path: Option<String>,
 }
 
 /// 모바일 기기 접근 권한.
@@ -232,6 +241,18 @@ pub fn within<T: Send + 'static>(
             Err("폴더가 응답하지 않아요. 연결을 확인해 주세요".into())
         }
     }
+}
+
+/// worktree 방식을 쓸 수 있는 프로젝트인지. 저장소 최상위 폴더의 Git 프로젝트여야 한다.
+/// 하위 폴더만 등록하면 worktree 루트와 세션 시작 위치가 어긋난다.
+pub fn worktree_allowed(kind: Kind, path: &str) -> Result<(), String> {
+    if kind != Kind::Git {
+        return Err("Git 프로젝트에서만 worktree 방식을 쓸 수 있어요".into());
+    }
+    if !Path::new(path).join(".git").exists() {
+        return Err("저장소 최상위 폴더를 프로젝트로 등록해야 worktree 방식을 쓸 수 있어요".into());
+    }
+    Ok(())
 }
 
 /// 등록하려는 폴더를 읽는다. 저장 상태를 잠그기 전에 부른다.
@@ -468,6 +489,7 @@ impl Store {
                 default_shell: default_shell.into(),
                 default_agent,
                 identity,
+                worktree: false,
             };
             state.projects.push(project.clone());
             Ok(project)
@@ -532,6 +554,8 @@ impl Store {
                 } else {
                     String::new()
                 },
+                agent_session: None,
+                worktree_path: None,
             };
             state.sessions.push(session.clone());
             Ok(session)
@@ -545,6 +569,60 @@ impl Store {
             if state.sessions.len() == before {
                 return Err("세션이 없어요".into());
             }
+            Ok(())
+        })
+    }
+
+    /// 프로젝트의 worktree 방식을 켜거나 끈다. 저장소 최상위 폴더의 Git 프로젝트만 켤 수 있다.
+    /// 끄거나 켜도 이미 만든 세션의 작업 폴더는 그대로다.
+    pub fn set_project_worktree(&mut self, id: &str, on: bool) -> Result<(), String> {
+        if on {
+            let project = self
+                .state()
+                .projects
+                .iter()
+                .find(|p| p.id == id)
+                .ok_or("프로젝트가 없어요")?;
+            worktree_allowed(project.kind, &project.path)?;
+        }
+        self.change(|state| {
+            let project = state
+                .projects
+                .iter_mut()
+                .find(|p| p.id == id)
+                .ok_or("프로젝트가 없어요")?;
+            project.worktree = on;
+            Ok(())
+        })
+    }
+
+    pub fn set_session_worktree(&mut self, id: &str, path: &str) -> Result<(), String> {
+        self.change(|state| {
+            let session = state
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == id)
+                .ok_or("세션이 없어요")?;
+            session.worktree_path = Some(path.into());
+            Ok(())
+        })
+    }
+
+    /// 에이전트 대화 ID를 기록한다. 같은 값이면 디스크에 다시 쓰지 않는다.
+    pub fn set_agent_session(&mut self, id: &str, agent_session: &str) -> Result<(), String> {
+        let current = self.state().sessions.iter().find(|s| s.id == id);
+        match current {
+            None => return Err("세션이 없어요".into()),
+            Some(s) if s.agent_session.as_deref() == Some(agent_session) => return Ok(()),
+            Some(_) => {}
+        }
+        self.change(|state| {
+            let session = state
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == id)
+                .ok_or("세션이 없어요")?;
+            session.agent_session = Some(agent_session.into());
             Ok(())
         })
     }
@@ -811,6 +889,95 @@ mod tests {
         ] {
             assert_eq!(detect_kind(&temp.0.join(path)), kind, "{path}");
         }
+    }
+
+    #[test]
+    fn remembers_the_agent_session_id_across_reopening() {
+        let temp = Temp::new("agent-session");
+        let data = temp.0.join("data");
+        let work = temp.sub("work");
+        let (mut store, _) = Store::open(&data);
+        let project = add(&mut store, &work).unwrap();
+        let s = store
+            .add_session(&project.id, "", "cmd", Agent::Claude, "")
+            .unwrap();
+        assert_eq!(s.agent_session, None);
+        store.set_agent_session(&s.id, "abc-123").unwrap();
+        // 같은 값이면 다시 쓰지 않아도 되고, 없는 세션은 오류다.
+        store.set_agent_session(&s.id, "abc-123").unwrap();
+        assert!(store.set_agent_session("nope", "x").is_err());
+        drop(store);
+        let (store, _) = Store::open(&data);
+        let saved = store.state().sessions.iter().find(|x| x.id == s.id).unwrap();
+        assert_eq!(saved.agent_session.as_deref(), Some("abc-123"));
+    }
+
+    #[test]
+    fn worktree_mode_is_for_git_projects_only_and_persists() {
+        let temp = Temp::new("wt-flag");
+        let data = temp.0.join("data");
+        let git = temp.sub("g/.git").parent().unwrap().to_path_buf();
+        let plain = temp.sub("plain");
+        let (mut store, _) = Store::open(&data);
+        let g = add(&mut store, &git).unwrap();
+        let p = add(&mut store, &plain).unwrap();
+        assert!(!g.worktree, "기본은 꺼짐");
+        assert!(store.set_project_worktree(&p.id, true).is_err(), "Git이 아니면 켤 수 없다");
+        assert!(store.set_project_worktree("nope", true).is_err());
+        store.set_project_worktree(&g.id, true).unwrap();
+        let s = store.add_session(&g.id, "", "cmd", Agent::None, "").unwrap();
+        assert_eq!(s.worktree_path, None);
+        store.set_session_worktree(&s.id, r"D:\x.worktrees\s1").unwrap();
+        drop(store);
+        let (mut store, _) = Store::open(&data);
+        let st = store.state();
+        assert!(st.projects.iter().find(|x| x.id == g.id).unwrap().worktree);
+        assert_eq!(
+            st.sessions[0].worktree_path.as_deref(),
+            Some(r"D:\x.worktrees\s1")
+        );
+        // 끄는 것은 언제나 된다. 이미 만든 세션의 폴더는 그대로 남는다.
+        store.set_project_worktree(&g.id, false).unwrap();
+        assert!(store.state().sessions[0].worktree_path.is_some());
+    }
+
+    #[test]
+    fn worktree_mode_needs_the_repository_root() {
+        // 저장소의 하위 폴더만 프로젝트로 등록하면 worktree 루트와 시작 위치가 어긋난다.
+        let temp = Temp::new("wt-root");
+        let data = temp.0.join("data");
+        let root = temp.sub("g/.git").parent().unwrap().to_path_buf();
+        let sub = temp.sub("g/packages/app");
+        let (mut store, _) = Store::open(&data);
+        let at_root = add(&mut store, &root).unwrap();
+        let in_sub = add(&mut store, &sub).unwrap();
+        assert_eq!(in_sub.kind, Kind::Git, "하위 폴더도 Git으로 감지된다");
+        assert!(store.set_project_worktree(&in_sub.id, true).is_err());
+        store.set_project_worktree(&at_root.id, true).unwrap();
+        assert!(worktree_allowed(Kind::Git, in_sub.path.as_str()).is_err());
+        assert!(worktree_allowed(Kind::Git, at_root.path.as_str()).is_ok());
+        assert!(worktree_allowed(Kind::Folder, at_root.path.as_str()).is_err());
+    }
+
+    #[test]
+    fn old_records_without_worktree_fields_still_load() {
+        let p: Project = serde_json::from_str(
+            r#"{"id":"p1","name":"n","path":"C:\\a","kind":"git","defaultShell":"cmd","defaultAgent":"none"}"#,
+        )
+        .unwrap();
+        assert!(!p.worktree);
+        let s: SessionRecord = serde_json::from_str(
+            r#"{"id":"s1","projectId":"p1","name":"n","shell":"cmd","agent":"claude"}"#,
+        )
+        .unwrap();
+        assert_eq!(s.worktree_path, None);
+    }
+
+    #[test]
+    fn old_session_records_without_an_agent_session_still_load() {
+        let json = r#"{"id":"s1","projectId":"p1","name":"n","shell":"cmd","agent":"claude"}"#;
+        let rec: SessionRecord = serde_json::from_str(json).unwrap();
+        assert_eq!(rec.agent_session, None);
     }
 
     #[test]

@@ -128,16 +128,35 @@ impl Host for AppHost {
                 .find(|p| p.id == project_id)
                 .map(|p| p.default_shell.clone())
                 .ok_or("프로젝트가 없어요")?;
-            ws.create_session(project_id, &auto_name(agent), &shell, agent, "", "")?
-                .id
+            let (session, repo) =
+                ws.begin_session(project_id, &auto_name(agent), &shell, agent, "", "")?;
+            drop(ws);
+            match repo {
+                None => session.id,
+                // worktree 방식이면 느린 git은 작업 공간 잠금 밖에서 한다(화면 명령과 같은 순서).
+                Some(repo) => {
+                    let made = crate::session_worktree::add(&repo, &session.id);
+                    workspace
+                        .lock()
+                        .map_err(|_| "저장 상태를 쓸 수 없어요".to_string())?
+                        .finish_session(session, &repo, made)?
+                        .id
+                }
+            }
         };
         let started = match start_session(&self.app, &id, HIDDEN_COLS, HIDDEN_ROWS) {
             Ok(started) => started,
             Err(error) => {
                 // 시작하지 못한 세션 기록이 사이드바에 남지 않게 지운다.
-                if let Ok(mut ws) = self.app.state::<Mutex<Workspace>>().lock() {
+                // 만든 작업 폴더(worktree)도 잠금 밖에서 함께 정리한다(기록만 지우면 폴더와 브랜치가 남는다).
+                let cleanup = self.app.state::<Mutex<Workspace>>().lock().ok().and_then(|mut ws| {
+                    let cleanup = ws.worktree_cleanup(&id);
                     let _ = ws.store.remove_session(&id);
                     ws.forget(&id);
+                    cleanup
+                });
+                if let Some(cleanup) = cleanup {
+                    cleanup.run();
                 }
                 return Err(error);
             }

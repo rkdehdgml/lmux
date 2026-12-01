@@ -68,6 +68,13 @@ pub fn parse(event: &str, body: &[u8]) -> Result<Hook, String> {
     }
 }
 
+/// 훅 body의 Claude 대화 ID(`session_id`). 다시 시작할 때 `--resume`에 쓴다.
+pub fn conversation_id(body: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let id = v.get("session_id")?.as_str()?;
+    (!id.is_empty()).then(|| id.to_string())
+}
+
 /// PostToolUse 이벤트 body에서 수정된 파일 경로를 추출한다.
 /// Write/Edit/MultiEdit/NotebookEdit 도구만 처리하고, 나머지는 빈 Vec을 반환한다.
 pub fn extract_files(hook: &str, body: &[u8]) -> Vec<String> {
@@ -151,6 +158,16 @@ mod tests {
     use super::*;
 
     // --- parse() ---
+
+    #[test]
+    fn reads_the_claude_conversation_id_from_a_hook_body() {
+        let body = br#"{"hook_event_name":"UserPromptSubmit","session_id":"0a1b-22"}"#;
+        assert_eq!(conversation_id(body).as_deref(), Some("0a1b-22"));
+        assert_eq!(conversation_id(br#"{"hook_event_name":"Stop"}"#), None);
+        assert_eq!(conversation_id(br#"{"session_id":""}"#), None);
+        assert_eq!(conversation_id(br#"{"session_id":7}"#), None);
+        assert_eq!(conversation_id(b"not json"), None);
+    }
 
     #[test]
     fn parses_user_prompt_submit() {

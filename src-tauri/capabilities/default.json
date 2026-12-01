@@ -14,6 +14,7 @@
     "allow-session-create",
     "allow-session-delete",
     "allow-project-rename",
+    "allow-project-set-worktree",
     "allow-session-rename",
     "allow-session-start",
     "allow-session-attach",

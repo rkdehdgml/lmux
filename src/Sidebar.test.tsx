@@ -8,8 +8,8 @@ afterEach(() => cleanup());
 
 const state: StoredState = {
   projects: [
-    { id: "p1", name: "알파", path: "C:\\a", kind: "git", defaultShell: "pwsh", defaultAgent: "claude" },
-    { id: "p2", name: "베타", path: "C:\\b", kind: "git", defaultShell: "pwsh", defaultAgent: "claude" },
+    { id: "p1", name: "알파", path: "C:\\a", kind: "git", defaultShell: "pwsh", defaultAgent: "claude", worktree: false },
+    { id: "p2", name: "베타", path: "C:\\b", kind: "folder", defaultShell: "pwsh", defaultAgent: "claude", worktree: false },
   ],
   sessions: [
     { id: "s1", projectId: "p1", name: "첫째", shell: "pwsh", agent: "claude", customCommand: "" },
@@ -36,6 +36,7 @@ function show(extra: Partial<React.ComponentProps<typeof Sidebar>> = {}) {
     onDeleteSession: () => {},
     onRenameProject: vi.fn(),
     onRenameSession: vi.fn(),
+    onToggleWorktree: vi.fn(),
     ...extra,
   };
   const view = render(<Sidebar {...props} />);
@@ -96,4 +97,24 @@ test("입력칸을 벗어나면 바뀐 이름을 저장한다", () => {
   fireEvent.change(input, { target: { value: "셋째-2" } });
   fireEvent.blur(input);
   expect(props.onRenameSession).toHaveBeenCalledWith(expect.objectContaining({ id: "s3" }), "셋째-2");
+});
+
+test("Git 프로젝트에만 worktree 방식 토글이 있고 누르면 반대 값으로 알린다", () => {
+  const { props } = show();
+  expect(screen.queryByLabelText("베타 worktree 방식 켜기")).toBeNull();
+  fireEvent.click(screen.getByLabelText("알파 worktree 방식 켜기"));
+  expect(props.onToggleWorktree).toHaveBeenCalledWith(expect.objectContaining({ id: "p1" }), true);
+});
+
+test("켜져 있으면 끄기 토글이 보인다", () => {
+  const on = { ...state, projects: state.projects.map((p) => (p.id === "p1" ? { ...p, worktree: true } : p)) };
+  const { props } = show({ state: on });
+  fireEvent.click(screen.getByLabelText("알파 worktree 방식 끄기"));
+  expect(props.onToggleWorktree).toHaveBeenCalledWith(expect.objectContaining({ id: "p1" }), false);
+});
+
+test("worktree 폴더를 쓰는 세션은 표시한다", () => {
+  const s = { ...state, sessions: state.sessions.map((x) => (x.id === "s1" ? { ...x, worktreePath: "C:\a.worktrees\s1" } : x)) };
+  show({ state: s });
+  expect(screen.getAllByText(/worktree/).length).toBeGreaterThan(0);
 });

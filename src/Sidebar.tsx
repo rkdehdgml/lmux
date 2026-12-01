@@ -36,6 +36,8 @@ type Props = {
   /** 이름만 바꾼다. 저장하지 못하면 거절된다. */
   onRenameProject: (project: Project, name: string) => void;
   onRenameSession: (session: SessionRecord, name: string) => void;
+  /** Git 프로젝트의 worktree 방식을 켜고 끈다. */
+  onToggleWorktree: (project: Project, enabled: boolean) => void;
 };
 
 /** 이름 입력칸. Enter·벗어남은 저장, Esc는 취소. 비었거나 그대로면 저장하지 않는다. */
@@ -104,6 +106,21 @@ export function Sidebar(props: Props) {
               >
                 <PencilIcon />
               </button>
+              {project.kind === "git" && (
+                <button
+                  className={`btn ghost icon-btn quiet${project.worktree ? " on" : ""}`}
+                  aria-label={`${project.name} worktree 방식 ${project.worktree ? "끄기" : "켜기"}`}
+                  aria-pressed={project.worktree}
+                  title={
+                    project.worktree
+                      ? "worktree 방식 켜짐: 새 세션마다 별도 작업 폴더를 만들어요"
+                      : "worktree 방식 꺼짐: 눌러서 켜기"
+                  }
+                  onClick={() => props.onToggleWorktree(project, !project.worktree)}
+                >
+                  <span className="mono" style={{ fontSize: 10, fontWeight: 700 }}>WT</span>
+                </button>
+              )}
               <button
                 className="btn ghost icon-btn quiet"
                 aria-label={`${project.name} 새 세션`}
@@ -160,7 +177,7 @@ export function Sidebar(props: Props) {
                           "끌어서 패널에 놓기"
                         ) : (
                           <>
-                            {subText} ·{" "}
+                            {subText}{session.worktreePath ? " · worktree" : ""} ·{" "}
                             {props.places[session.id] ??
                               (status === "running" && !shown ? "숨김" : shellName(shells, session.shell))}
                           </>

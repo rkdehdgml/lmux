@@ -11,6 +11,8 @@ export type Project = {
   kind: Kind;
   defaultShell: string;
   defaultAgent: Agent;
+  /** 켜면 새 세션마다 별도 작업 폴더(git worktree)에서 일한다. */
+  worktree: boolean;
 };
 
 export type SessionRecord = {
@@ -20,6 +22,8 @@ export type SessionRecord = {
   shell: string;
   agent: Agent;
   customCommand: string;
+  /** worktree 방식으로 만든 세션의 작업 폴더. */
+  worktreePath?: string | null;
 };
 
 export type SavedLayout = { id: string; name: string; tree: Node };
@@ -32,7 +36,7 @@ export type StoredState = {
 export type Shell = { id: string; name: string };
 export type Created = { id: string; state: StoredState };
 
-export type NewProject = { name: string; path: string; shell: string; agent: Agent };
+export type NewProject = { name: string; path: string; shell: string; agent: Agent; worktree?: boolean };
 export type NewSession = {
   projectId: string;
   name: string;
@@ -176,6 +180,8 @@ export const api = {
   createSession: (session: NewSession) => invoke<Created>("session_create", session),
   deleteSession: (id: string) => invoke<StoredState>("session_delete", { id }),
   renameProject: (id: string, name: string) => invoke<StoredState>("project_rename", { id, name }),
+  setProjectWorktree: (id: string, enabled: boolean) =>
+    invoke<StoredState>("project_set_worktree", { id, enabled }),
   renameSession: (id: string, name: string) => invoke<StoredState>("session_rename", { id, name }),
   start: (id: string) =>
     invoke<{ run: number; os_build: number }>("session_start", { id, cols: 80, rows: 24 }),

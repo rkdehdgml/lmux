@@ -101,13 +101,40 @@ pub fn command_line(
     if let Some(arg) = argument(kind, prompt) {
         parts.push(arg);
     }
-    let line = parts.join(" ");
+    Some(guard_cwd(kind, parts.join(" ")))
+}
 
-    Some(match kind {
-        // cmd는 현재 폴더를 먼저 찾아, 프로젝트에 심은 `claude.cmd`가 대신 실행될 수 있다.
+/// cmd는 현재 폴더를 먼저 찾아, 프로젝트에 심은 `claude.cmd`가 대신 실행될 수 있다.
+fn guard_cwd(kind: ShellKind, line: String) -> String {
+    match kind {
         ShellKind::Cmd => format!("set \"NoDefaultCurrentDirectoryInExePath=1\" & {line}"),
         _ => line,
-    })
+    }
+}
+
+/// 에이전트 세션 ID로 이전 대화를 이어받는 명령 줄. 이어받을 수 없으면 None.
+/// ID는 셸에 그대로 입력되므로 영문·숫자·`-`·`_`만 허용한다.
+pub fn resume_line(
+    kind: ShellKind,
+    agent: Agent,
+    id: &str,
+    settings_path: Option<&str>,
+) -> Option<String> {
+    let safe = !id.is_empty()
+        && !id.starts_with('-')
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !safe {
+        return None;
+    }
+    let line = match agent {
+        Agent::Claude => match settings_path {
+            Some(path) => format!("claude --resume {id} {}", settings_arg(kind, path)),
+            None => format!("claude --resume {id}"),
+        },
+        Agent::Codex => format!("codex resume {id}"),
+        Agent::None | Agent::Custom => return None,
+    };
+    Some(guard_cwd(kind, line))
 }
 
 #[cfg(test)]
@@ -230,6 +257,38 @@ mod tests {
             posix.contains(&format!("--settings '{path}'")),
             "Posix: {posix}"
         );
+    }
+
+    #[test]
+    fn resumes_claude_by_id_keeping_the_hook_settings() {
+        let id = "0a1b2c3d-1111-2222-3333-444455556666";
+        assert_eq!(
+            resume_line(Posix, Agent::Claude, id, Some("/h/s.json")).as_deref(),
+            Some("claude --resume 0a1b2c3d-1111-2222-3333-444455556666 --settings '/h/s.json'")
+        );
+        assert_eq!(
+            resume_line(Cmd, Agent::Claude, id, None).as_deref(),
+            Some(r#"set "NoDefaultCurrentDirectoryInExePath=1" & claude --resume 0a1b2c3d-1111-2222-3333-444455556666"#)
+        );
+    }
+
+    #[test]
+    fn resumes_codex_by_id() {
+        let id = "01a23017-d228-7d13-8c8f-17260bc60320";
+        assert_eq!(
+            resume_line(PowerShell, Agent::Codex, id, Some("ignored")).as_deref(),
+            Some("codex resume 01a23017-d228-7d13-8c8f-17260bc60320")
+        );
+    }
+
+    #[test]
+    fn never_resumes_an_unsafe_id_or_a_non_agent() {
+        // 셸에 그대로 입력되므로 ID 모양이 아니면 거부한다.
+        for bad in ["", "a b", "x;calc", "$(x)", "a&b", "--help", "a\nb"] {
+            assert_eq!(resume_line(PowerShell, Agent::Claude, bad, None), None, "{bad:?}");
+        }
+        assert_eq!(resume_line(Posix, Agent::None, "abc-123", None), None);
+        assert_eq!(resume_line(Posix, Agent::Custom, "abc-123", None), None);
     }
 
     #[test]

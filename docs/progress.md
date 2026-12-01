@@ -183,3 +183,15 @@
 - P3 미수정: 시스템 테마 동적 업데이트(theme.ts), 라이트 모드 heading 색상(SetMobile.tsx) — 별도 단계에서 처리.
 - 직접 실행 확인 미완료.
 - 스냅샷 `backups/stage-8.zip`. 다음은 9단계(README·LICENSE·Actions).
+
+## 대화 이어받기 (2026-12-01, 단계 밖 추가)
+- 한 일: 재시작·다시 시작 때 Claude·Codex 대화 이어받기(결정 D71).
+- 바뀐 파일: `src-tauri/src/agent.rs`(`resume_line`), `store.rs`(`agentSession`·`set_agent_session`), `workspace.rs`(`launch`가 이어받기 우선), `events.rs`(`conversation_id`), `lib.rs`(훅에서 저장, `watch_codex_conversation`), 새 `codex_resume.rs`.
+- 검증: `cargo test --lib` 320건 통과(`LMUX_*` 환경변수를 비운 경우. 이 Claude 세션은 Lmux 안에서 돌아 `control::env` 테스트 2건이 환경변수 상속으로 실패하는데, 제 변경과 무관), `cargo build` 통과. 실제 `claude -p … --resume <id>`로 이전 대화 내용(단어) 복원 확인.
+- 남은 문제: Lmux 화면에서 직접 실행 확인, Codex 교차검증(`docs/reviews`), 프런트 `tsc`·vitest 미실행.
+
+## worktree 방식·Enter 수정 (2026-12-01)
+- 한 일: 프로젝트별 worktree 방식(D72, D74), `lmuxctl send` Enter 확인 재시도(D73), 대화 이어받기 2차 수정(Stop 시점 저장, 후보 모호 시 저장 안 함).
+- 바뀐 파일: `src-tauri/src/session_worktree.rs`(새), `workspace.rs`, `store.rs`, `lib.rs`, `control/app_api.rs`·`state.rs`, `codex_resume.rs`, 프런트 `NewProject.tsx`·`Sidebar.tsx`·`ChangesPanel.tsx`·`api.ts`·`App.tsx`, e2e `scripts/e2e/resume.sh`·`worktree.sh`·`send-long.sh`.
+- 검증: `cargo test --lib` 343건, vitest 102건, `tsc` 통과. 실제 앱(테스트용 앱 ID로 따로 빌드, 사용자 Lmux와 분리): 이어받기 Claude·Codex, worktree 추가·셸 위치·끄기·재시작·삭제 정리, `lmuxctl send` 긴 글 Enter 통과.
+- 남은 문제: 3차 Codex 검증, 설치본 재설치(사용자 확인 필요), 접힌 붙여넣기 표식은 실제 앱 재확인, tmux(WSL) 단계(요청: 현재 작업 검증 뒤).
