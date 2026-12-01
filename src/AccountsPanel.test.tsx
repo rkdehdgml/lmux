@@ -56,6 +56,7 @@ function makeUsage(overrides: Partial<AccountSummary> = {}): AccountSummary {
   const soon = Date.now() / 1000 + 2 * 3600;
   return {
     name: "기본 계정",
+    kind: "claude" as const,
     paths: ["C:\\Users\\test\\.claude"],
     rateLimits: {
       fiveHour: { usedPercentage: 23.5, resetsAt: soon },
@@ -81,7 +82,7 @@ describe("AccountsPanel", () => {
     show(makeUsage());
     expect(screen.getByText(/24%/)).toBeTruthy();
     expect(screen.getByText(/41%/)).toBeTruthy();
-    expect(screen.getAllByText(/후 초기화/).length).toBe(2);
+    expect(screen.getAllByText(/에 초기화/).length).toBe(2);
     expect(screen.getByText(/12분 전 기준/)).toBeTruthy();
   });
 

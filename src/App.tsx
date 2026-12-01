@@ -9,7 +9,7 @@ import {
   type Shell,
   type StoredState,
 } from "./api";
-import AccountsPanel, { rateBar, resetText } from "./AccountsPanel";
+import AccountsPanel, { rateBar, resetAtText } from "./AccountsPanel";
 import ChangesPanel from "./ChangesPanel";
 import SettingsPanel, { type Tab as SettingsTab } from "./SettingsPanel";
 import { Dialog } from "./Dialog";
@@ -462,7 +462,7 @@ export default function App() {
                     className="usage-pct mono"
                     title={
                       bar
-                        ? `5시간 한도 · ${resetText(five!.resetsAt, Date.now())}`
+                        ? `5시간 한도 · ${resetAtText(five!.resetsAt)}`
                         : "Lmux에서 이 계정의 Claude 세션이 응답하면 5시간 한도가 보여요"
                     }
                   >

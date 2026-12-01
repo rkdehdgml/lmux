@@ -115,11 +115,144 @@ impl Messages {
 }
 
 impl TokenCounts {
-    fn add(&mut self, other: &TokenCounts) {
+    pub(crate) fn add(&mut self, other: &TokenCounts) {
         self.input += other.input;
         self.output += other.output;
         self.cache_creation += other.cache_creation;
         self.cache_read += other.cache_read;
+    }
+}
+
+/// 세 시간 창의 시작 타임스탬프(ms)를 반환한다: (today_start, five_h_start, seven_d_start).
+fn window_starts(now_ms: u64, utc_offset_min: i64) -> (u64, u64, u64) {
+    let offset = utc_offset_min * 60_000;
+    let local = now_ms as i64 + offset;
+    let start_of_today = (local - local.rem_euclid(86_400_000) - offset).max(0) as u64;
+    let five_h_start = now_ms.saturating_sub(5 * 3_600_000);
+    let seven_d_start = now_ms.saturating_sub(7 * 24 * 3_600_000);
+    (start_of_today, five_h_start, seven_d_start)
+}
+
+/// `~/.codex/sessions/YYYY/MM/DD/*.jsonl`에서 Codex 토큰 사용량을 집계한다.
+pub fn aggregate_codex_sessions(root: &Path, now_ms: u64, utc_offset_min: i64) -> WindowUsage {
+    let sessions_dir = root.join("sessions");
+    let (start_of_today, five_h_start, seven_d_start) = window_starts(now_ms, utc_offset_min);
+
+    let mut messages = Messages::default();
+    collect_codex(&sessions_dir, seven_d_start, &mut messages);
+
+    let mut result = WindowUsage::default();
+    for (at, tokens) in messages.by_id.values().chain(&messages.without_id) {
+        if *at >= seven_d_start {
+            result.seven_day.add(tokens);
+        }
+        if *at >= five_h_start {
+            result.five_hour.add(tokens);
+        }
+        if *at >= start_of_today {
+            result.today.add(tokens);
+        }
+    }
+    result
+}
+
+/// `sessions/YYYY/MM/DD/*.jsonl` 디렉토리 구조를 순회한다.
+fn collect_codex(sessions_dir: &Path, since: u64, messages: &mut Messages) {
+    let Ok(year_entries) = std::fs::read_dir(sessions_dir) else {
+        return;
+    };
+    for year_entry in year_entries.flatten() {
+        let Ok(ft) = year_entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let Ok(month_entries) = std::fs::read_dir(year_entry.path()) else {
+            continue;
+        };
+        for month_entry in month_entries.flatten() {
+            let Ok(ft) = month_entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let Ok(day_entries) = std::fs::read_dir(month_entry.path()) else {
+                continue;
+            };
+            for day_entry in day_entries.flatten() {
+                let Ok(ft) = day_entry.file_type() else {
+                    continue;
+                };
+                if !ft.is_dir() {
+                    continue;
+                }
+                let Ok(file_entries) = std::fs::read_dir(day_entry.path()) else {
+                    continue;
+                };
+                for file_entry in file_entries.flatten() {
+                    let path = file_entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                        continue;
+                    }
+                    let stale = file_entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .is_some_and(|t| (t.as_millis() as u64) < since);
+                    if !stale {
+                        read_codex_jsonl(&path, messages);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn read_codex_jsonl(path: &Path, messages: &mut Messages) {
+    use std::io::{BufRead, BufReader, ErrorKind};
+    let Ok(file) = std::fs::File::open(path) else {
+        return;
+    };
+    for line in BufReader::new(file).lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(e) if e.kind() == ErrorKind::InvalidData => continue,
+            Err(_) => break,
+        };
+        if !line.contains("\"token_usage_record\"") {
+            continue;
+        }
+        let Ok(obj) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if obj.get("type").and_then(|v| v.as_str()) != Some("token_usage_record") {
+            continue;
+        }
+        let Some(at) = obj
+            .get("timestamp")
+            .and_then(|v| v.as_str())
+            .and_then(iso_to_unix_ms)
+        else {
+            continue;
+        };
+        let Some(usage) = obj.pointer("/payload/usage") else {
+            continue;
+        };
+        let count = |key: &str| usage.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+        let id = obj.pointer("/payload/response_id").and_then(|v| v.as_str());
+        messages.add(
+            id,
+            at,
+            TokenCounts {
+                input: count("input_tokens"),
+                output: count("output_tokens"),
+                cache_creation: count("cache_write_input_tokens"),
+                cache_read: count("cached_input_tokens"),
+            },
+        );
     }
 }
 
@@ -129,11 +262,7 @@ const MAX_DEPTH: u8 = 6;
 /// root/.claude 폴더의 대화 로그(하위 에이전트 포함)를 시간 창별로 합산한다.
 /// "오늘"은 `utc_offset_min`만큼 떨어진 현지 자정부터다.
 pub fn aggregate_folder(root: &Path, now_ms: u64, utc_offset_min: i64) -> WindowUsage {
-    let offset = utc_offset_min * 60_000;
-    let local = now_ms as i64 + offset;
-    let start_of_today = (local - local.rem_euclid(86_400_000) - offset).max(0) as u64;
-    let five_h_start = now_ms.saturating_sub(5 * 3_600_000);
-    let seven_d_start = now_ms.saturating_sub(7 * 24 * 3_600_000);
+    let (start_of_today, five_h_start, seven_d_start) = window_starts(now_ms, utc_offset_min);
 
     let mut messages = Messages::default();
     collect(&root.join("projects"), seven_d_start, &mut messages, 0);
@@ -396,5 +525,66 @@ mod tests {
         );
         assert_eq!(aggregate_folder(dir.path(), NOW, 540).today.input, 1);
         assert_eq!(aggregate_folder(dir.path(), NOW, 0).today.input, 0);
+    }
+
+    // aggregate_codex_sessions 테스트
+    #[test]
+    fn codex_sessions_dir_missing_returns_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = aggregate_codex_sessions(dir.path(), NOW, 0);
+        assert_eq!(usage.today.input, 0);
+        assert_eq!(usage.five_hour.input, 0);
+        assert_eq!(usage.seven_day.input, 0);
+    }
+
+    fn codex_line(response_id: &str, ts: &str, input: u64, output: u64) -> String {
+        format!(
+            r#"{{"type":"token_usage_record","timestamp":"{ts}","payload":{{"response_id":"{response_id}","usage":{{"input_tokens":{input},"output_tokens":{output},"cache_write_input_tokens":0,"cached_input_tokens":0}}}}}}"#
+        )
+    }
+
+    fn write_codex_log(root: &Path, year: &str, month: &str, day: &str, name: &str, lines: &[String]) {
+        let dir = root.join("sessions").join(year).join(month).join(day);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), lines.join("\n") + "\n").unwrap();
+    }
+
+    #[test]
+    fn codex_sessions_aggregates_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let ts = "2026-11-28T00:30:00.000Z";
+        write_codex_log(
+            dir.path(),
+            "2026",
+            "11",
+            "28",
+            "session.jsonl",
+            &[codex_line("r1", ts, 200, 50)],
+        );
+        let usage = aggregate_codex_sessions(dir.path(), NOW, 0);
+        assert_eq!(usage.today.input, 200);
+        assert_eq!(usage.today.output, 50);
+        assert_eq!(usage.five_hour.input, 200);
+        assert_eq!(usage.seven_day.input, 200);
+    }
+
+    #[test]
+    fn codex_sessions_deduplicates_by_response_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let ts = "2026-11-28T00:30:00.000Z";
+        // 같은 response_id가 두 줄에 중복 기록된 경우 한 번만 집계
+        write_codex_log(
+            dir.path(),
+            "2026",
+            "11",
+            "28",
+            "session.jsonl",
+            &[
+                codex_line("r1", ts, 100, 10),
+                codex_line("r1", ts, 100, 10),
+            ],
+        );
+        let usage = aggregate_codex_sessions(dir.path(), NOW, 0);
+        assert_eq!(usage.today.input, 100);
     }
 }

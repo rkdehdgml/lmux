@@ -38,6 +38,16 @@ export function resetText(resetsAtSec: number, nowMs: number): string {
   return `${Math.floor(hours / 24)}일 ${hours % 24}시간 후 초기화`;
 }
 
+/** 초기화 절대 시각. "오전 3:30에 초기화" 형식. */
+export function resetAtText(resetsAtSec: number): string {
+  if (resetsAtSec <= 0) return "";
+  const d = new Date(resetsAtSec * 1000);
+  const h = d.getHours();
+  const ampm = h < 12 ? "오전" : "오후";
+  const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h;
+  return `${ampm} ${h12}:${String(d.getMinutes()).padStart(2, "0")}에 초기화`;
+}
+
 /** 값을 받은 지 얼마나 됐는지. */
 export function ageText(updatedMs: number, nowMs: number): string {
   const minutes = Math.floor((nowMs - updatedMs) / 60_000);
@@ -102,7 +112,8 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
                   <div className="acc-name-block">
                     <h2 className="acc-name">{acc.name}</h2>
                     <div className="acc-sub muted">
-                      Claude Code{rates ? ` · ${ageText(rates.updatedMs, Date.now())}` : ""}
+                      {acc.kind === "codex" ? "Codex" : "Claude Code"}
+                      {acc.kind !== "codex" && rates ? ` · ${ageText(rates.updatedMs, Date.now())}` : ""}
                     </div>
                   </div>
                 </div>
@@ -125,7 +136,7 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
                         <span>{label} 사용량</span>
                         <span className="mono">
                           {bar
-                            ? `${bar.text} · ${resetText(window!.resetsAt, Date.now())}`
+                            ? `${bar.text} · ${resetAtText(window!.resetsAt)}`
                             : rates
                               ? "정보 없음"
                               : "—"}

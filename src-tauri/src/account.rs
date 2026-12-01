@@ -1,22 +1,29 @@
 #![allow(dead_code)]
 
 use crate::rates::{RateLimits, fresh, key_for_account};
-use crate::usage::{WindowUsage, aggregate_folder};
+use crate::usage::{WindowUsage, aggregate_codex_sessions, aggregate_folder};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Clone, serde::Serialize)]
 pub struct AccountSummary {
     pub name: String,
+    pub kind: String,
     pub paths: Vec<String>,
     pub usage: WindowUsage,
-    /// Claude가 알려 준 구독 한도. 이 계정으로 띄운 세션이 아직 응답하지 않았으면 `None`.
+    /// Claude가 알려 준 구독 한도. Codex 계정은 항상 `None`.
     #[serde(rename = "rateLimits")]
     pub rate_limits: Option<RateLimits>,
 }
 
+#[derive(Clone, PartialEq)]
+enum AccountKind {
+    Claude,
+    Codex,
+}
+
 pub struct AccountRegistry {
-    accounts: Vec<(String, Vec<PathBuf>)>,
+    accounts: Vec<(String, Vec<PathBuf>, AccountKind)>,
 }
 
 impl Default for AccountRegistry {
@@ -27,17 +34,21 @@ impl Default for AccountRegistry {
 
 impl AccountRegistry {
     pub fn new() -> Self {
-        let mut accounts: Vec<(String, Vec<PathBuf>)> = Vec::new();
+        let mut accounts: Vec<(String, Vec<PathBuf>, AccountKind)> = Vec::new();
 
         if let Ok(profile) = std::env::var("USERPROFILE") {
-            let path = PathBuf::from(profile).join(".claude");
-            if path.is_dir() {
-                accounts.push(("기본 계정".to_string(), vec![path]));
+            let claude_path = PathBuf::from(&profile).join(".claude");
+            if claude_path.is_dir() {
+                accounts.push(("기본 계정".to_string(), vec![claude_path], AccountKind::Claude));
+            }
+            let codex_path = PathBuf::from(&profile).join(".codex");
+            if codex_path.is_dir() {
+                accounts.push(("Codex".to_string(), vec![codex_path], AccountKind::Codex));
             }
         }
 
         for (name, path) in wsl_claude_paths() {
-            accounts.push((name, vec![path]));
+            accounts.push((name, vec![path], AccountKind::Claude));
         }
 
         Self { accounts }
@@ -52,25 +63,37 @@ impl AccountRegistry {
     ) -> Vec<AccountSummary> {
         self.accounts
             .iter()
-            .map(|(name, paths)| {
+            .map(|(name, paths, kind)| {
                 let mut combined = WindowUsage::default();
                 for path in paths {
-                    merge_window(
-                        &mut combined,
-                        &aggregate_folder(path, now_ms, utc_offset_min),
-                    );
+                    let usage = match kind {
+                        AccountKind::Claude => aggregate_folder(path, now_ms, utc_offset_min),
+                        AccountKind::Codex => {
+                            aggregate_codex_sessions(path, now_ms, utc_offset_min)
+                        }
+                    };
+                    merge_window(&mut combined, &usage);
                 }
+                let kind_str = match kind {
+                    AccountKind::Claude => "claude",
+                    AccountKind::Codex => "codex",
+                };
                 AccountSummary {
                     name: name.clone(),
+                    kind: kind_str.to_string(),
                     paths: paths
                         .iter()
                         .map(|p| p.to_string_lossy().into_owned())
                         .collect(),
                     usage: combined,
-                    rate_limits: rates
-                        .get(&key_for_account(name))
-                        .map(|r| fresh(r.clone(), now_ms))
-                        .filter(|r| !r.is_empty()),
+                    // Codex는 구독 한도 정보를 제공하지 않는다.
+                rate_limits: match kind {
+                        AccountKind::Claude => rates
+                            .get(&key_for_account(name))
+                            .map(|r| fresh(r.clone(), now_ms))
+                            .filter(|r| !r.is_empty()),
+                        AccountKind::Codex => None,
+                    },
                 }
             })
             .collect()
@@ -78,18 +101,9 @@ impl AccountRegistry {
 }
 
 fn merge_window(dst: &mut WindowUsage, src: &WindowUsage) {
-    dst.today.input += src.today.input;
-    dst.today.output += src.today.output;
-    dst.today.cache_creation += src.today.cache_creation;
-    dst.today.cache_read += src.today.cache_read;
-    dst.five_hour.input += src.five_hour.input;
-    dst.five_hour.output += src.five_hour.output;
-    dst.five_hour.cache_creation += src.five_hour.cache_creation;
-    dst.five_hour.cache_read += src.five_hour.cache_read;
-    dst.seven_day.input += src.seven_day.input;
-    dst.seven_day.output += src.seven_day.output;
-    dst.seven_day.cache_creation += src.seven_day.cache_creation;
-    dst.seven_day.cache_read += src.seven_day.cache_read;
+    dst.today.add(&src.today);
+    dst.five_hour.add(&src.five_hour);
+    dst.seven_day.add(&src.seven_day);
 }
 
 fn wsl_claude_paths() -> Vec<(String, PathBuf)> {
@@ -124,7 +138,7 @@ mod tests {
     fn one_account() -> (tempfile::TempDir, AccountRegistry) {
         let dir = tempfile::tempdir().unwrap();
         let reg = AccountRegistry {
-            accounts: vec![("기본 계정".to_string(), vec![dir.path().to_path_buf()])],
+            accounts: vec![("기본 계정".to_string(), vec![dir.path().to_path_buf()], AccountKind::Claude)],
         };
         (dir, reg)
     }

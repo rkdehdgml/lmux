@@ -61,6 +61,7 @@ export type RateLimits = {
 };
 export type AccountSummary = {
   name: string;
+  kind: "claude" | "codex";
   paths: string[];
   usage: WindowUsage;
   /** 이 계정으로 띄운 Claude 세션이 응답하기 전에는 null */
