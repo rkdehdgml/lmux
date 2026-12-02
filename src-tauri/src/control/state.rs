@@ -53,6 +53,7 @@ fn is_numbered_menu_line(line: &str) -> bool {
 
 /// 붙여넣은 글(`text`)의 첫 줄이 입력줄(`›`로 시작하는 줄)에 보이는지. Enter를 보내기 직전에,
 /// 우리가 넣은 글이 입력창에 그대로 있고 다른 창이 끼어들지 않았음을 확인하는 데 쓴다.
+#[allow(dead_code)]
 pub fn draft_is_in_input(screen: &str, text: &str) -> bool {
     draft_is_in_input_checked(screen, text, true)
 }

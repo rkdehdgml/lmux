@@ -257,10 +257,9 @@ fn restore_staged_after_reset(project_path: &str, to_restore: &[String]) {
         for f in &in_head {
             args.push(f.as_str());
         }
-        if let Ok(out) = Command::new("git").args(&args).output() {
-            if !out.status.success() {
-                eprintln!("staged 복원 경고: {}", String::from_utf8_lossy(&out.stderr));
-            }
+        if let Ok(out) = Command::new("git").args(&args).output()
+            && !out.status.success() {
+            eprintln!("staged 복원 경고: {}", String::from_utf8_lossy(&out.stderr));
         }
     }
     if !new_files.is_empty() {
@@ -269,13 +268,12 @@ fn restore_staged_after_reset(project_path: &str, to_restore: &[String]) {
         for f in &new_files {
             args.push(f.as_str());
         }
-        if let Ok(out) = Command::new("git").args(&args).output() {
-            if !out.status.success() {
-                eprintln!(
-                    "staged 복원(신규 파일) 경고: {}",
-                    String::from_utf8_lossy(&out.stderr)
-                );
-            }
+        if let Ok(out) = Command::new("git").args(&args).output()
+            && !out.status.success() {
+            eprintln!(
+                "staged 복원(신규 파일) 경고: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         }
     }
 }

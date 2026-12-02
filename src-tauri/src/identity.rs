@@ -48,7 +48,7 @@ fn non_empty(s: Option<&str>) -> Option<String> {
 /// 창 길이(`window_minutes`)로 5시간/주간을 가린다. Codex는 요금제에 따라 한쪽만 줄 수 있다.
 pub fn codex_rate_limits(codex_dir: &Path) -> Option<RateLimits> {
     let mut files = session_files(&codex_dir.join("sessions"));
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|a| std::cmp::Reverse(a.1));
     // 가장 최근 몇 개 파일만 본다. 그보다 오래된 값은 어차피 초기화 시각이 지났다.
     files.iter().take(8).find_map(|(path, _)| limits_in_file(path))
 }
@@ -63,10 +63,9 @@ fn session_files(root: &Path) -> Vec<(PathBuf, std::time::SystemTime)> {
             let Ok(meta) = entry.metadata() else { continue };
             if meta.is_dir() && depth < 3 {
                 stack.push((path, depth + 1));
-            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                if let Ok(modified) = meta.modified() {
-                    out.push((path, modified));
-                }
+            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                && let Ok(modified) = meta.modified() {
+                out.push((path, modified));
             }
         }
     }

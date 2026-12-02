@@ -31,6 +31,7 @@ pub struct TmuxPlan {
     /// pane의 소유 표시(`@lmux`). 서로 다른 데이터 폴더의 같은 세션 번호가 섞이지 않게 데이터 폴더 표식을 포함한다.
     pub owner: String,
     /// 이미 만든 pane. 없으면 새로 만든다.
+    #[allow(dead_code)]
     pub pane_id: Option<String>,
     /// pane의 셸이 시작할 WSL 경로.
     pub workdir: String,
@@ -186,6 +187,7 @@ impl Workspace {
     }
 
     /// 세션을 만든다(세 단계를 한 번에). 화면 명령은 git을 잠금 밖에서 돌리려고 단계를 나눠 쓴다.
+    #[allow(dead_code)]
     pub fn create_session(
         &mut self,
         project_id: &str,

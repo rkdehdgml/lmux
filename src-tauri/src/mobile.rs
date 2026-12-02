@@ -47,15 +47,13 @@ pub(crate) fn detect_tailscale_ip() -> Option<IpAddr> {
         if !in_tailscale {
             continue;
         }
-        if line.contains("IPv4") {
-            if let Some(raw) = line.splitn(2, ':').nth(1) {
-                // "100.84.12.7(기본)" 형태 처리
-                let ip_str = raw.trim().split('(').next().unwrap_or("").trim();
-                if let Ok(addr) = ip_str.parse::<IpAddr>() {
-                    if is_tailscale_ip(addr) {
-                        return Some(addr);
-                    }
-                }
+        if line.contains("IPv4")
+            && let Some(raw) = line.split_once(':').map(|x| x.1) {
+            // "100.84.12.7(기본)" 형태 처리
+            let ip_str = raw.trim().split('(').next().unwrap_or("").trim();
+            if let Ok(addr) = ip_str.parse::<IpAddr>()
+                && is_tailscale_ip(addr) {
+                return Some(addr);
             }
         }
     }
@@ -186,11 +184,10 @@ impl PairingStore {
     /// OTP를 소비(1회만 사용). 유효하면 true.
     pub(crate) fn consume_otp(&self, otp: &str) -> bool {
         let mut map = self.otps.lock().unwrap();
-        if let Some(entry) = map.get_mut(otp) {
-            if !entry.used && entry.expires_ms > now_ms() {
-                entry.used = true;
-                return true;
-            }
+        if let Some(entry) = map.get_mut(otp)
+            && !entry.used && entry.expires_ms > now_ms() {
+            entry.used = true;
+            return true;
         }
         false
     }
@@ -198,7 +195,7 @@ impl PairingStore {
     /// OTP가 아직 소비되지 않고 유효한지 확인.
     pub(crate) fn is_otp_active(&self, otp: &str) -> bool {
         let map = self.otps.lock().unwrap();
-        map.get(otp).map_or(false, |e| !e.used && e.expires_ms > now_ms())
+        map.get(otp).is_some_and(|e| !e.used && e.expires_ms > now_ms())
     }
 
     /// 페어링 세션 등록. 6자리 코드 반환.
@@ -1004,12 +1001,10 @@ async fn handle_api_file_content(
 
     // rel 구성요소 검사 — 명시적 민감 이름 차단
     for component in std::path::Path::new(rel).components() {
-        if let std::path::Component::Normal(c) = component {
-            if let Some(name) = c.to_str() {
-                if is_sensitive_file(name) {
-                    return error_response(StatusCode::FORBIDDEN, "민감 경로에요");
-                }
-            }
+        if let std::path::Component::Normal(c) = component
+            && let Some(name) = c.to_str()
+            && is_sensitive_file(name) {
+            return error_response(StatusCode::FORBIDDEN, "민감 경로에요");
         }
     }
 
@@ -1020,12 +1015,10 @@ async fn handle_api_file_content(
             .unwrap_or_else(|_| root.to_path_buf());
         let rel_canon = resolved.strip_prefix(&root_canon).unwrap_or(&resolved);
         for component in rel_canon.components() {
-            if let std::path::Component::Normal(c) = component {
-                if let Some(name) = c.to_str() {
-                    if is_sensitive_file(name) {
-                        return error_response(StatusCode::FORBIDDEN, "민감 경로에요");
-                    }
-                }
+            if let std::path::Component::Normal(c) = component
+                && let Some(name) = c.to_str()
+                && is_sensitive_file(name) {
+                return error_response(StatusCode::FORBIDDEN, "민감 경로에요");
             }
         }
     }
@@ -1117,6 +1110,7 @@ pub struct AuthedDevice {
     pub permission: MobilePermission,
 }
 
+#[allow(clippy::result_large_err)]
 fn auth_device(
     headers: &axum::http::HeaderMap,
     state: &AppState,

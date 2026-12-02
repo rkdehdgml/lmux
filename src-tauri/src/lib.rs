@@ -980,10 +980,8 @@ fn mobile_start(
     if let Ok(srv) = app_handle
         .state::<std::sync::Mutex<Option<mobile::MobileServer>>>()
         .lock()
-    {
-        if let Some(ref s) = *srv {
-            return Ok(s.status.clone());
-        }
+        && let Some(ref s) = *srv {
+        return Ok(s.status.clone());
     }
     let srv = mobile::MobileServer::start(app_handle.clone())?;
     let status = srv.status.clone();
@@ -1001,10 +999,8 @@ fn mobile_status(app_handle: AppHandle) -> mobile::MobileStatus {
     if let Ok(srv) = app_handle
         .state::<std::sync::Mutex<Option<mobile::MobileServer>>>()
         .lock()
-    {
-        if let Some(ref s) = *srv {
-            return s.status.clone();
-        }
+        && let Some(ref s) = *srv {
+        return s.status.clone();
     }
     mobile::MobileStatus {
         server_running: false,
@@ -1097,10 +1093,8 @@ fn mobile_access_log(app_handle: AppHandle) -> Vec<mobile::AccessEntry> {
     if let Ok(guard) = app_handle
         .state::<std::sync::Mutex<Option<mobile::MobileServer>>>()
         .lock()
-    {
-        if let Some(ref s) = *guard {
-            return s.logger.recent(100);
-        }
+        && let Some(ref s) = *guard {
+        return s.logger.recent(100);
     }
     Vec::new()
 }
@@ -1165,7 +1159,7 @@ pub fn run() {
             let hs_arc = Arc::clone(&*app.state::<Arc<HookStates>>());
             let ft_arc = Arc::clone(&*app.state::<Arc<FileTracker>>());
             let server = HookServer::start(move |ev: SessionEvent| {
-                process_hook_event(&hook_app, &*hs_arc, &*ft_arc, ev);
+                process_hook_event(&hook_app, &hs_arc, &ft_arc, ev);
             })
             .expect("훅 수신 서버를 시작하지 못했어요");
             app.manage(server);

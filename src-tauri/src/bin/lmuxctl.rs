@@ -2,7 +2,6 @@
 //! 앱(tauri)을 링크하지 않고 접속 파일 모듈만 직접 포함해 작고 빠르게 시작한다.
 
 #[path = "../control/discovery.rs"]
-#[allow(dead_code)]
 mod discovery;
 
 use std::io::{Read, Write};

@@ -21,6 +21,7 @@ static CREATE: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SplitDir {
+    #[allow(dead_code)]
     Horizontal,
     Vertical,
 }
@@ -369,6 +370,7 @@ pub fn resize_soon(key: &str, distro: String, session_name: String, pane_id: Str
 }
 
 /// 세션의 pane 번호(`%N`) 목록.
+#[allow(dead_code)]
 pub fn list_panes(distro: &str, session_name: &str) -> Result<Vec<String>, String> {
     let args = ["list-panes", "-s", "-t", &format!("={session_name}:"), "-F", "#{pane_id}"].map(String::from);
     Ok(parse_pane_list(&tmux(distro, &args, None)?))
