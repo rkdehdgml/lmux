@@ -80,6 +80,18 @@ export function preset(view: View, n: Preset): View {
   return { tree, focus: Math.max(0, focus) };
 }
 
+/** 묶음을 열 때의 화면: 묶인 세션(최대 4개)을 순서대로 나눈다. */
+export function forSessions(sessions: string[]): View {
+  const ids = sessions.slice(0, MAX_PANES);
+  const n = Math.max(1, ids.length) as Preset;
+  return { tree: fill(template(n), ids), focus: 0 };
+}
+
+/** 묶이지 않은 세션을 열 때의 화면: 칸 하나. */
+export function single(session: string): View {
+  return { tree: pane(session), focus: 0 };
+}
+
 /** 비율만 다르거나 좌우·상하를 통째로 바꾼 모양이면 그 레이아웃으로 본다. */
 export function presetOf(tree: Node): Preset | null {
   const shape = (node: Node): string =>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type AppSettings, DEFAULT_SETTINGS } from "./api";
 import { applyTheme } from "./theme";
+import { setTerminalPrefs } from "./terminalPrefs";
 import SetShells from "./SetShells";
 import SetNotify from "./SetNotify";
 import SetLook from "./SetLook";
@@ -31,15 +32,25 @@ export default function SettingsPanel({ onClose, shells = [], initialTab }: Prop
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [activeTab, setActiveTab] = useState<Tab>(initialTab ?? "shells");
   const [saving, setSaving] = useState(false);
+  // 저장한 설정을 읽어 오기 전에 저장하면 기본값이 저장한 설정을 덮어쓴다.
+  const [ready, setReady] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string>();
   const loaded = useRef(false);
+  // 설정을 읽어 오는 동안 사용자가 바꾼 값(읽어 온 값이 덮어쓰지 않게 얹는다).
+  const pending = useRef<Partial<AppSettings>>({});
   const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
     if (loaded.current) return;
     loaded.current = true;
-    api.getSettings().then(setSettings).catch(() => {});
+    api
+      .getSettings()
+      .then((s) => {
+        setSettings({ ...s, ...pending.current });
+        setReady(true);
+      })
+      .catch((e) => setError(`설정을 불러오지 못해 저장할 수 없어요: ${e}`));
   }, []);
 
   useEffect(() => {
@@ -53,6 +64,7 @@ export default function SettingsPanel({ onClose, shells = [], initialTab }: Prop
   useEffect(() => () => clearTimeout(savedTimer.current), []);
 
   const patch = useCallback((update: Partial<AppSettings>) => {
+    pending.current = { ...pending.current, ...update };
     setSettings((s) => ({ ...s, ...update }));
   }, []);
 
@@ -63,6 +75,7 @@ export default function SettingsPanel({ onClose, shells = [], initialTab }: Prop
     try {
       await api.saveSettings(settings);
       applyTheme(settings.theme);
+      setTerminalPrefs(settings); // 열려 있는 터미널의 글꼴·크기·커서가 바로 바뀐다
       clearTimeout(savedTimer.current);
       setSaved(true);
       savedTimer.current = setTimeout(() => setSaved(false), 2000);
@@ -95,7 +108,7 @@ export default function SettingsPanel({ onClose, shells = [], initialTab }: Prop
             className={`btn primary${saved ? " saved-ok" : ""}`}
             style={{ marginTop: 12 }}
             onClick={handleSave}
-            disabled={saving}
+            disabled={saving || !ready}
           >
             {saving ? "저장 중…" : saved ? "저장됨 ✓" : "저장"}
           </button>

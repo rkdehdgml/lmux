@@ -1,8 +1,31 @@
 import { type PointerEvent as ReactPointerEvent, useRef, useState } from "react";
+import type { Hit } from "./groups";
 import { dropZone, leaves, type Node, type Zone, zoneAt } from "./layout";
 
 export type DropTarget = { pane: number; zone: Zone };
-export type DragState = { session: string; target?: DropTarget };
+/** `target`은 패널 위, `side`는 사이드바 위(묶기)에 놓을 자리다. 둘 중 하나만 있다. */
+export type DragState = { session: string; target?: DropTarget; side?: Hit; x: number; y: number };
+
+/**
+ * 화면 좌표 아래의 사이드바 놓을 자리. 요소의 `data-*` 표식을 읽는다.
+ * 묶음 안 줄은 위·아래 절반으로 앞·뒤를 가르고, 묶음 카드의 나머지는 "묶음에 넣기"다.
+ */
+export function hitAt(x: number, y: number): Hit | undefined {
+  const el = document.elementFromPoint(x, y);
+  if (!el) return;
+  const member = el.closest<HTMLElement>("[data-member]");
+  if (member) {
+    const box = member.getBoundingClientRect();
+    return { kind: "member", group: member.dataset.group!, id: member.dataset.member!, after: y >= box.top + box.height / 2 };
+  }
+  const group = el.closest<HTMLElement>("[data-group]");
+  if (group) return { kind: "group", group: group.dataset.group! };
+  const sess = el.closest<HTMLElement>("[data-sess]");
+  if (sess) return { kind: "session", id: sess.dataset.sess! };
+  // 머리글의 단추(추가·이름 바꾸기 등)와 입력칸 위는 "빼기"가 아니다.
+  const free = el.closest<HTMLElement>("[data-free]");
+  if (free && !el.closest("button, input")) return { kind: "free", project: free.dataset.free! };
+}
 
 /** 이만큼 움직여야 클릭이 아니라 끌기로 본다. */
 const THRESHOLD = 6;
@@ -26,11 +49,13 @@ export function useSessionDrag(
   onDrop: (session: string, target: DropTarget) => void,
   /** 끌었지만 아무것도 바꾸지 않고 끝났을 때. */
   onCancel: () => void,
+  /** 사이드바의 세션·묶음 위에 놓았을 때(묶기). */
+  onDropSide?: (session: string, hit: Hit) => void,
 ) {
   const [drag, setDrag] = useState<DragState>();
   // 끄는 동안 등록한 함수가 최신 값을 보게 한다.
-  const latest = useRef({ tree, onDrop, onCancel });
-  latest.current = { tree, onDrop, onCancel };
+  const latest = useRef({ tree, onDrop, onCancel, onDropSide });
+  latest.current = { tree, onDrop, onCancel, onDropSide };
 
   const begin = (session: string) => (down: ReactPointerEvent) => {
     // 머리글 안의 단추는 끌기 손잡이가 아니다.
@@ -63,7 +88,8 @@ export function useSessionDrag(
       }
       moving = true;
       document.body.classList.add("dragging");
-      setDrag({ session, target: find(e.clientX, e.clientY) });
+      const target = find(e.clientX, e.clientY);
+      setDrag({ session, target, side: target ? undefined : hitAt(e.clientX, e.clientY), x: e.clientX, y: e.clientY });
     };
     const up = (e: PointerEvent) => {
       if (e.pointerId !== down.pointerId) return;
@@ -73,7 +99,9 @@ export function useSessionDrag(
       swallowClick();
       if (cancelled) return;
       const at = find(e.clientX, e.clientY);
-      if (at) latest.current.onDrop(session, at);
+      if (at) return latest.current.onDrop(session, at);
+      const side = hitAt(e.clientX, e.clientY);
+      if (side && latest.current.onDropSide) latest.current.onDropSide(session, side);
       else latest.current.onCancel();
     };
     // 단추를 놓을 때까지 지켜본다. 그래야 뒤따르는 클릭을 버릴 수 있다.

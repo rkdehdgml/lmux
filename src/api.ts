@@ -24,14 +24,22 @@ export type SessionRecord = {
   customCommand: string;
   /** worktree 방식으로 만든 세션의 작업 폴더. */
   worktreePath?: string | null;
+  /** WSL 세션이 매달린 tmux pane. 없으면 tmux 없이 도는 세션이다. */
+  tmuxPaneId?: string | null;
 };
 
-export type SavedLayout = { id: string; name: string; tree: Node };
+/** 사이드바에서 묶은 세션들. 묶음을 열면 묶인 개수만큼 화면이 나뉜다. */
+export type SessionGroup = { id: string; projectId: string; name: string; members: string[] };
+
+export type SavedLayout ={ id: string; name: string; tree: Node };
 export type StoredState = {
   projects: Project[];
   sessions: SessionRecord[];
   layout: Node | null;
   savedLayouts: SavedLayout[];
+  groups?: SessionGroup[];
+  /** 저장 개정 번호. 더 작은 번호의 응답은 옛 상태라 버린다. */
+  rev?: number;
 };
 export type Shell = { id: string; name: string };
 export type Created = { id: string; state: StoredState };
@@ -141,6 +149,8 @@ export interface AppSettings {
   terminalFontSize: number;
   terminalLineHeight: number;
   cursorShape: string;
+  /** 줄 간격 기본값 정정을 이미 했는지(서버가 관리한다) */
+  lineHeightMigrated: boolean;
   webgl: boolean;
   hideInactive: boolean;
   scrollbackLines: number;
@@ -161,7 +171,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   density: "normal",
   terminalFont: "JetBrains Mono",
   terminalFontSize: 13,
-  terminalLineHeight: 1.6,
+  terminalLineHeight: 1.25,
+  lineHeightMigrated: true,
   cursorShape: "block",
   webgl: true,
   hideInactive: true,
@@ -183,6 +194,7 @@ export const api = {
   setProjectWorktree: (id: string, enabled: boolean) =>
     invoke<StoredState>("project_set_worktree", { id, enabled }),
   renameSession: (id: string, name: string) => invoke<StoredState>("session_rename", { id, name }),
+  setGroups: (groups: SessionGroup[]) => invoke<StoredState>("groups_set", { groups }),
   start: (id: string) =>
     invoke<{ run: number; os_build: number }>("session_start", { id, cols: 80, rows: 24 }),
   kill: (id: string) => invoke("session_kill", { id }),

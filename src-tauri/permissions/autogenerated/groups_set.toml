@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-groups-set"
+description = "Enables the groups_set command without any pre-configured scope."
+commands.allow = ["groups_set"]
+
+[[permission]]
+identifier = "deny-groups-set"
+description = "Denies the groups_set command without any pre-configured scope."
+commands.deny = ["groups_set"]

@@ -54,7 +54,7 @@ impl ApiError {
 /// 앱이 구현하는 제어 기능. `caller`는 요청한 세션의 id(`X-Lmux-Session` 헤더)다.
 pub trait ControlApi: Send + Sync + 'static {
     fn sessions(&self, caller: Option<&str>) -> Vec<SessionInfo>;
-    fn screen(&self, id: &str, lines: usize) -> Result<String, ApiError>;
+    fn screen(&self, caller: Option<&str>, id: &str, lines: usize) -> Result<String, ApiError>;
     fn send(
         &self,
         caller: Option<&str>,
@@ -62,7 +62,7 @@ pub trait ControlApi: Send + Sync + 'static {
         text: &str,
         wait: Option<u64>,
     ) -> Result<(), ApiError>;
-    fn wait(&self, id: &str, idle: u64, timeout: u64) -> Result<WaitResult, ApiError>;
+    fn wait(&self, caller: Option<&str>, id: &str, idle: u64, timeout: u64) -> Result<WaitResult, ApiError>;
     fn spawn(
         &self,
         caller: Option<&str>,

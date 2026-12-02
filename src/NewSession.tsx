@@ -106,6 +106,11 @@ export function NewSession({ state, runs, shells, onClose, onCreated, ...props }
           ))}
         </div>
         {!props.shellsComplete && <span className="hint dim">WSL 배포판을 확인하는 중이에요</span>}
+        {shell.startsWith("wsl:") && (
+          <span className="hint dim">
+            WSL은 tmux로 열려 Lmux를 닫아도 세션이 남아요(WSL에 tmux·socat 필요). 화면 분할은 세션을 2개 이상 만든 뒤 위쪽 분할 단추(Ctrl+F6)로 하세요
+          </span>
+        )}
         {missing && (
           <span className="hint dim">
             저장한 셸({shell})을 지금은 찾지 못했어요. 다른 셸을 고르거나 그대로 열어 보세요

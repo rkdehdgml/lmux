@@ -30,6 +30,8 @@ pub struct SessionRow {
     pub shell: String,
     /// `"1번 패널"` 또는 `"숨김"`.
     pub place: String,
+    /// 묶음에 들어 있으면 그 묶음의 id. 같은 묶음의 세션끼리는 `codex`·`claude` 이름을 먼저 서로에게 푼다.
+    pub group: Option<String>,
 }
 
 /// 등록된 프로젝트 한 줄.
@@ -158,7 +160,8 @@ impl<H: Host> Control<H> {
     }
 
     /// 세션 id, 또는 `codex`·`claude` 같은 종류 이름으로 대상을 찾는다.
-    /// 종류 이름은 실행 중인 세션이 하나일 때만 인정한다.
+    /// 종류 이름은 실행 중인 세션이 하나일 때만 인정한다. 호출한 세션이 묶음 안에 있고 같은 묶음에 그 종류가
+    /// 실행 중이면 묶음 안에서만 고른다(묶음 밖에 같은 종류가 더 있어도 묶음 쪽이 먼저).
     fn resolve(&self, target: &str, caller: Option<&str>) -> Result<SessionRow, ApiError> {
         let rows = self.host.rows();
         if let Some(row) = rows.iter().find(|r| r.id == target) {
@@ -169,7 +172,7 @@ impl<H: Host> Control<H> {
             "claude" => Agent::Claude,
             _ => return Err(ApiError::new(404, format!("세션을 찾을 수 없어요: {target}"))),
         };
-        let running: Vec<&SessionRow> = rows
+        let mut running: Vec<&SessionRow> = rows
             .iter()
             .filter(|r| {
                 r.agent == kind
@@ -178,6 +181,18 @@ impl<H: Host> Control<H> {
                     && self.host.activity(&r.id).is_some_and(|a| !a.exited)
             })
             .collect();
+        let my_group = rows.iter().find(|r| caller == Some(r.id.as_str())).and_then(|r| r.group.as_ref());
+        if let Some(group) = my_group {
+            if running.iter().any(|r| r.group.as_ref() == Some(group)) {
+                running.retain(|r| r.group.as_ref() == Some(group));
+            } else if rows.iter().any(|r| r.group.as_ref() == Some(group) && r.agent == kind && caller != Some(r.id.as_str())) {
+                // 묶음에 그 종류가 있는데 꺼져 있다. 묶음 밖의 다른 세션으로 몰래 돌리지 않고 알린다.
+                return Err(ApiError::new(
+                    409,
+                    format!("같은 묶음의 {target} 세션이 실행 중이 아니에요. 시작한 뒤 다시 시도하거나 id로 지정해 주세요"),
+                ));
+            }
+        }
         match running.as_slice() {
             [] => Err(ApiError::new(
                 404,
@@ -272,8 +287,8 @@ impl<H: Host> ControlApi for Control<H> {
         self.host.rows().iter().map(|r| self.info(r, caller)).collect()
     }
 
-    fn screen(&self, id: &str, lines: usize) -> Result<String, ApiError> {
-        let (_, snap) = self.live(id, None)?;
+    fn screen(&self, caller: Option<&str>, id: &str, lines: usize) -> Result<String, ApiError> {
+        let (_, snap) = self.live(id, caller)?;
         // 사람이 결과를 읽는 용도라 화면 위로 밀려난 줄까지 포함한다.
         Ok(render_history(&snap.bytes, snap.cols, snap.rows, lines))
     }
@@ -401,8 +416,8 @@ impl<H: Host> ControlApi for Control<H> {
         }
     }
 
-    fn wait(&self, id: &str, idle: u64, timeout: u64) -> Result<WaitResult, ApiError> {
-        let row = self.resolve(id, None)?;
+    fn wait(&self, caller: Option<&str>, id: &str, idle: u64, timeout: u64) -> Result<WaitResult, ApiError> {
+        let row = self.resolve(id, caller)?;
         if !controllable(row.agent) {
             return Err(ApiError::new(
                 403,
@@ -474,11 +489,16 @@ impl<H: Host> ControlApi for Control<H> {
             }
         };
         // 같은 프로젝트에 같은 종류가 실행 중이면 그것을 쓴다.
-        let reusable = rows.iter().find(|r| {
-            r.project_id == project_id
-                && r.agent == kind
-                && self.host.activity(&r.id).is_some_and(|a| !a.exited)
-        });
+        // 호출한 세션의 묶음에 있는 것을 먼저 쓴다(`min_by_key`는 같은 값이면 앞의 것).
+        let my_group = rows.iter().find(|r| caller == Some(r.id.as_str())).and_then(|r| r.group.clone());
+        let reusable = rows
+            .iter()
+            .filter(|r| {
+                r.project_id == project_id
+                    && r.agent == kind
+                    && self.host.activity(&r.id).is_some_and(|a| !a.exited)
+            })
+            .min_by_key(|r| my_group.is_none() || r.group != my_group);
         if let Some(row) = reusable {
             return Ok(self.info(row, caller));
         }
@@ -528,11 +548,13 @@ mod tests {
         draft_after_snapshots: usize,
         /// 아직 그려지지 않은 글 화면(남은 `snapshot` 횟수, 화면).
         pending: Option<(usize, String)>,
+        /// 묶음 id(같은 묶음의 세션끼리는 종류 이름을 먼저 서로에게 푼다).
+        group: Option<String>,
     }
 
     impl Fake {
         fn codex(screen: &str) -> Self {
-            Fake { project: "p1".into(), agent: Agent::Codex, screen: screen.into(), idle_ms: 60_000, running: true, exit_code: None, bracketed: true, hook: None, run: 3, after_write_screen: None, slow_snapshot: false, after_write_hook: None, draft_after_snapshots: 0, pending: None }
+            Fake { project: "p1".into(), agent: Agent::Codex, screen: screen.into(), idle_ms: 60_000, running: true, exit_code: None, bracketed: true, hook: None, run: 3, after_write_screen: None, slow_snapshot: false, after_write_hook: None, draft_after_snapshots: 0, pending: None, group: None }
         }
     }
 
@@ -579,6 +601,7 @@ mod tests {
                     agent: f.agent,
                     shell: "cmd".into(),
                     place: if id == "s1" { "1번 패널".into() } else { "숨김".into() },
+                    group: f.group.clone(),
                 })
                 .collect();
             rows.sort_by(|a, b| a.id.cmp(&b.id));
@@ -720,7 +743,7 @@ mod tests {
     fn unknown_id_is_404() {
         let host = FakeHost::with(&[]);
         assert_eq!(status(control(&host).send(None, "zzz", "hi", None)), 404);
-        assert_eq!(control(&host).screen("zzz", 10).unwrap_err().status, 404);
+        assert_eq!(control(&host).screen(None, "zzz", 10).unwrap_err().status, 404);
     }
 
     #[test]
@@ -732,8 +755,8 @@ mod tests {
         let c = control(&host);
         for id in ["s2", "s3"] {
             assert_eq!(status(c.send(None, id, "hi", None)), 403, "{id}");
-            assert_eq!(c.screen(id, 10).unwrap_err().status, 403, "{id}");
-            assert_eq!(c.wait(id, 1, 1).unwrap_err().status, 403, "{id}");
+            assert_eq!(c.screen(None, id, 10).unwrap_err().status, 403, "{id}");
+            assert_eq!(c.wait(None, id, 1, 1).unwrap_err().status, 403, "{id}");
         }
         assert!(host.writes().is_empty());
     }
@@ -860,9 +883,9 @@ mod tests {
     #[test]
     fn screen_renders_the_current_text() {
         let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
-        let text = control(&host).screen("s2", 40).unwrap();
+        let text = control(&host).screen(None, "s2", 40).unwrap();
         assert!(text.contains("› Ask Codex to do anything") && !text.contains('\x1b'), "{text}");
-        assert_eq!(control(&host).screen("s2", 1).unwrap(), "? for shortcuts");
+        assert_eq!(control(&host).screen(None, "s2", 1).unwrap(), "? for shortcuts");
     }
 
     fn snapshot_calls(host: &FakeHost) -> usize {
@@ -964,7 +987,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(60));
             h.set("s2", |f| f.run = 9);
         });
-        let result = control(&host).wait("s2", 5, 5).unwrap();
+        let result = control(&host).wait(None, "s2", 5, 5).unwrap();
         flip.join().unwrap();
         assert_eq!(result, WaitResult { ended: true, timed_out: false });
     }
@@ -974,8 +997,8 @@ mod tests {
         let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
         control(&host).send(None, "s2", "hi", Some(u64::MAX)).unwrap();
         // 타임아웃이 아주 커도 조용한 대상이면 바로 돌아오고, idle이 아주 커도 넘치지 않는다.
-        assert_eq!(control(&host).wait("s2", 5, u64::MAX).unwrap(), WaitResult { ended: false, timed_out: false });
-        assert!(control(&host).wait("s2", u64::MAX, 0).unwrap().timed_out);
+        assert_eq!(control(&host).wait(None, "s2", 5, u64::MAX).unwrap(), WaitResult { ended: false, timed_out: false });
+        assert!(control(&host).wait(None, "s2", u64::MAX, 0).unwrap().timed_out);
     }
 
     #[test]
@@ -992,6 +1015,67 @@ mod tests {
         let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN)), ("s3", Fake::codex(IDLE_SCREEN))]);
         control(&host).send(Some("s2"), "codex", "hi", None).unwrap();
         assert_eq!(host.writes()[0].0, "s3");
+    }
+
+    #[test]
+    fn kind_name_prefers_the_codex_in_the_callers_group() {
+        let g = |s: &str| Fake { group: Some("g1".into()), ..Fake::codex(s) };
+        let claude = Fake { agent: Agent::Claude, ..g("") };
+        // s1(Claude)과 s2(Codex)는 같은 묶음, s3(Codex)는 묶음 밖. 묶음 밖에 Codex가 있어도 묶음 쪽을 고른다.
+        let host = FakeHost::with(&[("s1", claude), ("s2", g(IDLE_SCREEN)), ("s3", Fake::codex(IDLE_SCREEN))]);
+        control(&host).send(Some("s1"), "codex", "검증해 줘", None).unwrap();
+        assert_eq!(host.writes()[0].0, "s2");
+    }
+
+    #[test]
+    fn kind_name_falls_back_to_all_sessions_when_the_group_has_none() {
+        let claude = Fake { agent: Agent::Claude, group: Some("g1".into()), ..Fake::codex("") };
+        let host = FakeHost::with(&[("s1", claude), ("s3", Fake::codex(IDLE_SCREEN))]);
+        control(&host).send(Some("s1"), "codex", "hi", None).unwrap();
+        assert_eq!(host.writes()[0].0, "s3");
+    }
+
+    #[test]
+    fn screen_and_wait_resolve_a_kind_name_the_same_way_as_send() {
+        let g = |s: &str| Fake { group: Some("g1".into()), ..Fake::codex(s) };
+        let claude = Fake { agent: Agent::Claude, ..g("") };
+        let host = FakeHost::with(&[("s1", claude), ("s2", g(IDLE_SCREEN)), ("s3", Fake::codex(IDLE_SCREEN))]);
+        let c = control(&host);
+        assert!(c.screen(Some("s1"), "codex", 10).is_ok(), "묶음 안 Codex 하나로 정해져야 한다");
+        assert!(c.wait(Some("s1"), "codex", 0, 0).is_ok());
+        // 묶음 없는 호출자는 둘 다 후보라 모호하다(기존 동작).
+        assert_eq!(c.screen(None, "codex", 10).unwrap_err().status, 409);
+    }
+
+    #[test]
+    fn spawn_reuses_the_callers_group_member_before_other_sessions_of_the_project() {
+        let g = |s: &str| Fake { group: Some("g1".into()), ..Fake::codex(s) };
+        let claude = Fake { agent: Agent::Claude, ..g("") };
+        // s2는 묶음 밖(목록에서 앞), s3는 묶음 안. 같은 프로젝트의 Codex 중 묶음 안 것을 쓴다.
+        let host = FakeHost::with(&[("s1", claude), ("s2", Fake::codex(IDLE_SCREEN)), ("s3", g(IDLE_SCREEN))]);
+        let info = control(&host).spawn(Some("s1"), "codex", None).unwrap();
+        assert_eq!(info.id, "s3");
+    }
+
+    #[test]
+    fn a_stopped_codex_in_the_callers_group_is_not_replaced_by_one_elsewhere() {
+        let g = |s: &str| Fake { group: Some("g1".into()), ..Fake::codex(s) };
+        let claude = Fake { agent: Agent::Claude, ..g("") };
+        let stopped = Fake { running: false, exit_code: Some(0), ..g(IDLE_SCREEN) };
+        let host = FakeHost::with(&[("s1", claude), ("s2", stopped), ("s3", Fake::codex(IDLE_SCREEN))]);
+        let err = control(&host).send(Some("s1"), "codex", "hi", None).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert!(host.writes().is_empty(), "묶음 밖 Codex에 보내지 않는다");
+    }
+
+    #[test]
+    fn two_codex_in_the_callers_group_still_ask_for_an_id() {
+        let g = |s: &str| Fake { group: Some("g1".into()), ..Fake::codex(s) };
+        let claude = Fake { agent: Agent::Claude, ..g("") };
+        let host = FakeHost::with(&[("s1", claude), ("s2", g(IDLE_SCREEN)), ("s3", g(IDLE_SCREEN)), ("s4", Fake::codex(IDLE_SCREEN))]);
+        let err = control(&host).send(Some("s1"), "codex", "hi", None).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert_eq!(err.candidates.len(), 2, "후보는 묶음 안의 것만");
     }
 
     #[test]
@@ -1013,7 +1097,7 @@ mod tests {
     fn screen_includes_history_beyond_the_visible_rows() {
         let long: String = (1..=100).map(|i| format!("줄{i}\n")).collect();
         let host = FakeHost::with(&[("s2", Fake::codex(&long))]);
-        let text = control(&host).screen("s2", 200).unwrap();
+        let text = control(&host).screen(None, "s2", 200).unwrap();
         assert!(text.starts_with("줄1\n") && text.ends_with("줄100"), "{}", &text[..20.min(text.len())]);
         assert_eq!(text.lines().count(), 100);
     }
@@ -1099,12 +1183,12 @@ mod tests {
     fn wait_returns_when_output_stops_ended_or_timed_out() {
         // 이미 조용하면 바로.
         let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
-        assert_eq!(control(&host).wait("s2", 5, 5).unwrap(), WaitResult { ended: false, timed_out: false });
+        assert_eq!(control(&host).wait(None, "s2", 5, 5).unwrap(), WaitResult { ended: false, timed_out: false });
         // 계속 출력 중이면 시간 초과.
         host.set("s2", |f| f.idle_ms = 0);
-        assert_eq!(control(&host).wait("s2", 5, 0).unwrap(), WaitResult { ended: false, timed_out: true });
+        assert_eq!(control(&host).wait(None, "s2", 5, 0).unwrap(), WaitResult { ended: false, timed_out: true });
         // 끝난 세션.
         host.set("s2", |f| f.exit_code = Some(1));
-        assert_eq!(control(&host).wait("s2", 5, 5).unwrap(), WaitResult { ended: true, timed_out: false });
+        assert_eq!(control(&host).wait(None, "s2", 5, 5).unwrap(), WaitResult { ended: true, timed_out: false });
     }
 }

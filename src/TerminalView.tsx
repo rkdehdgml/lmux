@@ -5,10 +5,11 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { landFocus } from "./focus";
+import { terminalOptions } from "./fonts";
 import { clipboardAction, isImageOnlyPaste, isTerminalReply } from "./keys";
 import { latestOnly } from "./serial";
+import { getTerminalPrefs, subscribeTerminalPrefs } from "./terminalPrefs";
 
-const FONT = '"JetBrains Mono Variable", "D2Coding", "Malgun Gothic", monospace';
 const ACK_EVERY = 256 * 1024;
 // 화면(viewer) 번호는 웹뷰를 새로 고쳐도 겹치지 않아야 한다.
 let viewerSeq = Date.now();
@@ -53,15 +54,23 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
     let disposed = false;
     let onPaste: ((e: ClipboardEvent) => void) | undefined;
     let observer: ResizeObserver | undefined;
+    let stopPrefs: (() => void) | undefined;
     let frame = 0;
     const report = (error: unknown) => {
       if (!disposed) setNotice(String(error));
     };
 
+    // 설정 화면에서 고른 글꼴·크기·줄 간격·커서 모양.
+    const look = terminalOptions(getTerminalPrefs());
+    const loadFont = (o: { fontSize: number; fontFamily: string }) =>
+      document.fonts.load(`${o.fontSize}px ${o.fontFamily}`).catch(() => {});
+    // 설정을 저장하면 열려 있는 터미널도 바로 바뀐다. 처음 글꼴을 부르는 동안의 변경도 놓치지 않도록
+    // 터미널을 만들자마자 구독하고, 글꼴이 준비된 뒤에 옵션을 바꿔야 글자 크기를 정확히 잰다.
+    // 글꼴 파일은 도착 순서가 뒤바뀔 수 있어 가장 나중 요청만 반영한다.
+    let opened = false;
+    let applySeq = 0;
     const term = new Terminal({
-      fontFamily: FONT,
-      fontSize: 13,
-      lineHeight: 1.25,
+      ...look,
       cursorBlink: true,
       scrollback: 10_000,
       windowsPty: { backend: "conpty", buildNumber: osBuild },
@@ -74,6 +83,15 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    stopPrefs = subscribeTerminalPrefs(() => {
+      const mine = ++applySeq;
+      const next = terminalOptions(getTerminalPrefs());
+      void loadFont(next).then(() => {
+        if (disposed || mine !== applySeq) return;
+        Object.assign(term.options, next);
+        if (opened) fit.fit(); // 칸 수가 바뀌면 onResize가 셸에 알린다
+      });
+    });
     term.attachCustomKeyEventHandler((e) => {
       const action = clipboardAction(e, term.hasSelection());
       if (action === "copy") {
@@ -89,9 +107,10 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
     });
 
     const start = async () => {
-      await document.fonts.load(`13px "JetBrains Mono Variable"`).catch(() => {});
+      await loadFont(look);
       if (disposed) return;
       term.open(el);
+      opened = true;
       try {
         const webgl = new WebglAddon();
         webgl.onContextLoss(() => webgl.dispose());
@@ -108,6 +127,8 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
             if (!disposed) setResizeNotice(String(error));
           },
         );
+      // 처음 크기를 보내는 동안 글꼴이 바뀌어 칸 수가 달라져도 놓치지 않도록 알림을 먼저 연결한다.
+      term.onResize(({ cols, rows }) => void resize({ cols, rows }));
       // 크기 맞추기에 실패해도 출력은 이어서 받는다.
       await resize({ cols: term.cols, rows: term.rows });
 
@@ -160,7 +181,6 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
         send("\x1bv", false);
       };
       el.addEventListener("paste", onPaste, true);
-      term.onResize(({ cols, rows }) => void resize({ cols, rows }));
       const info = await invoke<{ run: number; exit_code: number | null }>("session_attach", {
         id: sessionId,
         viewer,
@@ -184,6 +204,7 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
 
     return () => {
       disposed = true;
+      stopPrefs?.();
       if (onPaste) el.removeEventListener("paste", onPaste, true);
       observer?.disconnect();
       cancelAnimationFrame(frame);

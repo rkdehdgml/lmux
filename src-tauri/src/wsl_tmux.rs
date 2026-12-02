@@ -1,0 +1,704 @@
+//! WSL 세션을 tmux pane에 1:1로 매단다. `wsl.exe --exec tmux …`로 tmux를 조작하고,
+//! pane의 입출력은 `pipe-pane -IO` + socat 소켓으로 Lmux의 ConPTY와 이어 준다.
+//!
+//! pane은 `pane_id`(`%N`)로만 가리킨다. `pane_index`는 pane을 닫으면 다시 매겨져
+//! 엉뚱한 pane을 가리킬 수 있다(2026-12-02 실측).
+
+use std::io::{Read, Write};
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const TIMEOUT: Duration = Duration::from_secs(10);
+/// tmux 창의 기본 크기. Lmux 패널 크기는 `resize_pane`으로 맞춘다.
+const COLS: u16 = 220;
+const ROWS: u16 = 50;
+
+/// 같은 프로젝트의 pane 만들기가 겹쳐 `new-session`이 두 번 실행되는 것을 막는다.
+static CREATE: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SplitDir {
+    Horizontal,
+    Vertical,
+}
+
+/// tmux 세션 이름. 배포판 이름의 공백·점 등은 `-`로 바꾼다(tmux 세션 이름에 `.`·`:`는 쓸 수 없다).
+pub fn session_name(project_id: &str, distro: &str) -> String {
+    format!("lmux-{}-{}", slug(project_id), slug(distro))
+}
+
+/// pipe-pane 중계 소켓(WSL 경로). 세션 id 기준이라 pane이 다시 만들어져도 같다.
+pub fn sock_path(project_id: &str, session_id: &str) -> String {
+    format!("/tmp/lmux/{}/{}.sock", slug(project_id), slug(session_id))
+}
+
+fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars().flat_map(char::to_lowercase) {
+        let c = if c.is_ascii_alphanumeric() || c == '_' { c } else { '-' };
+        if c != '-' || !out.ends_with('-') {
+            out.push(c);
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// `if-shell -F`의 조건: 이 pane의 소유 표시가 `owner`와 같다.
+fn kill_condition(owner: &str) -> String {
+    format!("#{{==:#{{@lmux}},{owner}}}")
+}
+
+/// 크기를 바꿀 때의 조건: 이 pane이 프로젝트의 tmux 세션 `name` 안에 있고 소유 표시가 `owner`와 같다
+/// (이름은 영문·숫자·`-`만 쓰는 꼴). 같은 프로젝트에서 번호가 재사용돼도 다른 세션의 pane은 건드리지 않는다.
+fn resize_condition(name: &str, owner: &str) -> String {
+    format!("#{{&&:#{{==:#{{session_name}},{name}}},#{{==:#{{@lmux}},{owner}}}}}")
+}
+
+/// 소유 표시로 쓰는 Lmux 세션 id. tmux 명령 인수에 들어가므로 영문·숫자·`-`·`_`만 받는다.
+fn valid_owner(owner: &str) -> bool {
+    !owner.is_empty() && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// `display-message '#{pane_id} #{pane_dead} #{@lmux}'`의 출력이 살아 있는 이 pane과 이 소유자를 가리키는지.
+/// 사용자의 tmux 설정(`remain-on-exit`)으로 남은 죽은 pane은 쓰지 않는다.
+fn owned_by(output: &str, pane_id: &str, owner: &str) -> bool {
+    let mut parts = output.split_whitespace();
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(id), Some("0"), Some(tag), None) if id == pane_id && tag == owner)
+}
+
+/// `%12` 꼴만 받는다. 명령 인수에 그대로 들어가므로 다른 글자는 거절한다.
+fn valid_pane_id(id: &str) -> Result<(), String> {
+    match id.strip_prefix('%') {
+        Some(n) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => Ok(()),
+        _ => Err(format!("tmux pane 번호가 올바르지 않아요: {id}")),
+    }
+}
+
+/// tmux는 `-c` 값을 포맷으로 해석한다(`#{…}`, `#(명령)`). 폴더 이름의 `#`이 해석되지 않게 `##`로 쓴다(`#[`는 제외).
+fn tmux_literal(text: &str) -> String {
+    // `#`이 이어진 덩어리마다 본다. `[` 바로 앞의 덩어리는 포맷 해석이 스타일 표지로 그대로 남기므로(실측)
+    // 그대로 두고, 그 밖의 `#`은 `##`가 `#` 하나로 바뀌므로 두 배로 쓴다.
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 4);
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '#' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && chars[i] == '#' {
+            i += 1;
+        }
+        let run = i - start;
+        let times = if chars.get(i) == Some(&'[') { run } else { run * 2 };
+        out.extend(std::iter::repeat_n('#', times));
+    }
+    out
+}
+
+fn new_session_args(name: &str, workdir: &str) -> Vec<String> {
+    let mut a: Vec<String> = ["new-session", "-d", "-s", name, "-x"].map(String::from).into();
+    a.extend([COLS.to_string(), "-y".into(), ROWS.to_string(), "-c".into(), tmux_literal(workdir)]);
+    a.extend(["-P", "-F", "#{pane_id}"].map(String::from));
+    a
+}
+
+/// Lmux 패널마다 크기가 다르므로 pane을 나누지 않고 tmux 창을 하나씩 따로 만든다(같은 창에서 나누면
+/// pane끼리 높이·너비를 빼앗아 한쪽이 3행으로 눌린다).
+fn split_args(name: &str, workdir: &str, _dir: SplitDir) -> Vec<String> {
+    ["new-window", "-d", "-t", name, "-c", &tmux_literal(workdir), "-P", "-F", "#{pane_id}"]
+        .map(String::from)
+        .into()
+}
+
+fn pipe_args(pane_id: &str, sock: &str) -> Vec<String> {
+    // fork: 클라이언트(Lmux)가 끊겨도 listener가 남아 다시 붙을 수 있다.
+    let relay = format!("socat UNIX-LISTEN:{sock},reuseaddr,fork -");
+    ["pipe-pane", "-IO", "-t", pane_id, &relay].map(String::from).into()
+}
+
+fn load_buffer_args(buffer: &str) -> Vec<String> {
+    ["load-buffer", "-b", buffer, "-"].map(String::from).into()
+}
+
+fn paste_buffer_args(buffer: &str, pane_id: &str) -> Vec<String> {
+    ["paste-buffer", "-d", "-b", buffer, "-t", pane_id].map(String::from).into()
+}
+
+/// `wsl.exe -d <배포판> --exec <program> <args…>`를 창 없이 실행하고 표준 출력을 돌려준다.
+fn exec(distro: &str, program: &str, args: &[String], input: Option<&[u8]>) -> Result<String, String> {
+    let mut command = Command::new(crate::shell::system32("wsl.exe"));
+    command
+        .args(["-d", distro, "--exec", program])
+        .args(args)
+        .env_remove("WSL_UTF8")
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = command.spawn().map_err(|e| format!("wsl.exe를 실행하지 못했어요: {e}"))?;
+    if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
+        let _ = stdin.write_all(data);
+    }
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < TIMEOUT => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{program} 응답이 없어요"));
+            }
+        }
+    };
+    let mut out = String::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        let _ = pipe.read_to_string(&mut out);
+    }
+    if status.success() {
+        return Ok(out);
+    }
+    let mut err = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_string(&mut err);
+    }
+    Err(format!("{program} 실패: {}", err.trim()))
+}
+
+fn tmux(distro: &str, args: &[String], input: Option<&[u8]>) -> Result<String, String> {
+    exec(distro, "tmux", args, input)
+}
+
+/// tmux와 socat이 WSL 배포판에 있는지 본다.
+pub fn check_tools(distro: &str) -> Result<(), String> {
+    for tool in ["tmux", "socat"] {
+        let probe = ["-c".to_string(), format!("command -v {tool}")];
+        if exec(distro, "sh", &probe, None).is_err() {
+            return Err(format!(
+                "WSL {distro}에 {tool}이 없어요. `sudo apt install tmux socat`으로 설치해 주세요"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 프로젝트의 tmux 세션에 pane을 하나 만들고 그 `pane_id`를 돌려준다.
+/// 세션이 없으면 세션을 만들고(그 첫 pane), 있으면 `split`으로 나눈다.
+pub fn create_pane(distro: &str, name: &str, workdir: &str, split: SplitDir, owner: &str) -> Result<String, String> {
+    if !valid_owner(owner) {
+        return Err(format!("세션 번호가 올바르지 않아요: {owner}"));
+    }
+    // tmux는 인수 끝의 `;`를 명령 구분자로 처리해 `-c <폴더>`가 깨진다.
+    if workdir.ends_with(';') {
+        return Err(format!("폴더 이름이 ;로 끝나면 WSL tmux에서 쓸 수 없어요: {workdir}"));
+    }
+    // tmux는 폴더로 옮기지 못하면 오류 없이 홈이나 /에서 셸을 연다. 그 셸에 에이전트 명령이 들어가지 않게 먼저 본다.
+    let check = ["-c".to_string(), "test -d \"$1\" && test -x \"$1\"".to_string(), "sh".to_string(), workdir.to_string()];
+    exec(distro, "sh", &check, None).map_err(|_| format!("WSL에서 프로젝트 폴더를 열 수 없어요: {workdir}"))?;
+    // 잠금은 세션 확인과 pane 할당 구간만 잡는다(느릴 수 있는 폴더 확인은 밖에서 한다).
+    let id = {
+        let _guard = CREATE.lock().unwrap_or_else(|e| e.into_inner());
+        let exists = tmux(distro, &["has-session".into(), "-t".into(), format!("={name}")], None).is_ok();
+        let id = if exists {
+            tmux(distro, &split_args(&format!("={name}:"), workdir, split), None)?
+        } else {
+            let id = tmux(distro, &new_session_args(name, workdir), None)?;
+            // 상태줄이 pane 높이를 1행 가져간다.
+            let off = ["set-option".into(), "-t".into(), format!("={name}:"), "status".into(), "off".into()];
+            if let Err(e) = tmux(distro, &off, None) {
+                // 호출자가 pane 번호를 받기 전에 끝나므로 방금 만든 세션을 여기서 정리한다.
+                let _ = tmux(distro, &["kill-session".into(), "-t".into(), format!("={name}")], None);
+                return Err(e);
+            }
+            id
+        };
+        let id = id.trim().to_string();
+        valid_pane_id(&id)?;
+        // 소유 표시: 이 pane은 이 Lmux 세션의 것이다.
+        if let Err(e) = tmux(distro, &["set-option", "-p", "-t", &id, "@lmux", owner].map(String::from), None) {
+            // 표시 없는 pane은 아무도 지우지 못하니 바로 닫는다.
+            let _ = tmux(distro, &["kill-pane".into(), "-t".into(), id.clone()], None);
+            return Err(e);
+        }
+        id
+    };
+    // 폴더로 옮기지 못하면 tmux는 오류 없이 홈이나 /에서 셸을 연다(확인한 뒤 폴더가 사라진 경우). 그 셸에는 명령을 보내지 않는다.
+    if !starts_in(distro, &id, workdir) {
+        let _ = tmux(distro, &["kill-pane".into(), "-t".into(), id.clone()], None);
+        return Err(format!("WSL에서 프로젝트 폴더로 옮기지 못했어요: {workdir}"));
+    }
+    Ok(id)
+}
+
+/// pane의 입출력을 `sock`으로 중계하게 건다. 여러 번 불러도 된다(이전 중계는 교체된다).
+pub fn arm_relay(distro: &str, pane_id: &str, sock: &str) -> Result<(), String> {
+    valid_pane_id(pane_id)?;
+    let dir = sock.rsplit_once('/').map_or("/tmp", |(d, _)| d);
+    // 이전 실행이 남긴 소켓 파일이 있으면 listener가 `Address already in use`로 실패한다.
+    // fork한 listener는 pipe가 닫혀도 남는다. 이전 것을 끝낸다(`[U]`는 이 명령 줄 자신이 걸리지 않게 하는 꼴).
+    let prepare = ["-c".to_string(), format!("pkill -f '[U]NIX-LISTEN:{sock},'; mkdir -p '{dir}' && rm -f '{sock}'")];
+    exec(distro, "sh", &prepare, None)?;
+    tmux(distro, &pipe_args(pane_id, sock), None).map(|_| ())
+}
+
+/// pane의 셸이 실제로 `workdir`에서 시작했는지(심볼릭 링크는 실제 경로로 비교). 셸이 막 떠서 아직 옮기는 중일 수
+/// 있어 3초까지 기다리며 본다. 두 경로를 각각 열 수 있고(`cd`·`pwd -P` 성공) 비어 있지 않을 때만 같다고 본다.
+fn starts_in(distro: &str, pane_id: &str, workdir: &str) -> bool {
+    const SAME: &str = "a=$(cd -- \"$1\" 2>/dev/null && pwd -P) && b=$(cd -- \"$2\" 2>/dev/null && pwd -P) && [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]";
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let args = ["display-message", "-p", "-t", pane_id, "#{pane_current_path}"].map(String::from);
+        let Ok(path) = tmux(distro, &args, None) else { return false };
+        // 폴더 이름 끝의 공백까지 보존하려고 줄 끝의 개행만 뗀다.
+        let path = path.trim_end_matches(['\n', '\r']).to_string();
+        let check = ["-c".to_string(), SAME.to_string(), "sh".to_string(), workdir.to_string(), path];
+        if exec(distro, "sh", &check, None).is_ok() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 이 pane이 살아 있고 이 Lmux 세션의 것인지. tmux 서버가 다시 시작되면 pane 번호가 재사용되므로
+/// 번호만으로는 알 수 없다(소유 표시 `@lmux`를 본다).
+pub fn pane_alive(distro: &str, pane_id: &str, owner: &str) -> bool {
+    valid_pane_id(pane_id).is_ok()
+        && valid_owner(owner)
+        && tmux(
+            distro,
+            &["display-message", "-p", "-t", pane_id, "#{pane_id} #{pane_dead} #{@lmux}"].map(String::from),
+            None,
+        )
+        .is_ok_and(|out| owned_by(&out, pane_id, owner))
+}
+
+/// pane을 닫고 중계 소켓을 지운다. 그 세션의 마지막 pane이면 tmux 세션도 사라진다.
+/// 이 Lmux 세션의 pane이 아니면(이미 사라졌거나 번호가 재사용됨) pane은 건드리지 않는다.
+pub fn remove_pane(distro: &str, pane_id: &str, sock: &str, owner: &str) -> Result<(), String> {
+    valid_pane_id(pane_id)?;
+    if !valid_owner(owner) {
+        return Err(format!("세션 번호가 올바르지 않아요: {owner}"));
+    }
+    // 소유자 확인과 닫기를 tmux 서버 안에서 한 번에 한다(확인한 뒤 서버가 다시 시작돼 번호가 재사용되어도
+    // 남의 pane을 닫지 않는다). 죽은 채 남은 자기 pane(`remain-on-exit`)도 닫는다.
+    let args = ["if-shell", "-F", "-t", pane_id, &kill_condition(owner), &format!("kill-pane -t {pane_id}")].map(String::from);
+    let result = match tmux(distro, &args, None) {
+        Err(e) if e.contains("can't find") => Ok(()), // 이미 없다
+        other => other.map(|_| ()),
+    };
+    let cleanup = ["-c".to_string(), format!("pkill -f '[U]NIX-LISTEN:{sock},'; rm -f '{sock}'")];
+    let _ = exec(distro, "sh", &cleanup, None);
+    result
+}
+
+/// pane의 크기를 Lmux 패널에 맞춘다. pane마다 tmux 창이 따로라 서로 영향을 주지 않는다.
+pub fn resize_pane(distro: &str, session_name: &str, pane_id: &str, owner: &str, cols: u16, rows: u16) -> Result<(), String> {
+    valid_pane_id(pane_id)?;
+    if !valid_owner(owner) {
+        return Err(format!("세션 번호가 올바르지 않아요: {owner}"));
+    }
+    // pane마다 창이 따로라 창 크기를 그대로 맞춘다. 예약한 뒤 tmux 서버가 다시 시작돼 같은 번호를 다른
+    // 프로젝트가 받았을 수 있으니, 그 pane이 이 프로젝트의 tmux 세션 것일 때만 바꾼다(서버 안에서 한 번에).
+    let (c, r) = (cols.to_string(), rows.to_string());
+    let args = ["if-shell", "-F", "-t", pane_id, &resize_condition(session_name, owner), &format!("resize-window -t {pane_id} -x {c} -y {r}")];
+    tmux(distro, &args.map(String::from), None).map(|_| ())
+}
+
+/// 마지막 크기 요청의 순번(세션·pane별). 적용한 크기는 기억하지 않는다: 같은 tmux 창의 다른 pane이 창 너비를 바꿀 수
+/// 있어 "이미 적용했다"는 기록이 틀릴 수 있다. 같은 크기를 다시 적용하는 비용은 호출 한 번이다.
+static SIZES: Mutex<Option<std::collections::HashMap<String, u64>>> = Mutex::new(None);
+static RESIZE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 크기 적용을 세션마다 한 번에 하나씩 하는 잠금(한 배포판의 느린 호출이 다른 세션을 막지 않게 전역으로 쓰지 않는다).
+fn apply_lock_for(key: &str) -> std::sync::Arc<Mutex<()>> {
+    static LOCKS: Mutex<Vec<(String, std::sync::Arc<Mutex<()>>)>> = Mutex::new(Vec::new());
+    let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, lock)) = locks.iter().find(|(k, _)| k == key) {
+        return lock.clone();
+    }
+    let lock = std::sync::Arc::new(Mutex::new(()));
+    locks.push((key.to_string(), lock.clone()));
+    lock
+}
+
+/// pane이 다시 만들어졌으니 그 세션의 이전 크기 요청 기록을 지운다.
+pub fn forget_sizes(key: &str) {
+    let prefix = format!("{key}/");
+    if let Some(map) = SIZES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.retain(|k, _| !k.starts_with(&prefix));
+    }
+}
+
+/// 끝까지 기다린 뒤 마지막 요청(순번이 같은 것)일 때만 적용한다. 크기가 같아도 순번으로 가려야
+/// 100 → 120 → 100열처럼 몰린 요청이 한 번만 적용된다.
+fn should_apply(latest_seq: u64, my_seq: u64) -> bool {
+    latest_seq == my_seq
+}
+
+/// 크기 변경을 모아서(200ms) 마지막 크기만 적용한다. 호출한 스레드는 기다리지 않는다.
+pub fn resize_soon(key: &str, distro: String, session_name: String, pane_id: String, owner: String, cols: u16, rows: u16) {
+    let key = format!("{key}/{pane_id}"); // pane이 다시 만들어지면 이전 기록과 섞이지 않는다
+    // 순번 발급과 기록을 같은 잠금 안에서 한다(순번 1이 늦게 기록되어 순번 2를 덮어쓰는 일을 막는다).
+    let seq = {
+        let mut sizes = SIZES.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = RESIZE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        sizes.get_or_insert_with(Default::default).insert(key.clone(), seq);
+        seq
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        // WSL 호출을 한 번에 하나씩 한다. 앞의 호출이 느려도 뒤 요청이 끝난 뒤에 앞의 것이 덮어쓰지 못한다.
+        // 같은 tmux 창을 바꾸는 호출(창 너비는 pane들이 공유한다)끼리 한 줄로 세운다.
+        let serial = apply_lock_for(&format!("{distro}/{session_name}"));
+        let _serial = serial.lock().unwrap_or_else(|e| e.into_inner());
+        let latest = SIZES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).copied());
+        if latest.is_some_and(|latest| should_apply(latest, seq)) {
+            let _ = resize_pane(&distro, &session_name, &pane_id, &owner, cols, rows);
+        }
+    });
+}
+
+/// 세션의 pane 번호(`%N`) 목록.
+pub fn list_panes(distro: &str, session_name: &str) -> Result<Vec<String>, String> {
+    let args = ["list-panes", "-s", "-t", &format!("={session_name}:"), "-F", "#{pane_id}"].map(String::from);
+    Ok(parse_pane_list(&tmux(distro, &args, None)?))
+}
+
+fn parse_pane_list(output: &str) -> Vec<String> {
+    output.lines().map(str::trim).filter(|l| valid_pane_id(l).is_ok()).map(String::from).collect()
+}
+
+/// 중계에 새로 붙은 화면을 다시 그리게 한다. 중계는 새로 나오는 출력만 전달하므로 그대로 두면 비어 보인다.
+/// 셸이면 Ctrl+L(프롬프트를 다시 그림), 그 밖의 프로그램(TUI)이면 SIGWINCH를 보낸다.
+pub fn refresh(distro: &str, pane_id: &str) -> Result<(), String> {
+    valid_pane_id(pane_id)?;
+    let current = tmux(
+        distro,
+        &["display-message", "-p", "-t", pane_id, "#{pane_current_command}"].map(String::from),
+        None,
+    )?;
+    if is_shell(current.trim()) {
+        return tmux(distro, &["send-keys", "-t", pane_id, "C-l"].map(String::from), None).map(|_| ());
+    }
+    let script = format!(
+        "tty=$(tmux display-message -p -t {pane_id} '#{{pane_tty}}'); pkill -WINCH -t \"${{tty#/dev/}}\""
+    );
+    exec(distro, "sh", &["-c".to_string(), script], None).map(|_| ())
+}
+
+fn is_shell(command: &str) -> bool {
+    matches!(command, "bash" | "zsh" | "sh" | "dash" | "fish" | "ash" | "ksh")
+}
+
+/// pane의 셸에 한 줄을 입력하고 Enter를 누른다. 글은 표준 입력으로 넘겨 인수 인용과 끝의 `;` 문제를 피한다.
+pub fn type_command(distro: &str, pane_id: &str, text: &str) -> Result<(), String> {
+    valid_pane_id(pane_id)?;
+    let buffer = format!("lmux{}", &pane_id[1..]);
+    tmux(distro, &load_buffer_args(&buffer), Some(text.as_bytes()))?;
+    tmux(distro, &paste_buffer_args(&buffer, pane_id), None)?;
+    tmux(distro, &["send-keys".into(), "-t".into(), pane_id.into(), "Enter".into()], None).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_name_slugifies_the_distro() {
+        assert_eq!(session_name("proj1", "Ubuntu"), "lmux-proj1-ubuntu");
+        assert_eq!(session_name("p", "Ubuntu 22.04"), "lmux-p-ubuntu-22-04");
+        assert_eq!(session_name("p", "한글 배포판"), "lmux-p-");
+    }
+
+    #[test]
+    fn sock_path_is_per_project_and_lmux_session() {
+        assert_eq!(sock_path("p1", "s7"), "/tmp/lmux/p1/s7.sock");
+        assert_eq!(sock_path("../x", "a b"), "/tmp/lmux/x/a-b.sock", "경로를 벗어나는 글자는 걸러진다");
+    }
+
+    #[test]
+    fn only_percent_numbers_are_accepted_as_pane_ids() {
+        assert!(valid_pane_id("%0").is_ok());
+        assert!(valid_pane_id("%123").is_ok());
+        for bad in ["", "%", "3", "%1;kill-server", "%a", "lmux:0.1", "%1 -x"] {
+            assert!(valid_pane_id(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_new_session_is_detached_and_reports_its_first_pane() {
+        let a = new_session_args("lmux-p-ubuntu", "/home/u/proj");
+        for flag in ["-d", "-P"] {
+            assert!(a.iter().any(|x| x == flag), "{flag}");
+        }
+        assert!(a.windows(2).any(|w| w[0] == "-F" && w[1] == "#{pane_id}"));
+        assert!(a.windows(2).any(|w| w[0] == "-c" && w[1] == "/home/u/proj"));
+    }
+
+    #[test]
+    fn splitting_adds_a_pane_and_reports_its_id() {
+        let v = split_args("=lmux-p", "/w", SplitDir::Vertical);
+        assert_eq!(v[0], "new-window");
+        assert!(v.contains(&"-d".to_string()));
+        assert!(v.windows(2).any(|w| w[0] == "-F" && w[1] == "#{pane_id}"));
+    }
+
+    #[test]
+    fn resizing_only_touches_a_pane_of_this_projects_tmux_session() {
+        assert_eq!(
+            resize_condition("lmux-7cdf637d-p1-ubuntu", "ab12cd34-s7"),
+            "#{&&:#{==:#{session_name},lmux-7cdf637d-p1-ubuntu},#{==:#{@lmux},ab12cd34-s7}}"
+        );
+    }
+
+    #[test]
+    fn the_relay_listens_on_the_socket_and_survives_reconnects() {
+        let a = pipe_args("%4", "/tmp/lmux/p/s1.sock");
+        assert_eq!(&a[..4], ["pipe-pane", "-IO", "-t", "%4"]);
+        assert_eq!(a[4], "socat UNIX-LISTEN:/tmp/lmux/p/s1.sock,reuseaddr,fork -");
+    }
+
+    /// 실제 WSL Ubuntu(tmux·socat 필요)에서 pane을 만들고 입력·중계·삭제를 해 본다.
+    /// 평소 `cargo test`에서는 건너뛴다: `cargo test wsl_tmux -- --ignored`
+    #[test]
+    #[ignore = "실제 WSL Ubuntu 필요"]
+    fn real_wsl_pane_lifecycle() {
+        let distro = "Ubuntu";
+        check_tools(distro).unwrap();
+        let name = format!("lmux-e2e-{}", std::process::id());
+        let sock = format!("/tmp/lmux/e2e-{}/s1.sock", std::process::id());
+        let a = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "sa").unwrap();
+        let b = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "sb").unwrap();
+        assert_ne!(a, b);
+        assert!(pane_alive(distro, &a, "sa") && pane_alive(distro, &b, "sb"));
+        assert!(!pane_alive(distro, &a, "sb"), "다른 세션의 소유 표시");
+        assert_eq!(list_panes(distro, &name).unwrap(), [a.clone(), b.clone()]);
+        resize_pane(distro, &name, &a, "sa", 100, 30).unwrap();
+        resize_pane(distro, &name, &b, "sb", 80, 20).unwrap();
+        let size_a = tmux(distro, &["display-message", "-p", "-t", &a, "#{pane_width}"].map(String::from), None).unwrap();
+        resize_pane(distro, &name, &a, "sb", 50, 10).unwrap(); // 소유자가 다르면 건드리지 않는다
+        let after = tmux(distro, &["display-message", "-p", "-t", &a, "#{pane_width}"].map(String::from), None).unwrap();
+        assert_eq!(size_a, after, "다른 세션의 소유 표시로는 크기를 바꾸지 못한다");
+        let size = |p: &str| tmux(distro, &["display-message", "-p", "-t", p, "#{pane_width}x#{pane_height}"].map(String::from), None).unwrap();
+        assert_ne!(size(&a).trim(), size(&b).trim(), "pane마다 크기가 따로여야 한다");
+        assert!(size(&b).trim().ends_with("x19") || size(&b).trim().ends_with("x20"), "{}", size(&b));
+        refresh(distro, &a).unwrap();
+        arm_relay(distro, &a, &sock).unwrap();
+        let listeners = |sock: &str| -> usize {
+            let script = ["-c".to_string(), format!("pgrep -fc '[U]NIX-LISTEN:{sock},' || true")];
+            exec(distro, "sh", &script, None).unwrap().trim().parse().unwrap()
+        };
+        let one_relay = listeners(&sock);
+        assert!(one_relay > 0, "중계가 떠 있어야 한다");
+        arm_relay(distro, &a, &sock).unwrap(); // 다시 걸어도 된다
+        assert_eq!(listeners(&sock), one_relay, "이전 listener가 남아 쌓이면 안 된다");
+        // 위험한 글(따옴표·한글·끝의 `;`·여러 줄)이 그대로 입력되는지
+        let text = "echo 'it\"s' 한글 && echo end;\necho second";
+        type_command(distro, &a, text).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        let shown = tmux(distro, &["capture-pane".into(), "-p".into(), "-t".into(), a.clone()], None).unwrap();
+        assert!(shown.contains("한글") && shown.contains("second"), "{shown}");
+        // 가운데 pane을 닫아도 다른 pane의 id는 그대로다
+        remove_pane(distro, &b, &sock, "sa").unwrap(); // 남의 pane은 닫지 않는다
+        assert!(pane_alive(distro, &b, "sb"));
+        remove_pane(distro, &a, &sock, "sa").unwrap();
+        assert!(!pane_alive(distro, &a, "sa") && pane_alive(distro, &b, "sb"));
+        remove_pane(distro, &b, &sock, "sb").unwrap(); // 마지막 pane이면 세션도 사라진다
+        assert_eq!(listeners(&sock), 0, "pane을 지우면 listener도 끝난다");
+        assert!(tmux(distro, &["has-session".into(), "-t".into(), format!("={name}")], None).is_err());
+    }
+
+    /// 실제 ConPTY → wsl.exe → socat → tmux pane 전체 경로. 입력과 출력이 모두 오가고,
+    /// Lmux 쪽 연결이 끊겼다가 다시 붙어도 같은 pane에서 이어지는지 본다.
+    #[test]
+    #[ignore = "실제 WSL Ubuntu 필요"]
+    fn real_conpty_relay_round_trip_and_reconnect() {
+        use portable_pty::{PtySize, native_pty_system};
+        let distro = "Ubuntu";
+        let id = std::process::id();
+        let name = format!("lmux-e2e-rt-{id}");
+        let sock = format!("/tmp/lmux/e2e-rt-{id}/s1.sock");
+        let pane = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "s1").unwrap();
+        arm_relay(distro, &pane, &sock).unwrap();
+
+        let connect = || {
+            let pty = native_pty_system()
+                .openpty(PtySize { rows: 30, cols: 100, pixel_width: 0, pixel_height: 0 })
+                .unwrap();
+            let child = pty.slave.spawn_command(crate::shell::wsl_socat_proxy(distro, &sock).unwrap()).unwrap();
+            let out = std::sync::Arc::new(Mutex::new(String::new()));
+            let writer = std::sync::Arc::new(Mutex::new(pty.master.take_writer().unwrap()));
+            let mut reader = pty.master.try_clone_reader().unwrap();
+            let (sink, reply) = (out.clone(), writer.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    // ConPTY는 시작할 때 커서 위치를 묻고 답을 기다린다(xterm.js가 하는 일).
+                    if text.contains("\x1b[6n") {
+                        let _ = reply.lock().unwrap().write_all(b"\x1b[1;1R");
+                    }
+                    sink.lock().unwrap().push_str(&text);
+                }
+            });
+            (pty, child, out, writer)
+        };
+        let wait_for = |out: &std::sync::Arc<Mutex<String>>, needle: &str| {
+            for _ in 0..80 {
+                if out.lock().unwrap().contains(needle) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("{needle} 가 나타나지 않았어요: {:?}", out.lock().unwrap());
+        };
+
+        let (pty, mut child, out, writer) = connect();
+        // pane 쪽에서 입력한 것이 Lmux로 나온다(계산 결과 42는 입력한 글에는 없다).
+        type_command(distro, &pane, "echo RT-$((6*7))").unwrap();
+        wait_for(&out, "RT-42");
+        // Lmux 쪽에서 입력한 것이 pane으로 들어간다.
+        writer.lock().unwrap().write_all(b"echo IN-$((5*5))\r").unwrap();
+        wait_for(&out, "IN-25");
+
+        // Lmux 연결이 끊겨도 pane은 살아 있고, 다시 붙으면 이어진다.
+        drop(writer);
+        let _ = child.kill();
+        drop(pty);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(pane_alive(distro, &pane, "s1"));
+        let (pty2, mut child2, out2, writer2) = connect();
+        std::thread::sleep(Duration::from_millis(700));
+        writer2.lock().unwrap().write_all(b"echo AGAIN-$((7*7))\r").unwrap();
+        wait_for(&out2, "AGAIN-49");
+        let _ = child2.kill();
+        drop(pty2);
+        remove_pane(distro, &pane, &sock, "s1").unwrap();
+    }
+
+    #[test]
+    fn size_records_are_dropped_when_a_pane_is_recreated() {
+        // 같은 %N·같은 크기로 pane을 다시 만들면 이전 기록 때문에 첫 크기가 건너뛰어지면 안 된다.
+        SIZES.lock().unwrap().get_or_insert_with(Default::default).insert("sx/%0".into(), 1);
+        SIZES.lock().unwrap().get_or_insert_with(Default::default).insert("sy/%0".into(), 2);
+        forget_sizes("sx");
+        let map = SIZES.lock().unwrap();
+        let map = map.as_ref().unwrap();
+        assert!(!map.contains_key("sx/%0") && map.contains_key("sy/%0"));
+    }
+
+    #[test]
+    fn the_kill_condition_checks_the_owner_inside_the_tmux_server() {
+        assert_eq!(kill_condition("ab12cd34-s7"), "#{==:#{@lmux},ab12cd34-s7}");
+    }
+
+    #[test]
+    #[ignore = "실제 WSL Ubuntu 필요"]
+    fn real_odd_folder_names_stay_literal_and_nothing_runs() {
+        let distro = "Ubuntu";
+        let id = std::process::id();
+        let base = format!("/tmp/lmux-odd-{id}");
+        let names = [
+            format!("{base}/a#(touch /tmp/lmux-pwn-{id})b"),
+            format!("{base}/c#{{pane_id}} 한글"),
+            format!("{base}/d#[fg=red]e"),
+            format!("{base}/f##[g"),
+            format!("{base}/h#,i#j#"),
+        ];
+        exec(distro, "sh", &["-c".to_string(), format!("rm -f /tmp/lmux-pwn-{id}")], None).unwrap();
+        let name = format!("lmux-e2e-odd-{id}");
+        // 기준 pane을 남겨 두면 아래 pane들은 모두 `split-window` 경로로 만들어진다.
+        let keep = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "keep").unwrap();
+        let missing = create_pane(distro, &name, &format!("{base}/없는폴더"), SplitDir::Vertical, "kx");
+        assert!(missing.is_err(), "없는 폴더는 홈에서 열지 않고 오류로 알린다");
+        for (i, dir) in names.iter().enumerate() {
+            exec(distro, "mkdir", &["-p".into(), dir.clone()], None).unwrap();
+            let owner = format!("so{i}");
+            let pane = create_pane(distro, &name, dir, SplitDir::Vertical, &owner).unwrap();
+            let args = ["display-message", "-p", "-t", &pane, "#{pane_current_path}"].map(String::from);
+            assert_eq!(tmux(distro, &args, None).unwrap().trim(), dir, "시작 폴더가 달라졌다");
+            assert!(!starts_in(distro, &pane, "/etc"), "다른 폴더를 같다고 하면 안 된다");
+            assert!(!starts_in(distro, &pane, "/없는/폴더"), "열 수 없는 폴더를 같다고 하면 안 된다");
+            remove_pane(distro, &pane, "/tmp/lmux/none.sock", &owner).unwrap();
+        }
+        let check = ["-c".to_string(), format!("test ! -e /tmp/lmux-pwn-{id}")];
+        exec(distro, "sh", &check, None).expect("폴더 이름의 #(명령)이 실행됐다");
+        assert!(create_pane(distro, &name, "/tmp/끝;", SplitDir::Vertical, "so9").is_err(), ";로 끝나는 폴더는 거절");
+        remove_pane(distro, &keep, "/tmp/lmux/none.sock", "keep").unwrap();
+        let _ = exec(distro, "rm", &["-rf".into(), base], None);
+    }
+
+    #[test]
+    fn folder_names_are_not_read_as_tmux_formats() {
+        // `#(명령)`이 든 폴더 이름이 tmux의 포맷 해석으로 실행되면 안 된다.
+        assert_eq!(tmux_literal("/mnt/c/a#(touch x)b"), "/mnt/c/a##(touch x)b");
+        assert_eq!(tmux_literal("a#[b"), "a#[b", "#[는 그대로");
+        assert_eq!(tmux_literal("a##[b"), "a##[b", "[ 바로 앞의 해시 덩어리도 그대로");
+        assert_eq!(tmux_literal("x##y#z"), "x####y##z");
+        assert_eq!(tmux_literal("m#x#[y"), "m##x#[y");
+        assert_eq!(tmux_literal("end#"), "end##");
+        let a = new_session_args("lmux-p-ubuntu", "/w/#{pane_id}");
+        assert!(a.contains(&"/w/##{pane_id}".to_string()), "{a:?}");
+        let s = split_args("=lmux-p:", "/w/#(x)", SplitDir::Vertical);
+        assert!(s.contains(&"/w/##(x)".to_string()), "{s:?}");
+    }
+
+    #[test]
+    fn a_pane_is_ours_only_if_the_owner_tag_matches() {
+        // tmux 서버가 다시 시작되면 pane 번호가 0부터 다시 매겨진다. 번호만 믿으면 남의 pane을 쓰거나 닫는다.
+        assert!(owned_by("%3 0 s7\n", "%3", "s7"));
+        assert!(!owned_by("%3 0 s8", "%3", "s7"), "다른 Lmux 세션의 pane");
+        assert!(!owned_by("%3 0 ", "%3", "s7"), "표시가 없는 pane(사용자가 만든 것)");
+        assert!(!owned_by("%3 1 s7", "%3", "s7"), "죽은 pane");
+        assert!(!owned_by("%4 0 s7", "%3", "s7"), "다른 번호");
+        assert!(!owned_by("", "%3", "s7"));
+        assert!(valid_owner("s7") && valid_owner("a-b_1"));
+        assert!(!valid_owner("") && !valid_owner("s7 x") && !valid_owner("s7;kill-server"));
+    }
+
+    #[test]
+    fn a_resize_burst_applies_only_the_last_size_once() {
+        // 끌어서 창 크기를 바꾸면 크기 알림이 연달아 온다. 마지막 크기만 적용한다.
+        // 요청 순번 1(100열) → 2(120열) → 3(100열): 마지막 순번만 적용한다(첫 100열은 건너뜀).
+        assert!(should_apply(3, 3));
+        assert!(!should_apply(3, 1), "크기가 같아도 이전 요청은 건너뛴다");
+        assert!(!should_apply(3, 2));
+        // 같은 크기를 나중에 다시 요청하면 새 순번이라 적용한다(같은 창의 다른 pane이 너비를 바꿨을 수 있다).
+        assert!(should_apply(4, 4));
+    }
+
+    #[test]
+    fn pane_lists_keep_only_pane_ids() {
+        assert_eq!(parse_pane_list("%3\n%5\n\n경고 문구\n %7 \n"), ["%3", "%5", "%7"]);
+        assert!(parse_pane_list("").is_empty());
+    }
+
+    #[test]
+    fn a_login_shell_is_redrawn_with_a_key_and_other_programs_with_a_signal() {
+        for shell in ["bash", "zsh", "sh"] {
+            assert!(is_shell(shell), "{shell}");
+        }
+        for program in ["claude", "codex", "node", "vim"] {
+            assert!(!is_shell(program), "{program}");
+        }
+    }
+
+    #[test]
+    fn long_text_goes_through_a_named_buffer_not_the_command_line() {
+        assert_eq!(load_buffer_args("lmux4"), ["load-buffer", "-b", "lmux4", "-"]);
+        assert_eq!(paste_buffer_args("lmux4", "%4"), ["paste-buffer", "-d", "-b", "lmux4", "-t", "%4"]);
+    }
+}

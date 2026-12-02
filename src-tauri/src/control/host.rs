@@ -52,6 +52,7 @@ impl Host for AppHost {
                     agent: s.agent,
                     shell: s.shell.clone(),
                     place,
+                    group: state.groups.iter().find(|g| g.members.contains(&s.id)).map(|g| g.id.clone()),
                 }
             })
             .collect()
@@ -149,14 +150,24 @@ impl Host for AppHost {
             Err(error) => {
                 // 시작하지 못한 세션 기록이 사이드바에 남지 않게 지운다.
                 // 만든 작업 폴더(worktree)도 잠금 밖에서 함께 정리한다(기록만 지우면 폴더와 브랜치가 남는다).
-                let cleanup = self.app.state::<Mutex<Workspace>>().lock().ok().and_then(|mut ws| {
-                    let cleanup = ws.worktree_cleanup(&id);
-                    let _ = ws.store.remove_session(&id);
-                    ws.forget(&id);
-                    cleanup
-                });
-                if let Some(cleanup) = cleanup {
+                let (cleanup, pane) = self
+                    .app
+                    .state::<Mutex<Workspace>>()
+                    .lock()
+                    .ok()
+                    .map(|mut ws| {
+                        let cleanup = ws.worktree_cleanup(&id);
+                        let pane = ws.tmux_cleanup(&id); // WSL이면 만들다 만 tmux pane도 닫는다
+                        let _ = ws.store.remove_session(&id);
+                        ws.forget(&id);
+                        (cleanup, pane)
+                    })
+                    .unzip();
+                if let Some(cleanup) = cleanup.flatten() {
                     cleanup.run();
+                }
+                if let Some(pane) = pane.flatten() {
+                    pane.run();
                 }
                 return Err(error);
             }

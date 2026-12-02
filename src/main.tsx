@@ -1,4 +1,4 @@
-import "@fontsource-variable/jetbrains-mono";
+import "./fontFaces";
 import "@fontsource-variable/noto-sans-kr";
 import React from "react";
 import ReactDOM from "react-dom/client";

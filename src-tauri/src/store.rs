@@ -66,6 +66,11 @@ pub struct SessionRecord {
     /// worktree 방식으로 만든 세션의 작업 폴더. 없으면 프로젝트 폴더에서 일한다.
     #[serde(default)]
     pub worktree_path: Option<String>,
+    /// WSL 세션이 매달린 tmux pane(`%N`). pane 번호(index)는 pane을 닫으면 바뀌어 쓰지 않는다.
+    #[serde(default)]
+    pub tmux_pane_id: Option<String>,
+    #[serde(default)]
+    pub tmux_session_name: Option<String>,
 }
 
 /// 모바일 기기 접근 권한.
@@ -109,6 +114,9 @@ pub struct Settings {
     pub terminal_font_size: u8,
     pub terminal_line_height: f32,
     pub cursor_shape: String,
+    /// 줄 간격 기본값 정정(1.6→1.25)을 이미 했는지. 옛 저장 파일에는 없어 `false`로 읽힌다.
+    #[serde(default)]
+    pub line_height_migrated: bool,
     // 성능
     pub webgl: bool,
     pub hide_inactive: bool,
@@ -116,6 +124,31 @@ pub struct Settings {
     pub prevent_sleep: bool,
     pub minimize_to_tray: bool,
     pub restore_sessions: bool,
+}
+
+impl Settings {
+    /// 예전에 저장된 값을 지금 뜻으로 바꾼다. 줄 간격 1.6은 설정 화면을 만들 때의 기본값이고 터미널에는
+    /// 적용된 적이 없다(터미널은 1.25로 그렸다). 설정을 적용하기 시작해도 모양이 바뀌지 않게 1.25로 본다.
+    pub fn normalized(mut self) -> Self {
+        if !self.line_height_migrated {
+            if (self.terminal_line_height - 1.6).abs() < 1e-6 {
+                self.terminal_line_height = 1.25;
+            }
+            self.line_height_migrated = true;
+        }
+        self
+    }
+
+    /// 설정 화면의 범위(글자 8~24px, 줄 간격 1.0~3.0) 안으로 맞춘다.
+    pub fn sanitized(mut self) -> Self {
+        self.terminal_font_size = self.terminal_font_size.clamp(8, 24);
+        self.terminal_line_height = if self.terminal_line_height.is_finite() {
+            self.terminal_line_height.clamp(1.0, 3.0)
+        } else {
+            1.25
+        };
+        self
+    }
 }
 
 impl Default for Settings {
@@ -132,8 +165,9 @@ impl Default for Settings {
             density: "normal".into(),
             terminal_font: "JetBrains Mono".into(),
             terminal_font_size: 13,
-            terminal_line_height: 1.6,
+            terminal_line_height: 1.25,
             cursor_shape: "block".into(),
+            line_height_migrated: true,
             webgl: true,
             hide_inactive: true,
             scrollback_lines: 10000,
@@ -143,6 +177,20 @@ impl Default for Settings {
         }
     }
 }
+
+/// 사이드바에서 묶은 세션들. 묶음을 열면 묶인 개수만큼 화면이 나뉜다.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionGroup {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    /// 화면에 나뉘는 순서이기도 하다.
+    pub members: Vec<String>,
+}
+
+/// 한 묶음의 최대 세션 수(화면 분할 최대 수와 같다).
+pub const MAX_GROUP: usize = 4;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -162,6 +210,42 @@ pub struct State {
     pub last_running: Vec<String>,
     #[serde(default)]
     pub mobile_devices: Vec<MobileDevice>,
+    #[serde(default)]
+    pub groups: Vec<SessionGroup>,
+    /// 저장할 때마다 1씩 늘어난다. 화면이 늦게 도착한 옛 응답으로 새 상태를 덮어쓰지 않게 거르는 데 쓴다.
+    #[serde(default)]
+    pub rev: u64,
+}
+
+impl State {
+    /// 없는 세션·다른 프로젝트 세션·겹친 세션을 빼고, 2개 미만이거나 4개를 넘는 묶음은 없앤다.
+    /// 세션·프로젝트를 지운 뒤와 저장 파일을 열 때 부른다.
+    fn prune_groups(&mut self) {
+        let mut used = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
+        let groups = std::mem::take(&mut self.groups);
+        self.groups = groups
+            .into_iter()
+            .filter_map(|mut g| {
+                // 없는 세션·남에게 선점된 세션·같은 묶음의 중복을 먼저 정리한 뒤 개수를 본다.
+                let mut mine = std::collections::HashSet::new();
+                g.members.retain(|m| {
+                    !used.contains(m)
+                        && self.sessions.iter().any(|s| &s.id == m && s.project_id == g.project_id)
+                        && mine.insert(m.clone())
+                });
+                if !(2..=MAX_GROUP).contains(&g.members.len()) || ids.contains(&g.id) {
+                    return None;
+                }
+                // 살아남은 묶음만 번호와 멤버를 선점한다. 이름이 비었거나 길면 고쳐 저장 검증과 어긋나지 않게 한다.
+                ids.insert(g.id.clone());
+                used.extend(g.members.iter().cloned());
+                let name: String = g.name.trim().chars().take(60).collect();
+                g.name = if name.is_empty() { "묶음".into() } else { name };
+                Some(g)
+            })
+            .collect();
+    }
 }
 
 impl Default for State {
@@ -176,6 +260,8 @@ impl Default for State {
             settings: Settings::default(),
             last_running: Vec::new(),
             mobile_devices: Vec::new(),
+            groups: Vec::new(),
+            rev: 0,
         }
     }
 }
@@ -320,6 +406,7 @@ fn load(dir: &Path) -> (State, Option<String>, Option<String>) {
             // 그릴 수 없는 배치만 버리고 목록은 살린다.
             state.layout = state.layout.filter(|tree| tree.check().is_ok());
             state.saved_layouts.retain(|s| s.tree.check().is_ok());
+            state.prune_groups();
             (state, None, None)
         }
         Err(error) => {
@@ -362,6 +449,7 @@ fn load_readonly(dir: &Path, error: std::io::Error) -> (State, Option<String>, O
         .map(|mut state| {
             state.layout = state.layout.filter(|tree| tree.check().is_ok());
             state.saved_layouts.retain(|s| s.tree.check().is_ok());
+            state.prune_groups();
             state
         })
         .unwrap_or_default();
@@ -445,6 +533,7 @@ impl Store {
         }
         let mut next = self.state.clone();
         let value = f(&mut next)?;
+        next.rev = next.rev.wrapping_add(1);
         write(&self.dir, &next).map_err(|e| format!("저장하지 못했어요: {e}"))?;
         self.state = next;
         Ok(value)
@@ -511,6 +600,7 @@ impl Store {
                 .map(|s| s.id.clone())
                 .collect();
             state.sessions.retain(|s| s.project_id != id);
+            state.prune_groups();
             Ok(removed)
         })
     }
@@ -556,6 +646,8 @@ impl Store {
                 },
                 agent_session: None,
                 worktree_path: None,
+                tmux_pane_id: None,
+                tmux_session_name: None,
             };
             state.sessions.push(session.clone());
             Ok(session)
@@ -569,6 +661,38 @@ impl Store {
             if state.sessions.len() == before {
                 return Err("세션이 없어요".into());
             }
+            state.prune_groups();
+            Ok(())
+        })
+    }
+
+    /// 묶음 전체를 바꾼다. 규칙(같은 프로젝트·세션당 한 묶음·2~4개)을 어기면 아무것도 저장하지 않는다.
+    pub fn set_groups(&mut self, groups: Vec<SessionGroup>) -> Result<(), String> {
+        self.change(|state| {
+            let mut ids = std::collections::HashSet::new();
+            let mut used = std::collections::HashSet::new();
+            for g in &groups {
+                let name = g.name.trim();
+                if name.is_empty() || name.chars().count() > 60 {
+                    return Err("묶음 이름은 1~60자여야 해요".into());
+                }
+                if !ids.insert(g.id.as_str()) {
+                    return Err("묶음 번호가 겹쳐요".into());
+                }
+                if !(2..=MAX_GROUP).contains(&g.members.len()) {
+                    return Err("최대 4개까지 세션을 묶을 수 있고 4개까지 분할이 가능합니다.".into());
+                }
+                for m in &g.members {
+                    let session = state.sessions.iter().find(|s| &s.id == m).ok_or("없는 세션이 묶음에 있어요")?;
+                    if session.project_id != g.project_id {
+                        return Err("다른 프로젝트의 세션과는 묶을 수 없어요".into());
+                    }
+                    if !used.insert(m.as_str()) {
+                        return Err("한 세션은 한 묶음에만 넣을 수 있어요".into());
+                    }
+                }
+            }
+            state.groups = groups;
             Ok(())
         })
     }
@@ -604,6 +728,16 @@ impl Store {
                 .find(|s| s.id == id)
                 .ok_or("세션이 없어요")?;
             session.worktree_path = Some(path.into());
+            Ok(())
+        })
+    }
+
+    /// WSL 세션의 tmux pane을 기록한다. 같은 값이면 디스크에 다시 쓰지 않는다.
+    pub fn set_session_tmux(&mut self, id: &str, pane_id: &str, session_name: &str) -> Result<(), String> {
+        self.change(|state| {
+            let session = state.sessions.iter_mut().find(|s| s.id == id).ok_or("세션이 없어요")?;
+            session.tmux_pane_id = Some(pane_id.into());
+            session.tmux_session_name = Some(session_name.into());
             Ok(())
         })
     }
@@ -701,7 +835,7 @@ impl Store {
 
     pub fn set_settings(&mut self, settings: Settings) -> Result<(), String> {
         self.change(|state| {
-            state.settings = settings;
+            state.settings = settings.sanitized();
             Ok(())
         })
     }
@@ -939,6 +1073,208 @@ mod tests {
         // 끄는 것은 언제나 된다. 이미 만든 세션의 폴더는 그대로 남는다.
         store.set_project_worktree(&g.id, false).unwrap();
         assert!(store.state().sessions[0].worktree_path.is_some());
+    }
+
+    #[test]
+    fn the_old_default_line_height_is_fixed_once_and_a_later_choice_of_1_6_is_kept() {
+        // 1.6은 설정 화면을 만들 때의 기본값이고 터미널에는 적용된 적이 없다(터미널은 1.25로 그렸다).
+        // 글꼴 설정을 적용하기 시작하면 모두의 터미널 줄 간격이 갑자기 벌어지므로 한 번만 1.25로 바꾼다.
+        let old = Settings { terminal_line_height: 1.6, line_height_migrated: false, ..Settings::default() };
+        let fixed = old.normalized();
+        assert_eq!((fixed.terminal_line_height, fixed.line_height_migrated), (1.25, true));
+        // 그 뒤에 사용자가 일부러 1.6을 고르면 그대로 둔다.
+        let chosen = Settings { terminal_line_height: 1.6, ..fixed };
+        assert_eq!(chosen.normalized().terminal_line_height, 1.6);
+        // 다른 값은 처음에도 건드리지 않는다.
+        let other = Settings { terminal_line_height: 1.3, line_height_migrated: false, ..Settings::default() };
+        assert_eq!(other.normalized().terminal_line_height, 1.3);
+        assert_eq!(Settings::default().terminal_line_height, 1.25);
+        assert!(Settings::default().line_height_migrated, "새로 만든 설정은 고칠 것이 없다");
+    }
+
+    #[test]
+    fn saved_terminal_numbers_stay_inside_the_ranges_of_the_settings_screen() {
+        let temp = Temp::new("settings-range");
+        let (mut store, _) = Store::open(&temp.0.join("data"));
+        let wild = Settings { terminal_font_size: 99, terminal_line_height: 9.0, ..Settings::default() };
+        store.set_settings(wild).unwrap();
+        let s = &store.state().settings;
+        assert_eq!((s.terminal_font_size, s.terminal_line_height), (24, 3.0));
+        let tiny = Settings { terminal_font_size: 2, terminal_line_height: 0.2, ..Settings::default() };
+        store.set_settings(tiny).unwrap();
+        let s = &store.state().settings;
+        assert_eq!((s.terminal_font_size, s.terminal_line_height), (8, 1.0));
+        let nan = Settings { terminal_line_height: f32::NAN, ..Settings::default() };
+        store.set_settings(nan).unwrap();
+        assert_eq!(store.state().settings.terminal_line_height, 1.25);
+    }
+
+    #[test]
+    fn tmux_pane_is_saved_per_session_and_old_records_load_without_it() {
+        let temp = Temp::new("tmux-pane");
+        let data = temp.0.join("data");
+        let (mut store, _) = Store::open(&data);
+        let p = add(&mut store, &temp.sub("proj")).unwrap();
+        let s = store.add_session(&p.id, "", "wsl:Ubuntu", Agent::None, "").unwrap();
+        assert_eq!((s.tmux_pane_id.as_deref(), s.tmux_session_name.as_deref()), (None, None));
+        store.set_session_tmux(&s.id, "%4", "lmux-p1-ubuntu").unwrap();
+        assert!(store.set_session_tmux("nope", "%4", "x").is_err());
+        drop(store);
+        let (store, _) = Store::open(&data);
+        let saved = &store.state().sessions[0];
+        assert_eq!(saved.tmux_pane_id.as_deref(), Some("%4"));
+        assert_eq!(saved.tmux_session_name.as_deref(), Some("lmux-p1-ubuntu"));
+        // 필드가 생기기 전에 저장한 기록도 읽힌다.
+        let old = r#"{"id":"s1","projectId":"p1","name":"n","shell":"wsl:Ubuntu","agent":"none"}"#;
+        let rec: SessionRecord = serde_json::from_str(old).unwrap();
+        assert_eq!(rec.tmux_pane_id, None);
+    }
+
+    fn group(id: &str, project: &str, members: &[&str]) -> SessionGroup {
+        SessionGroup {
+            id: id.into(),
+            project_id: project.into(),
+            name: format!("묶음 {id}"),
+            members: members.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// 프로젝트 둘, 첫 프로젝트에 세션 5개, 둘째에 1개.
+    fn group_fixture(label: &str) -> (Temp, Store, String, String, Vec<String>, String) {
+        let temp = Temp::new(label);
+        let (mut store, _) = Store::open(&temp.0.join("data"));
+        let a = add(&mut store, &temp.sub("a")).unwrap();
+        let b = add(&mut store, &temp.sub("b")).unwrap();
+        let mine: Vec<String> = (0..5)
+            .map(|_| store.add_session(&a.id, "", "powershell", Agent::None, "").unwrap().id)
+            .collect();
+        let other = store.add_session(&b.id, "", "powershell", Agent::None, "").unwrap().id;
+        (temp, store, a.id, b.id, mine, other)
+    }
+
+    #[test]
+    fn groups_must_be_two_to_four_sessions_of_one_project() {
+        let (_t, mut store, a, _b, s, other) = group_fixture("groups-rules");
+        let ok = |m: &[&str]| group("g1", &a, m);
+        assert!(store.set_groups(vec![ok(&[&s[0]])]).is_err(), "1개");
+        assert!(store.set_groups(vec![ok(&[&s[0], &s[1], &s[2], &s[3], &s[4]])]).is_err(), "5개");
+        assert!(store.set_groups(vec![ok(&[&s[0], "nope"])]).is_err(), "없는 세션");
+        assert!(store.set_groups(vec![ok(&[&s[0], &other])]).is_err(), "다른 프로젝트");
+        assert!(store.set_groups(vec![ok(&[&s[0], &s[0]])]).is_err(), "같은 세션 두 번");
+        assert!(
+            store.set_groups(vec![ok(&[&s[0], &s[1]]), group("g2", &a, &[&s[1], &s[2]])]).is_err(),
+            "한 세션이 두 묶음"
+        );
+        assert!(
+            store.set_groups(vec![ok(&[&s[0], &s[1]]), group("g1", &a, &[&s[2], &s[3]])]).is_err(),
+            "같은 묶음 id"
+        );
+        let mut nameless = ok(&[&s[0], &s[1]]);
+        nameless.name = " ".into();
+        assert!(store.set_groups(vec![nameless]).is_err(), "빈 이름");
+        let mut long = ok(&[&s[0], &s[1]]);
+        long.name = "가".repeat(61);
+        assert!(store.set_groups(vec![long]).is_err(), "긴 이름");
+        assert!(store.state().groups.is_empty(), "거절된 것은 저장하지 않는다");
+        store.set_groups(vec![ok(&[&s[0], &s[1]]), group("g2", &a, &[&s[2], &s[3], &s[4]])]).unwrap();
+        assert_eq!(store.state().groups.len(), 2);
+        store.set_groups(vec![group("g1", &a, &[&s[0], &s[1], &s[2], &s[3]])]).unwrap();
+        assert_eq!(store.state().groups[0].members.len(), 4);
+    }
+
+    #[test]
+    fn deleting_sessions_or_projects_shrinks_or_removes_groups() {
+        let (_t, mut store, a, b, s, other) = group_fixture("groups-prune");
+        store.set_groups(vec![group("g1", &a, &[&s[0], &s[1], &s[2]])]).unwrap();
+        store.remove_session(&s[1]).unwrap();
+        assert_eq!(store.state().groups[0].members, [s[0].clone(), s[2].clone()], "3→2는 묶음이 남는다");
+        store.remove_session(&s[0]).unwrap();
+        assert!(store.state().groups.is_empty(), "2→1은 묶음이 사라진다");
+        store.set_groups(vec![group("g1", &a, &[&s[2], &s[3]])]).unwrap();
+        let _ = (&b, &other);
+        store.remove_project(&a).unwrap();
+        assert!(store.state().groups.is_empty(), "프로젝트를 지우면 묶음도");
+    }
+
+    #[test]
+    fn groups_survive_reopening_and_stale_groups_are_cleaned_on_open() {
+        let (t, mut store, a, _b, s, _o) = group_fixture("groups-open");
+        store.set_groups(vec![group("g1", &a, &[&s[0], &s[1]])]).unwrap();
+        drop(store);
+        let data = t.0.join("data");
+        let (store, _) = Store::open(&data);
+        assert_eq!(store.state().groups[0].members, [s[0].clone(), s[1].clone()]);
+        drop(store);
+        // 손상: 없는 세션이 든 묶음, 한 세션이 두 묶음, 5개짜리, 다른 프로젝트 세션이 든 묶음
+        let file = data.join(FILE);
+        let mut json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        let ghost = |id: &str, m: &[&str]| serde_json::json!({"id": id, "projectId": a, "name": "n", "members": m});
+        json["groups"] = serde_json::json!([
+            ghost("g1", &[&s[0], "ghost"]),
+            ghost("g2", &[&s[2], &s[3]]),
+            ghost("g3", &[&s[3], &s[4]]),
+            ghost("g4", &[&s[0], &s[1], &s[2], &s[3], &s[4]]),
+        ]);
+        fs::write(&file, json.to_string()).unwrap();
+        let (store, _) = Store::open(&data);
+        // g1은 유령을 빼면 1개라 사라지고(s0은 다시 자유), g2는 남고, g3은 s3이 겹쳐 사라지며,
+        // g4는 이미 쓰인 s2·s3을 빼고 s0·s1·s4만 남아 살아난다.
+        let ids: Vec<_> = store.state().groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["g2", "g4"]);
+        assert_eq!(store.state().groups[1].members, [s[0].clone(), s[1].clone(), s[4].clone()]);
+        drop(store); // 다음 열기가 저장 잠금을 얻도록
+
+        // 복구할 수 있는 묶음은 버리지 않는다: [A,B,C,D,유령]은 유령만 빼면 4개.
+        let mut json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        json["groups"] = serde_json::json!([
+            ghost("a", &[&s[0], &s[1], &s[2], &s[3], "ghost"]),
+            // 앞의 b는 유령을 빼면 1개라 사라지고 번호를 선점하지 않는다 → 뒤의 b가 산다(이름은 비어 있어 고쳐짐)
+            ghost("b", &[&s[4], "ghost"]),
+            serde_json::json!({"id": "b", "projectId": a, "name": "  ", "members": [&s[4], "ghost2"]}),
+        ]);
+        fs::write(&file, json.to_string()).unwrap();
+        let (store, _) = Store::open(&data);
+        // a는 유령만 빼면 4개라 살아남는다. b들은 s4 한 개뿐이라 둘 다 사라진다.
+        assert_eq!(store.state().groups.len(), 1);
+        assert_eq!(store.state().groups[0].members.len(), 4);
+        drop(store);
+        // 이름이 비었던 묶음은 고쳐지고, 그 뒤 다른 묶음 편집도 저장 검증에 걸리지 않는다.
+        json["groups"] = serde_json::json!([
+            serde_json::json!({"id": "n", "projectId": a, "name": "  ", "members": [&s[0], &s[1]]}),
+        ]);
+        fs::write(&file, json.to_string()).unwrap();
+        let (mut store, _) = Store::open(&data);
+        assert_eq!(store.state().groups[0].name, "묶음");
+        let fixed = store.state().groups.clone();
+        store.set_groups(fixed).unwrap();
+        // 옛 파일(groups 없음)도 열린다.
+        let old: State = serde_json::from_str(r#"{"version":1,"nextId":1,"projects":[],"sessions":[]}"#).unwrap();
+        assert!(old.groups.is_empty());
+    }
+
+    #[test]
+    fn a_failed_group_save_leaves_memory_unchanged() {
+        let (t, mut store, a, _b, s, _o) = group_fixture("groups-fail");
+        store.set_groups(vec![group("g1", &a, &[&s[0], &s[1]])]).unwrap();
+        // 저장 파일 자리에 폴더를 두어 쓰기를 실패시킨다(다른 변경 테스트와 같은 방식).
+        let file = t.0.join("data").join(FILE);
+        let _ = fs::remove_file(&file);
+        fs::create_dir(&file).unwrap();
+        assert!(store.set_groups(vec![group("g1", &a, &[&s[0], &s[1], &s[2]])]).is_err());
+        assert_eq!(store.state().groups[0].members.len(), 2);
+    }
+
+    #[test]
+    fn every_saved_change_raises_the_revision_and_a_failed_one_does_not() {
+        let (t, mut store, a, _b, s, _o) = group_fixture("groups-rev");
+        let before = store.state().rev;
+        store.set_groups(vec![group("g1", &a, &[&s[0], &s[1]])]).unwrap();
+        assert_eq!(store.state().rev, before + 1);
+        let file = t.0.join("data").join(FILE);
+        let _ = fs::remove_file(&file);
+        fs::create_dir(&file).unwrap();
+        assert!(store.set_groups(vec![]).is_err());
+        assert_eq!(store.state().rev, before + 1, "저장에 실패하면 번호도 그대로");
     }
 
     #[test]

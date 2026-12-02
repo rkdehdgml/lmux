@@ -33,7 +33,7 @@ fn env_dir(name: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-fn system32(file: &str) -> PathBuf {
+pub(crate) fn system32(file: &str) -> PathBuf {
     env_dir("SystemRoot")
         .unwrap_or_else(|| r"C:\Windows".into())
         .join("System32")
@@ -293,6 +293,23 @@ pub fn command(
     Ok((cmd, typed))
 }
 
+/// tmux pane 중계 소켓에 연결해 ConPTY와 이어 주는 셸 스크립트.
+pub(crate) fn socat_proxy_script(sock_path: &str) -> String {
+    format!("stty raw -echo; exec socat UNIX-CONNECT:'{sock_path}',retry=5,interval=0.2 -")
+}
+
+/// WSL tmux pane에 붙는 ConPTY 명령. 작업 폴더는 필요 없다(pane의 셸이 이미 그 폴더에 있다).
+pub fn wsl_socat_proxy(distro: &str, sock_path: &str) -> Result<CommandBuilder, String> {
+    kind(&format!("{WSL_PREFIX}{distro}"))?; // 배포판 이름 검증(`-`로 시작하는 이름 등 거절)
+    let mut cmd = CommandBuilder::new(system32("wsl.exe"));
+    cmd.args(["-d", distro, "--exec", "sh", "-c", &socat_proxy_script(sock_path)]);
+    if let Some(home) = env_dir("USERPROFILE") {
+        cmd.cwd(home);
+    }
+    prepare_env(&mut cmd);
+    Ok(cmd)
+}
+
 /// PTY 자식 프로세스의 PATH에 주입할 에이전트 설치 디렉터리를 반환한다.
 /// 사용자 범위 WinGet → 시스템 범위 WinGet → .local\bin → npm global 순으로 탐색한다.
 fn extra_agent_dirs() -> Vec<PathBuf> {
@@ -393,6 +410,16 @@ mod tests {
             utf16("\u{feff}Ubuntu\r\ndocker-desktop\r\n\r\ndocker-desktop-data\r\n한글 배포판\r\n");
         assert_eq!(parse_wsl_list(&bytes), ["Ubuntu", "한글 배포판"]);
         assert!(parse_wsl_list(b"").is_empty());
+    }
+
+    #[test]
+    fn the_relay_script_makes_the_terminal_raw_and_retries_the_connection() {
+        let script = socat_proxy_script("/tmp/lmux/p/s1.sock");
+        // 에이전트 화면 제어 문자와 Ctrl+C가 ConPTY 쪽 줄 규율에 걸리지 않고 그대로 가야 한다.
+        assert!(script.starts_with("stty raw -echo; "), "{script}");
+        // listener가 막 열리는 중일 수 있어 다시 시도한다.
+        assert!(script.contains("socat UNIX-CONNECT:'/tmp/lmux/p/s1.sock',retry=5,interval=0.2 -"), "{script}");
+        assert!(script.contains("exec socat"), "소켓이 끊기면 ConPTY도 끝나야 한다");
     }
 
     #[test]

@@ -1,11 +1,14 @@
 import type { AppSettings } from "./api";
+import { DEFAULT_FONT, FONTS, fontStack } from "./fonts";
+
+const clampTo = (value: number, min: number, max: number, fallback: number) =>
+  Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 
 type Props = {
   settings: AppSettings;
   onChange: (patch: Partial<AppSettings>) => void;
 };
 
-const FONTS = ["JetBrains Mono", "D2Coding", "Cascadia Code", "Consolas"];
 const CURSOR_OPTS: { value: string; label: string }[] = [
   { value: "block", label: "블록" },
   { value: "underline", label: "밑줄" },
@@ -134,10 +137,14 @@ export default function SetLook({ settings, onChange }: Props) {
             <select
               className="settings-input"
               aria-label="글꼴"
-              value={settings.terminalFont}
+              value={FONTS.some((f) => f.name === settings.terminalFont) ? settings.terminalFont : DEFAULT_FONT}
               onChange={(e) => onChange({ terminalFont: e.target.value })}
             >
-              {FONTS.map((f) => <option key={f} value={f}>{f}</option>)}
+              {FONTS.map((f) => (
+                <option key={f.name} value={f.name} style={{ fontFamily: fontStack(f.name) }}>
+                  {f.name}{f.slug || f.family ? "" : " (Windows에 있을 때)"}
+                </option>
+              ))}
             </select>
           </div>
           <div className="settings-item">
@@ -149,6 +156,11 @@ export default function SetLook({ settings, onChange }: Props) {
               min={8} max={24}
               value={settings.terminalFontSize}
               onChange={(e) => onChange({ terminalFontSize: Number(e.target.value) })}
+              onBlur={(e) => {
+                // 바뀐 값만 알린다(포커스만 지나간 칸이 읽어 오는 중의 임시 기본값을 변경으로 남기지 않게).
+                const next = Math.round(clampTo(Number(e.target.value), 8, 24, 13));
+                if (next !== settings.terminalFontSize) onChange({ terminalFontSize: next });
+              }}
               aria-label="크기"
             />
             <span style={{ color: "#8A93A5" }}>px</span>
@@ -159,6 +171,10 @@ export default function SetLook({ settings, onChange }: Props) {
               min={1.0} max={3.0} step={0.1}
               value={settings.terminalLineHeight}
               onChange={(e) => onChange({ terminalLineHeight: Number(e.target.value) })}
+              onBlur={(e) => {
+                const next = clampTo(Number(e.target.value), 1, 3, 1.25);
+                if (next !== settings.terminalLineHeight) onChange({ terminalLineHeight: next });
+              }}
               aria-label="줄 간격"
             />
           </div>
@@ -167,6 +183,7 @@ export default function SetLook({ settings, onChange }: Props) {
               className="mono"
               style={{
                 background: "#0B0D10", borderRadius: 9, padding: "12px 14px",
+                fontFamily: fontStack(settings.terminalFont),
                 fontSize: settings.terminalFontSize, lineHeight: settings.terminalLineHeight,
                 color: "#D5D9E0", whiteSpace: "pre-wrap",
               }}

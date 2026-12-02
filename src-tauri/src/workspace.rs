@@ -5,6 +5,7 @@ use crate::hooks;
 use crate::session_worktree;
 use crate::shell;
 use crate::store::{SessionRecord, Store};
+use crate::wsl_tmux;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,42 @@ pub struct Launch {
     pub cwd: String,
     /// 셸이 뜬 뒤 입력할 명령 줄.
     pub startup: Option<String>,
+    /// WSL 세션을 tmux pane에 매다는 계획. tmux·socat이 없으면 쓰지 않고 예전 방식(`startup`)으로 띄운다.
+    pub tmux: Option<TmuxPlan>,
+}
+
+/// WSL 세션이 붙을 tmux pane. 만들기·연결은 작업 공간 잠금 밖(`start_session`)에서 한다.
+#[derive(Debug, Clone)]
+pub struct TmuxPlan {
+    pub distro: String,
+    pub session_id: String,
+    pub session_name: String,
+    /// pane의 소유 표시(`@lmux`). 서로 다른 데이터 폴더의 같은 세션 번호가 섞이지 않게 데이터 폴더 표식을 포함한다.
+    pub owner: String,
+    /// 이미 만든 pane. 없으면 새로 만든다.
+    pub pane_id: Option<String>,
+    /// pane의 셸이 시작할 WSL 경로.
+    pub workdir: String,
+    /// 새 pane에만 입력하는 에이전트 명령(이미 도는 pane에 다시 입력하지 않는다).
+    pub startup: Option<String>,
+    /// pipe-pane 중계 소켓(WSL 경로).
+    pub sock: String,
+}
+
+/// 닫을 tmux pane 하나. 기록을 지운 뒤 작업 공간 잠금 밖에서 `run`한다(wsl.exe 호출이 느릴 수 있다).
+pub struct TmuxCleanup {
+    pub distro: String,
+    pub pane_id: String,
+    pub sock: String,
+    /// 이 pane의 주인(Lmux 세션 id). 번호가 재사용된 남의 pane을 닫지 않으려고 확인한다.
+    pub owner: String,
+}
+
+impl TmuxCleanup {
+    /// pane을 닫고 중계 소켓을 지운다. 그 세션의 마지막 pane이면 tmux 세션도 함께 사라진다.
+    pub fn run(self) {
+        let _ = wsl_tmux::remove_pane(&self.distro, &self.pane_id, &self.sock, &self.owner);
+    }
 }
 
 /// 지울 작업 폴더 하나. `run`은 잃을 것이 없을 때만 지운다(`session_worktree::remove_if_clean`).
@@ -41,6 +78,8 @@ pub struct Workspace {
     pub hooks_dir: PathBuf,
     /// 세션별 훅 토큰. HookServer에 등록된 것과 일치해야 한다.
     tokens: HashMap<String, String>,
+    /// 이 데이터 폴더의 짧은 표식(경로의 해시). tmux 세션 이름과 소유 표시에 들어간다.
+    instance: String,
 }
 
 impl Workspace {
@@ -58,7 +97,17 @@ impl Workspace {
             prompts: HashMap::new(),
             hooks_dir,
             tokens: HashMap::new(),
+            instance: instance_id(dir),
         }
+    }
+
+    /// tmux 이름·소켓에 쓰는 범위. 데이터 폴더마다 다르다(개발·시험용 데이터 폴더가 같은 번호를 발급해도 섞이지 않는다).
+    fn scope(&self, project_id: &str) -> String {
+        format!("{}-{project_id}", self.instance)
+    }
+
+    fn owner(&self, session_id: &str) -> String {
+        format!("{}-{session_id}", self.instance)
     }
 
     /// 1단계(작업 공간 잠금 안): 세션 기록을 만든다. worktree 방식이면 git으로 폴더를 만들어야 할
@@ -193,21 +242,38 @@ impl Workspace {
             .agent_session
             .as_deref()
             .and_then(|id| resume_line(kind, session.agent, id, settings_path.as_deref()));
+        let startup = resumed.or_else(|| {
+            command_line(
+                kind,
+                session.agent,
+                &session.custom_command,
+                prompt,
+                settings_path.as_deref(),
+            )
+        });
+        let cwd = session
+            .worktree_path
+            .clone()
+            .unwrap_or_else(|| project.path.clone());
+        let tmux = match session.shell.strip_prefix("wsl:") {
+            Some(distro) => Some(TmuxPlan {
+                distro: distro.into(),
+                session_id: session.id.clone(),
+                // 저장해 둔 이름이 아니라 지금 규칙의 이름을 쓴다(옛 빌드가 남긴 이름·표식과 섞이지 않게).
+                session_name: wsl_tmux::session_name(&self.scope(&project.id), distro),
+                owner: self.owner(&session.id),
+                pane_id: session.tmux_pane_id.clone(),
+                workdir: project_to_wsl_path(&cwd, distro)?,
+                startup: startup.clone(),
+                sock: wsl_tmux::sock_path(&self.scope(&project.id), &session.id),
+            }),
+            None => None,
+        };
         Ok(Launch {
             shell: session.shell.clone(),
-            cwd: session
-                .worktree_path
-                .clone()
-                .unwrap_or_else(|| project.path.clone()),
-            startup: resumed.or_else(|| {
-                command_line(
-                    kind,
-                    session.agent,
-                    &session.custom_command,
-                    prompt,
-                    settings_path.as_deref(),
-                )
-            }),
+            cwd,
+            startup,
+            tmux,
         })
     }
 
@@ -257,6 +323,36 @@ impl Workspace {
         })
     }
 
+    /// 세션의 tmux pane 정리 정보. WSL이 아니거나 pane을 만든 적이 없으면 `None`.
+    /// 기록을 지우기 **전에** 얻어 두고, 기록 삭제가 성공한 뒤 잠금 밖에서 `run`한다.
+    pub fn tmux_cleanup(&self, session_id: &str) -> Option<TmuxCleanup> {
+        let state = self.store.state();
+        let session = state.sessions.iter().find(|s| s.id == session_id)?;
+        Some(TmuxCleanup {
+            distro: session.shell.strip_prefix("wsl:")?.into(),
+            pane_id: session.tmux_pane_id.clone()?,
+            sock: wsl_tmux::sock_path(&self.scope(&session.project_id), &session.id),
+            owner: self.owner(&session.id),
+        })
+    }
+
+    /// 크기를 맞출 pane: (배포판, tmux 세션 이름, pane 번호, 소유 표시).
+    pub fn tmux_target(&self, session_id: &str) -> Option<(String, String, String, String)> {
+        let state = self.store.state();
+        let s = state.sessions.iter().find(|s| s.id == session_id)?;
+        Some((s.shell.strip_prefix("wsl:")?.into(), s.tmux_session_name.clone()?, s.tmux_pane_id.clone()?, self.owner(&s.id)))
+    }
+
+    pub fn project_tmux_cleanups(&self, project_id: &str) -> Vec<TmuxCleanup> {
+        self.store
+            .state()
+            .sessions
+            .iter()
+            .filter(|s| s.project_id == project_id)
+            .filter_map(|s| self.tmux_cleanup(&s.id))
+            .collect()
+    }
+
     /// 프로젝트의 모든 세션에 대한 정리 정보.
     pub fn project_worktree_cleanups(&self, project_id: &str) -> Vec<WorktreeCleanup> {
         self.store
@@ -272,6 +368,25 @@ impl Workspace {
     pub fn forget(&mut self, id: &str) {
         self.prompts.remove(id);
         self.remove_hook_settings(id);
+    }
+}
+
+/// 데이터 폴더 경로의 짧은 해시(16진수 8자). 같은 폴더면 늘 같다.
+fn instance_id(dir: &Path) -> String {
+    let mut hash: u32 = 0x811c_9dc5; // FNV-1a
+    for byte in dir.to_string_lossy().to_lowercase().bytes() {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    }
+    format!("{hash:08x}")
+}
+
+/// 프로젝트 폴더를 WSL 안의 경로로 바꾼다. `\\wsl$\<배포판>\…`는 배포판 안의 경로로, 그 밖의
+/// Windows 경로는 `/mnt/<드라이브>/…`로 바꾼다.
+fn project_to_wsl_path(path: &str, distro: &str) -> Result<String, String> {
+    if path.starts_with(r"\\") {
+        shell::wsl_path(path, distro)
+    } else {
+        Ok(windows_to_wsl_path(path))
     }
 }
 
@@ -718,6 +833,74 @@ mod tests {
             startup.contains("/mnt/"),
             "WSL settings path must be POSIX /mnt/ path: {startup}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn project_folders_become_wsl_paths() {
+        assert_eq!(project_to_wsl_path(r"C:\Users\foo\proj", "Ubuntu").unwrap(), "/mnt/c/Users/foo/proj");
+        assert_eq!(project_to_wsl_path(r"\\wsl$\Ubuntu\home\proj", "Ubuntu").unwrap(), "/home/proj");
+        assert!(project_to_wsl_path(r"\\wsl$\Debian\home\proj", "Ubuntu").is_err(), "다른 배포판의 폴더");
+    }
+
+    #[test]
+    fn different_data_folders_never_share_tmux_names() {
+        let a = instance_id(Path::new(r"C:\Users\a\AppData\io.github.lmux.app"));
+        let b = instance_id(Path::new(r"C:\Temp\lmux-e2e\data"));
+        assert_ne!(a, b);
+        assert_eq!(a, instance_id(Path::new(r"c:\users\a\appdata\io.github.lmux.app")), "대소문자는 같은 폴더");
+        assert_eq!(a.len(), 8);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn only_wsl_sessions_get_a_tmux_plan() {
+        let (mut ws, project, dir) = workspace("tmux-plan-none");
+        let s = ws.create_session(&project, "n", "gitbash", Agent::Claude, "", "x").unwrap();
+        assert!(ws.launch(&s.id).unwrap().tmux.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_wsl_session_plans_its_tmux_pane_and_agent_command() {
+        let (mut ws, project, dir) = workspace("tmux-plan");
+        let s = ws.create_session(&project, "n", "wsl:Ubuntu", Agent::Claude, "", "fix it").unwrap();
+        let plan = ws.launch(&s.id).unwrap().tmux.unwrap();
+        assert_eq!(plan.distro, "Ubuntu");
+        let scope = ws.scope(&project);
+        assert_eq!(plan.session_name, format!("lmux-{scope}-ubuntu"));
+        assert_eq!(plan.sock, format!("/tmp/lmux/{scope}/{}.sock", s.id));
+        assert_eq!(plan.owner, ws.owner(&s.id));
+        assert!(plan.owner.starts_with(&ws.instance), "데이터 폴더 표식이 들어간다");
+        assert_eq!(plan.pane_id, None, "아직 pane을 만들지 않았다");
+        assert!(plan.workdir.starts_with("/mnt/"), "{}", plan.workdir);
+        let cmd = plan.startup.unwrap();
+        assert!(cmd.contains("claude") && cmd.contains("fix it"), "{cmd}");
+        // pane을 기록하면 다음 시작은 그 pane을 가리킨다(재연결).
+        ws.store.set_session_tmux(&s.id, "%7", &plan.session_name).unwrap();
+        assert_eq!(ws.launch(&s.id).unwrap().tmux.unwrap().pane_id.as_deref(), Some("%7"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn deleting_a_session_closes_only_its_own_tmux_pane() {
+        let (mut ws, project, dir) = workspace("tmux-cleanup");
+        let plain = ws.create_session(&project, "a", "gitbash", Agent::None, "", "").unwrap();
+        let fresh = ws.create_session(&project, "b", "wsl:Ubuntu", Agent::None, "", "").unwrap();
+        let live = ws.create_session(&project, "c", "wsl:Ubuntu", Agent::None, "", "").unwrap();
+        ws.store.set_session_tmux(&live.id, "%4", "lmux-p-ubuntu").unwrap();
+        assert!(ws.tmux_cleanup(&plain.id).is_none(), "WSL이 아니다");
+        assert!(ws.tmux_cleanup(&fresh.id).is_none(), "아직 pane을 만들지 않았다");
+        let c = ws.tmux_cleanup(&live.id).unwrap();
+        assert_eq!((c.pane_id.as_str(), c.distro.as_str()), ("%4", "Ubuntu"));
+        assert_eq!(c.sock, format!("/tmp/lmux/{}/{}.sock", ws.scope(&project), live.id));
+        assert_eq!(c.owner, ws.owner(&live.id));
+        // 프로젝트를 지우면 pane이 있는 세션들만 나온다.
+        assert_eq!(ws.project_tmux_cleanups(&project).len(), 1);
+        assert!(ws.tmux_cleanup("nope").is_none());
+        let t = ws.tmux_target(&live.id).unwrap();
+        assert_eq!((t.0.as_str(), t.1.as_str(), t.2.as_str()), ("Ubuntu", "lmux-p-ubuntu", "%4"));
+        assert!(ws.tmux_target(&fresh.id).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

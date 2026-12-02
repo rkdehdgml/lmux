@@ -183,7 +183,7 @@ fn route(request: &mut Request, guard: &Guard, api: &dyn ControlApi) -> (u16, St
                 .and_then(|v| v.parse::<usize>().ok())
                 .unwrap_or(DEFAULT_LINES)
                 .clamp(1, MAX_LINES);
-            match api.screen(id, lines) {
+            match api.screen(caller, id, lines) {
                 Ok(text) => json(200, serde_json::json!({"text": text})),
                 Err(e) => error(e),
             }
@@ -196,7 +196,7 @@ fn route(request: &mut Request, guard: &Guard, api: &dyn ControlApi) -> (u16, St
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(DEFAULT_TIMEOUT_SEC)
                 .min(MAX_TIMEOUT_SEC);
-            match api.wait(id, idle, timeout) {
+            match api.wait(caller, id, idle, timeout) {
                 Ok(result) => json(200, serde_json::json!(result)),
                 Err(e) => error(e),
             }
@@ -276,7 +276,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(self.slow_ms));
             vec![info("s1")]
         }
-        fn screen(&self, id: &str, lines: usize) -> Result<String, ApiError> {
+        fn screen(&self, _caller: Option<&str>, id: &str, lines: usize) -> Result<String, ApiError> {
             self.calls.lock().unwrap().push(format!("screen {id} lines={lines}"));
             Ok("화면\n글자".into())
         }
@@ -289,7 +289,7 @@ mod tests {
             }
             Ok(())
         }
-        fn wait(&self, id: &str, idle: u64, timeout: u64) -> Result<WaitResult, ApiError> {
+        fn wait(&self, _caller: Option<&str>, id: &str, idle: u64, timeout: u64) -> Result<WaitResult, ApiError> {
             self.calls.lock().unwrap().push(format!("wait {id} idle={idle} timeout={timeout}"));
             Ok(WaitResult { ended: false, timed_out: false })
         }

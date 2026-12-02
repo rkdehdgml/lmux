@@ -4,6 +4,7 @@ import {
   api,
   type AccountSummary,
   type Project,
+  type SessionGroup,
   type SessionRecord,
   type SessionStatePayload,
   type Shell,
@@ -16,8 +17,10 @@ import { Dialog } from "./Dialog";
 import { GearIcon, Logo, PhoneIcon } from "./icons";
 import { layoutShortcut } from "./keys";
 import { LayoutBar, LayoutDialog } from "./LayoutBar";
+import { describeDrop, dropOnto } from "./groups";
 import {
   drop,
+  forSessions,
   leaves,
   MAX_PANES,
   roomFor,
@@ -26,6 +29,7 @@ import {
   prune,
   resize,
   show,
+  single,
   split,
   transpose,
   type View,
@@ -38,6 +42,7 @@ import { SessionPanel } from "./SessionPanel";
 import { Sidebar, shellName } from "./Sidebar";
 import { latestOnly } from "./serial";
 import { applyTheme } from "./theme";
+import { setTerminalPrefs } from "./terminalPrefs";
 import { useMinimized } from "./useMinimized";
 import { useSessionDrag } from "./useSessionDrag";
 
@@ -63,7 +68,18 @@ const EMPTY: View = { tree: { type: "pane", session: null }, focus: 0 };
 const saveTree = latestOnly(api.setLayout);
 
 export default function App() {
-  const [state, setState] = useState<StoredState>();
+  const [state, setRawState] = useState<StoredState>();
+  // 묶기·묶음 삭제는 늦게 끝나므로 "지금" 상태를 ref로 다시 읽는다(옛 상태로 덮어쓰거나 이미 바뀐 묶음을 지우지 않기 위해).
+  const stateRef = useRef(state);
+  // 모든 상태 갱신은 여기를 거친다. 늦게 도착한 옛 응답(개정 번호가 더 작은 것)은 새 상태를 덮어쓰지 못한다.
+  // 채택된 상태를 돌려준다(옛 응답이면 이미 있는 더 새 상태).
+  const setState = (next: StoredState): StoredState => {
+    const now = stateRef.current;
+    if (now && (next.rev ?? 0) < (now.rev ?? 0)) return now;
+    stateRef.current = next;
+    setRawState(next);
+    return next;
+  };
   // WSL 확인이 끝나기 전에는 나머지 셸만 담고 `complete`가 false다.
   const [{ shells, complete }, setShells] = useState<{ shells: Shell[]; complete: boolean }>({
     shells: [],
@@ -104,6 +120,8 @@ export default function App() {
       try {
         const { run, os_build } = await api.start(id);
         patch(id, (r) => ({ exit: r.exit, started: { run, osBuild: os_build } }));
+        // 시작하면서 백엔드가 tmux pane을 기록하므로 머리글의 tmux 표시를 위해 다시 읽는다.
+        api.appState().then(({ state }) => setState(state), () => {});
         // 새 실행이 시작될 때 이전 훅 상태를 지운다.
         setHooks((all) => {
           const { [id]: _, ...rest } = all;
@@ -153,12 +171,12 @@ export default function App() {
     // 종료 이벤트를 놓치지 않도록 구독한 뒤에 목록을 읽는다.
     unlisten
       .then(api.appState)
-      .then(({ state, warning }) => {
+      .then(({ state: loaded, warning }) => {
+        const state = setState(loaded); // 더 새 상태가 이미 반영됐다면 그쪽을 기준으로 화면을 구성한다
         const ids = state.sessions.map((s) => s.id);
         const tree = prune(state.layout ?? EMPTY.tree, ids);
         savedTree.current = tree;
         setView({ tree, focus: 0 });
-        setState(state);
         if (warning) setNotice(warning);
       })
       .catch((error) => setNotice(String(error)));
@@ -190,7 +208,13 @@ export default function App() {
   }, [onExited, patch]);
 
   useEffect(() => {
-    api.getSettings().then((s) => applyTheme(s.theme)).catch(() => {});
+    api
+      .getSettings()
+      .then((s) => {
+        applyTheme(s.theme);
+        setTerminalPrefs(s);
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -256,9 +280,25 @@ export default function App() {
   useEffect(() => {
     if (view.tree === savedTree.current) return;
     savedTree.current = view.tree;
-    saveTree(view.tree).catch((error) => setNotice(`화면 배치를 저장하지 못했어요: ${error}`));
+    // 이미 떠 있는 안내(예: 부분 삭제 안내)를 배치 저장 오류가 덮지 않는다.
+    saveTree(view.tree).catch((error) => setNotice((now) => now ?? `화면 배치를 저장하지 못했어요: ${error}`));
   }, [view.tree]);
 
+  // 저장이 끝난 뒤(비동기)에도 최신 실행 상태를 보게 한다. 이미 켠 세션을 다시 시작하지 않기 위해서다.
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
+  // 끌어놓기 저장은 한 번에 하나씩, 앞의 저장 결과를 기준으로 다시 계산한다.
+  const dropQueue = useRef<Promise<void>>(Promise.resolve());
+  const groupSeq = useRef(0);
+  const newGroupId = () => `g${Date.now().toString(36)}${(groupSeq.current++).toString(36)}`;
+  /** 묶음을 연다: 묶인 개수만큼 순서대로 나누고, 아직 안 켠 세션은 시작한다. */
+  const openGroup = (group: SessionGroup, focusId?: string) => {
+    const next = forSessions(group.members);
+    setMaximized(false);
+    setView({ tree: next.tree, focus: Math.max(0, group.members.indexOf(focusId ?? group.members[0])) });
+    setFocusTick((n) => n + 1);
+    for (const id of group.members) if (sessionStatus(runsRef.current[id]) === "idle") void start(id);
+  };
   const focusPane = useCallback((index: number) => {
     setView((v) => (v.focus === index ? v : { ...v, focus: index }));
   }, []);
@@ -279,6 +319,23 @@ export default function App() {
     },
     // 끌기를 시작하며 옮겨 간 초점을 터미널로 되돌린다.
     () => setFocusTick((n) => n + 1),
+    // 사이드바의 세션·묶음 위에 놓으면 묶는다.
+    (session, hit) => {
+      dropQueue.current = dropQueue.current.then(async () => {
+        const now = stateRef.current;
+        if (!now) return;
+        const out = dropOnto(now.groups ?? [], now.sessions, session, hit, newGroupId);
+        if (!out) return;
+        if ("error" in out) return setNotice(out.error);
+        try {
+          const next = setState(await api.setGroups(out.groups));
+          const made = out.focus && next.groups?.find((g) => g.id === out.focus!.group);
+          if (made) openGroup(made, out.focus!.session);
+        } catch (error) {
+          setNotice(String(error));
+        }
+      });
+    },
   );
 
   // 터미널보다 먼저 받아, 앱 단축키는 셸에 보내지 않는다.
@@ -353,6 +410,56 @@ export default function App() {
     setFocusTick((n) => n + 1);
     if (sessionStatus(runs[id]) === "idle") void start(id);
   };
+  /** 묶이지 않은 세션: 칸 하나로 보여 준다. */
+  const openSingle = (id: string) => {
+    setMaximized(false);
+    setView(single(id));
+    setFocusTick((n) => n + 1);
+    if (sessionStatus(runs[id]) === "idle") void start(id);
+  };
+  /** 묶음 이름 바꾸기. 끌어놓기 저장과 같은 줄에 서서, 그 사이에 바뀐 멤버를 옛 값으로 덮어쓰지 않는다. */
+  const renameGroup = (group: SessionGroup, name: string) => {
+    dropQueue.current = dropQueue.current.then(async () => {
+      const now = stateRef.current;
+      if (!now?.groups?.some((g) => g.id === group.id)) return;
+      try {
+        setState(await api.setGroups(now.groups.map((g) => (g.id === group.id ? { ...g, name } : g))));
+      } catch (error) {
+        setNotice(String(error));
+      }
+    });
+  };
+  const deleteGroup = (group: SessionGroup) => {
+    // 끌어놓기 저장과 같은 줄에 세운다(저장 응답이 오기 전의 옛 멤버를 지우지 않게). 그 뒤 백엔드에서 지금 묶음을
+    // 다시 읽어, 확인창을 연 뒤 바뀐 멤버·이미 없어진 묶음을 정확히 따른다.
+    dropQueue.current = dropQueue.current.then(async () => {
+      const gone: string[] = [];
+      let next: StoredState | undefined;
+      try {
+        const fresh = setState((await api.appState()).state);
+        const current = fresh.groups?.find((g) => g.id === group.id);
+        if (!current) return;
+        for (const id of current.members) {
+          next = setState(await api.deleteSession(id));
+          gone.push(id);
+        }
+      } catch (error) {
+        const left = gone.length ? " (이미 지운 세션은 목록에서 빠졌어요. 남은 세션은 따로 지울 수 있어요)" : "";
+        setNotice(`${String(error)}${left}`);
+      } finally {
+        // 중간에 실패해도 이미 지운 것은 화면에서 뺀다.
+        if (gone.length && next) forget(gone, next);
+      }
+    });
+  };
+  // 사이드바 위에서 끄는 중이면 놓을 자리와 결과 문구를 보여 준다.
+  const side = drag?.side;
+  const sideOutcome = side && drag ? dropOnto(state.groups ?? [], state.sessions, drag.session, side, () => "preview") : null;
+  const mark = side && sideOutcome ? { hit: side, bad: "error" in sideOutcome } : undefined;
+  const dropNote =
+    side && drag && sideOutcome
+      ? { text: describeDrop(state.groups ?? [], state.sessions, drag.session, side) ?? "", bad: "error" in sideOutcome }
+      : undefined;
   const visible = leaves(view.tree).filter((s) => s !== null);
   const selected = leaves(view.tree)[view.focus] ?? undefined;
   // 두 칸일 때는 사이드바에 어느 쪽에 보이는지 적는다.
@@ -373,10 +480,10 @@ export default function App() {
     setFocusTick((n) => n + 1);
   };
   const forget = (ids: string[], next: StoredState) => {
-    setState(next);
+    const adopted = setState(next); // 다음 끌어놓기가 삭제 전 상태를 읽지 않게 바로 반영한다(옛 응답이면 더 새 상태)
     setRuns((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))));
     setHooks((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))));
-    const left = next.sessions.map((s) => s.id);
+    const left = adopted.sessions.map((s) => s.id);
     setView((v) => ({ ...v, tree: prune(v.tree, left) }));
   };
   const pane = (id: string | null, focused: boolean) => {
@@ -473,7 +580,12 @@ export default function App() {
           onDragStart={begin}
           dragging={drag?.session}
           places={places}
-          onSelect={(s) => open(s.id)}
+          mark={mark}
+          dropNote={dropNote}
+          onSelect={(s) => openSingle(s.id)}
+          onSelectGroup={openGroup}
+          onDeleteGroup={deleteGroup}
+          onRenameGroup={renameGroup}
           onAddProject={() => setModal({ type: "project" })}
           onNewSession={(projectId) => setModal({ type: "session", projectId })}
           onRemoveProject={(project) => setModal({ type: "remove-project", project })}
@@ -518,6 +630,11 @@ export default function App() {
         </main>
       </div>
 
+      {drag && (
+        <div className="drag-ghost" style={{ left: drag.x + 14, top: drag.y + 14 }} aria-hidden="true">
+          {state.sessions.find((s) => s.id === drag.session)?.name}
+        </div>
+      )}
       {modal?.type === "project" && (
         <NewProject
           shells={shells}
@@ -557,7 +674,7 @@ export default function App() {
             const ids = state.sessions.map((s) => s.id);
             arrange(() => ({ tree: prune(layout.tree, ids), focus: 0 }));
           }}
-          onDelete={async (id) => setState(await api.deleteLayout(id))}
+          onDelete={async (id) => void setState(await api.deleteLayout(id))}
         />
       )}
       {modal?.type === "delete-session" && (

@@ -10,6 +10,7 @@ const COMMANDS: &[&str] = &[
     "project_rename",
     "project_set_worktree",
     "session_rename",
+    "groups_set",
     "session_start",
     "session_attach",
     "session_detach",

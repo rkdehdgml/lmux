@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lmux 세션 묶음 시안</title>
+<style>
+:root{--bg:#0b0d12;--side:#10131a;--card:#171b25;--card2:#1d2230;--line:#262c3b;--txt:#e6e9f0;--dim:#8a93a5;--blue:#3b82f6;--green:#4cc38a;--amber:#d9a441;--red:#ef5b5b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:13px/1.4 "Segoe UI","Malgun Gothic",sans-serif;display:flex;height:100vh;overflow:hidden;user-select:none}
+#side{width:300px;background:var(--side);border-right:1px solid var(--line);padding:12px;overflow:auto;flex:none}
+#main{flex:1;display:flex;flex-direction:column;min-width:0}
+h4{margin:0 0 10px;font-size:12px;color:var(--dim);font-weight:600}
+.proj{margin-bottom:16px}
+.proj-h{font-weight:700;padding:4px 2px;display:flex;gap:8px;align-items:center}
+.proj-body{margin-left:8px;padding-left:8px;border-left:1px solid var(--line);min-height:28px}
+.row{position:relative;padding:8px 10px;margin:4px 0;border-radius:8px;cursor:default;display:flex;align-items:center;gap:8px;touch-action:none}
+.row:hover{background:var(--card)}
+.row.sel{background:var(--card2);outline:1px solid #34406a}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--green);flex:none}
+.dot.run{background:#fff}.dot.work{background:var(--blue)}
+.nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.tag{font-size:10px;padding:0 6px;border-radius:8px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+.tag.tmux{color:var(--green);border-color:var(--green)}
+.del{opacity:0;border:0;background:none;color:var(--dim);cursor:default;font-size:13px}
+.row:hover .del,.chip:hover .del,.gh:hover .del{opacity:1}
+.del:hover{color:var(--red)}
+.group{margin:6px 0;border:1px solid #34406a;border-radius:10px;background:#141a2a;padding:6px;position:relative}
+.group.sel{outline:1px solid var(--blue)}
+.gh{display:flex;align-items:center;gap:8px;padding:2px 4px 6px;cursor:default;touch-action:none}
+.gh .grip{color:var(--dim)}
+.gh .cnt{font-size:11px;color:var(--blue)}
+.chips{display:flex;flex-direction:column;gap:4px}
+.chip{flex:1;min-width:0;position:relative;padding:6px 6px;border-radius:7px;background:var(--card);cursor:default;display:flex;flex-direction:row;align-items:center;gap:8px;touch-action:none;border:1px solid transparent}
+.chip:hover{background:var(--card2)}
+.chip.sel{border-color:var(--blue)}
+.chip .top{display:flex;align-items:center;gap:5px;min-width:0}
+.chip .nm{font-size:13px;flex:1}
+.chip .num{font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip .del{font-size:11px;padding:0 2px}
+.chip .num{width:12px;text-align:center}
+.hint{font-size:11px;color:var(--dim);margin-top:6px}
+/* 드롭 표시 */
+.drop-merge{outline:2px solid var(--blue);background:#16233f!important}
+.drop-before::before,.drop-after::after{content:"";position:absolute;left:4px;right:4px;height:3px;border-radius:2px;background:var(--blue);z-index:5}
+.drop-before::before{top:-3px}.drop-after::after{bottom:-3px}
+.group.drop-join{outline:2px solid var(--blue);background:#16233f}
+.bad{outline:2px solid var(--red)!important}
+body.dragging,body.dragging *{cursor:default!important}
+#ghost{position:fixed;z-index:50;pointer-events:none;background:var(--card2);border:1px solid var(--blue);border-radius:8px;padding:6px 10px;opacity:.92;display:none;box-shadow:0 6px 20px #0008}
+#bar{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center}
+#bar .t{font-weight:700}
+#grid{flex:1;padding:10px;display:grid;gap:8px;min-height:0}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;display:flex;flex-direction:column;min-height:0}
+.panel.foc{border-color:var(--blue)}
+.panel .ph{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.panel .order{background:var(--blue);color:#fff;border-radius:50%;width:20px;height:20px;display:grid;place-items:center;font-size:11px;font-weight:700}
+.panel pre{margin:0;color:#9fb0cc;font:12px/1.5 Consolas,monospace;white-space:pre-wrap;opacity:.8}
+#live{padding:8px 14px;border-top:1px solid var(--line);background:var(--side);min-height:36px;display:flex;gap:16px;align-items:center}
+#live b{color:var(--blue)}
+#live .no{color:var(--red)}
+#toast{position:fixed;left:50%;bottom:60px;transform:translateX(-50%);background:#2a1f1f;border:1px solid var(--red);color:#ffd5d5;padding:10px 16px;border-radius:8px;display:none;z-index:60}
+#modal{position:fixed;inset:0;background:#000a;display:none;place-items:center;z-index:70}
+#modal .box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;width:340px}
+#modal .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+button.b{border:1px solid var(--line);background:var(--card2);color:var(--txt);padding:6px 14px;border-radius:7px;cursor:default;font:inherit}
+button.b.red{background:#5b2323;border-color:var(--red)}
+.note{margin:10px 14px;padding:10px;border:1px dashed var(--line);border-radius:8px;color:var(--dim);font-size:12px}
+</style>
+</head>
+<body>
+<div id="side"><h4>프로젝트 (시안: 직접 드래그해 보세요)</h4><div id="tree"></div>
+<div class="hint">최대 4개까지 세션을 묶을 수 있고 4개까지 분할이 가능합니다.</div></div>
+<div id="main">
+  <div id="bar"><span class="t" id="title"></span><span id="sub" class="tag"></span></div>
+  <div class="note">시안입니다. ① 세션 줄을 다른 세션 <b>가운데</b>에 놓으면 묶음 생성 ② 줄의 위·아래 가장자리에 놓으면 순서만 변경 ③ 묶음 안 칩을 좌우로 끌면 순서 변경(오른쪽 분할 화면에 바로 반영) ④ 묶음 밖 빈 곳에 놓으면 묶음에서 빼기 ⑤ 다른 프로젝트로는 놓이지 않음. 아래 표시줄에 "놓으면 어떻게 되는지"가 실시간으로 나옵니다.</div>
+  <div id="grid"></div>
+  <div id="live">드래그하면 여기에 결과가 표시돼요</div>
+</div>
+<div id="ghost"></div>
+<div id="toast"></div>
+<div id="modal"><div class="box"><b id="mtitle"></b><p id="mtext" style="color:var(--dim)"></p><div class="btns"><button class="b" id="mno">취소</button><button class="b red" id="myes">삭제</button></div></div></div>
+<script>
+const MAX = 4;
+const S = {
+  s1:{n:"리팩터링 작업",sh:"WSL",tmux:true,st:"work"}, s2:{n:"코드 리뷰",sh:"WSL",tmux:true,st:"run"},
+  s3:{n:"빌드 확인",sh:"PowerShell",st:"ok"}, s4:{n:"배포 스크립트",sh:"CMD",st:"ok"},
+  s5:{n:"문서 정리",sh:"PowerShell",st:"ok"}, s6:{n:"실험 세션",sh:"WSL",tmux:false,st:"run"},
+  s7:{n:"로그 분석",sh:"CMD",st:"ok"}, s8:{n:"DB 점검",sh:"WSL",tmux:true,st:"run"}, s9:{n:"보고서",sh:"PowerShell",st:"ok"},
+};
+const P = [
+  {id:"A",name:"프로젝트 A",items:[{t:"g",id:"g1"},{t:"s",id:"s4"},{t:"s",id:"s5"},{t:"s",id:"s6"}]},
+  {id:"B",name:"프로젝트 B",items:[{t:"s",id:"s7"},{t:"s",id:"s8"},{t:"s",id:"s9"}]},
+];
+const G = {g1:{n:"묶음 1",m:["s1","s2","s3"]}};
+let sel = {t:"g",id:"g1",focus:"s1"}, gcount = 1;
+const $ = (q,r=document)=>r.querySelector(q);
+
+const projOf = id => P.find(p => p.items.some(i => (i.t==="s"&&i.id===id) || (i.t==="g"&&G[i.id].m.includes(id))));
+const groupOf = id => Object.keys(G).find(g => G[g].m.includes(id));
+const abbr = s => s.sh==="WSL" ? (s.tmux?"WSL·tmux":"WSL") : s.sh==="PowerShell" ? "PS" : s.sh;
+const tag = s => `<span class="tag">${s.sh}</span>` + (s.sh==="WSL" ? (s.tmux ? `<span class="tag tmux">tmux</span>` : `<span class="tag" style="color:var(--amber);border-color:var(--amber)">tmux 없음</span>`) : "");
+
+function render(){
+  $("#tree").innerHTML = P.map(p => `<div class="proj" data-proj="${p.id}"><div class="proj-h">📁 ${p.name}</div><div class="proj-body" data-body="${p.id}">` +
+    p.items.map(it => it.t==="s" ? rowHtml(it.id) : groupHtml(it.id)).join("") + `</div></div>`).join("");
+  renderMain();
+}
+function rowHtml(id){
+  const s=S[id], on = sel.t==="s"&&sel.id===id;
+  return `<div class="row ${on?"sel":""}" data-sid="${id}" data-drag="s"><span class="dot ${s.st}"></span><span class="nm">${s.n}</span>${tag(s)}<button class="del" data-delsid="${id}" title="세션 삭제">🗑</button></div>`;
+}
+function groupHtml(gid){
+  const g=G[gid], on = sel.t==="g"&&sel.id===gid;
+  return `<div class="group ${on?"sel":""}" data-gid="${gid}"><div class="gh" data-drag="g" data-gdrag="${gid}"><span class="grip">⠿</span><b>${g.n}</b><span class="cnt">${g.m.length}분할</span><span style="flex:1"></span><button class="del" data-delg="${gid}" title="묶음 전체 삭제">🗑</button></div>` +
+    `<div class="chips">` + g.m.map((id,i)=>{const s=S[id];return `<div class="chip ${on&&sel.focus===id?"sel":""}" data-chip="${id}" data-drag="s" data-gid="${gid}"><span class="num">${i+1}</span><span class="dot ${s.st}"></span><span class="nm">${s.n}</span>${tag(s)}<button class="del" data-delsid="${id}" title="세션 삭제">✕</button></div>`}).join("") + `</div></div>`;
+}
+function layoutOf(ids){
+  const n=ids.length;
+  if(n===1) return {cols:"1fr",rows:"1fr",areas:['"a"']};
+  if(n===2) return {cols:"1fr 1fr",rows:"1fr",areas:['"a b"']};
+  if(n===3) return {cols:"1.4fr 1fr",rows:"1fr 1fr",areas:['"a b"','"a c"']};
+  return {cols:"1fr 1fr",rows:"1fr 1fr",areas:['"a b"','"c d"']};
+}
+function renderMain(){
+  const ids = sel.t==="g" ? G[sel.id].m : [sel.id];
+  const L = layoutOf(ids);
+  $("#title").textContent = sel.t==="g" ? `${G[sel.id].n} · ${ids.length}분할` : `${S[sel.id].n} · 단일 화면`;
+  $("#sub").textContent = sel.t==="g" ? "묶음 클릭 → 묶인 개수만큼 분할" : "묶이지 않은 세션 → 단일 화면";
+  const g=$("#grid"); g.style.gridTemplateColumns=L.cols; g.style.gridTemplateRows=L.rows; g.style.gridTemplateAreas=L.areas.join(" ");
+  g.innerHTML = ids.map((id,i)=>{const s=S[id];return `<div class="panel ${sel.focus===id?"foc":""}" style="grid-area:${"abcd"[i]}"><div class="ph"><span class="order">${i+1}</span><b>${s.n}</b>${tag(s)}</div><pre>$ ${s.sh==="WSL"?"claude":s.sh==="CMD"?"dir":"Get-ChildItem"}\n(${s.n} 화면)</pre></div>`}).join("");
+}
+
+/* ---------- 상태 변경 ---------- */
+function detach(id){
+  // 어떤 곳에 있든 빼낸다. 묶음이 1개만 남으면 해제.
+  for(const p of P){
+    const i = p.items.findIndex(x=>x.t==="s"&&x.id===id);
+    if(i>=0){p.items.splice(i,1);return}
+    for(let k=0;k<p.items.length;k++){
+      const it=p.items[k]; if(it.t!=="g") continue;
+      const g=G[it.id], j=g.m.indexOf(id); if(j<0) continue;
+      g.m.splice(j,1);
+      if(g.m.length===1){p.items.splice(k,1,{t:"s",id:g.m[0]}); if(sel.t==="g"&&sel.id===it.id) sel={t:"s",id:g.m[0]}; delete G[it.id]}
+      return;
+    }
+  }
+}
+function insertItem(p, idx, item){ p.items.splice(Math.max(0,Math.min(idx,p.items.length)),0,item) }
+function itemIndex(p,id,t){return p.items.findIndex(x=>x.t===t&&x.id===id)}
+
+/* ---------- 드래그 ---------- */
+let drag=null;
+const ghost=$("#ghost");
+document.addEventListener("pointerdown",e=>{
+  if(e.button!==0||e.target.closest("button"))return;
+  const el=e.target.closest("[data-drag]"); if(!el)return;
+  drag={el,kind:el.dataset.drag,sid:el.dataset.sid||el.dataset.chip,gid:el.dataset.gdrag,x:e.clientX,y:e.clientY,on:false,t:null};
+});
+document.addEventListener("pointermove",e=>{
+  if(!drag)return;
+  if(!drag.on){ if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6)return; drag.on=true; document.body.classList.add("dragging"); ghost.style.display="block";
+    ghost.textContent = drag.kind==="g" ? G[drag.gid].n : S[drag.sid].n; }
+  ghost.style.left=(e.clientX+12)+"px"; ghost.style.top=(e.clientY+8)+"px";
+  drag.t = target(e.clientX,e.clientY); paint(drag.t);
+});
+document.addEventListener("pointerup",e=>{
+  if(!drag)return;
+  const d=drag; drag=null; ghost.style.display="none"; clearMarks(); document.body.classList.remove("dragging");
+  if(!d.on){ click(d); return }
+  const t=d.t; if(!t||t.bad){ if(t&&t.bad) toast(t.msg); $("#live").innerHTML="취소됨"; return }
+  apply(d,t); render();
+});
+document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&drag){drag=null;document.body.classList.remove("dragging");ghost.style.display="none";clearMarks();$("#live").innerHTML="취소됨"} });
+
+function click(d){
+  if(d.kind==="g"){ sel={t:"g",id:d.gid,focus:G[d.gid].m[0]} }
+  else if(d.el.dataset.chip){ const gid=d.el.dataset.gid; sel={t:"g",id:gid,focus:d.sid} }
+  else sel={t:"s",id:d.sid,focus:d.sid};
+  render();
+}
+function target(x,y){
+  ghost.style.display="none"; const el=document.elementFromPoint(x,y); ghost.style.display="block";
+  if(!el) return null;
+  const srcProj = drag.kind==="g" ? P.find(p=>p.items.some(i=>i.t==="g"&&i.id===drag.gid)) : projOf(drag.sid);
+  const body=el.closest("[data-body]");
+  if(!body) return {none:true,msg:"여기에는 놓을 수 없어요"};
+  const proj=P.find(p=>p.id===body.dataset.body);
+  if(proj!==srcProj) return {bad:true,el:body,msg:"다른 프로젝트의 세션과는 묶을 수 없어요",txt:"다른 프로젝트에는 놓을 수 없어요"};
+  const rect=(n)=>n.getBoundingClientRect();
+  // 묶음 안의 칩
+  const chip=el.closest("[data-chip]");
+  if(chip && drag.kind==="s"){
+    const gid=chip.dataset.gid, g=G[gid], inGroup=g.m.includes(drag.sid);
+    if(!inGroup && g.m.length>=MAX) return {bad:true,el:chip.closest(".group"),msg:"최대 4개까지 세션을 묶을 수 있고 4개까지 분할이 가능합니다.",txt:"가득 찬 묶음(4개)에는 넣을 수 없어요"};
+    if(chip.dataset.chip===drag.sid) return {none:true};
+    const r=rect(chip), after = y > r.top + r.height/2;
+    return {mode:"chip",el:chip,gid,ref:chip.dataset.chip,after,txt:`${g.n}의 ${after?"뒤":"앞"}에 넣기 → 분할 화면 순서에 반영`};
+  }
+  const grp=el.closest(".group");
+  if(grp && drag.kind==="s"){
+    const gid=grp.dataset.gid, g=G[gid], inGroup=g.m.includes(drag.sid);
+    if(!inGroup && g.m.length>=MAX) return {bad:true,el:grp,msg:"최대 4개까지 세션을 묶을 수 있고 4개까지 분할이 가능합니다.",txt:"가득 찬 묶음(4개)에는 넣을 수 없어요"};
+    if(inGroup) return {none:true};
+    return {mode:"join",el:grp,gid,txt:`${g.n}에 추가 (${g.m.length+1}분할이 돼요)`};
+  }
+  const row=el.closest(".row");
+  if(row){
+    const id=row.dataset.sid;
+    if(drag.kind==="s"&&id===drag.sid) return {none:true};
+    const r=rect(row), f=(y-r.top)/r.height;
+    if(drag.kind==="s" && f>.25 && f<.75) return {mode:"merge",el:row,ref:id,txt:`"${S[id].n}"와 새 묶음 만들기 (2분할)`};
+    return {mode:"order",el:row,ref:id,after:f>=.5,txt:"순서만 바꾸기"};
+  }
+  if(grp && drag.kind==="g"){ const gid=grp.dataset.gid; if(gid===drag.gid)return{none:true}; const r=rect(grp); return {mode:"order",el:grp,gid,ref:gid,after:(y-r.top)/r.height>=.5,txt:"묶음 순서 바꾸기"}; }
+  return {mode:"end",el:body,proj:proj,txt: drag.kind==="s"&&groupOf(drag.sid) ? "묶음에서 빼서 따로 두기" : "맨 아래로 이동"};
+}
+function clearMarks(){ document.querySelectorAll(".drop-merge,.drop-before,.drop-after,.drop-join,.bad").forEach(n=>n.classList.remove("drop-merge","drop-before","drop-after","drop-join","bad")) }
+function paint(t){
+  clearMarks(); const live=$("#live");
+  if(!t||t.none){ live.innerHTML="놓을 수 있는 위치가 아니에요"; return }
+  if(t.bad){ t.el.classList.add("bad"); live.innerHTML=`<span class="no">✕ ${t.txt}</span>`; return }
+  if(t.mode==="merge") t.el.classList.add("drop-merge");
+  else if(t.mode==="join") t.el.classList.add("drop-join");
+  else if(t.mode==="end") {}
+  else t.el.classList.add(t.after?"drop-after":"drop-before");
+  live.innerHTML=`놓으면: <b>${t.txt}</b>`;
+}
+function apply(d,t){
+  if(d.kind==="g"){
+    const p=P.find(p=>p.items.some(i=>i.t==="g"&&i.id===d.gid));
+    const from=itemIndex(p,d.gid,"g"); const it=p.items.splice(from,1)[0];
+    if(t.mode==="order"){ const to=p.items.findIndex(x=>x.id===t.ref); insertItem(p,t.after?to+1:to,it) }
+    else p.items.push(it);
+    return;
+  }
+  const id=d.sid;
+  if(t.mode==="merge"){
+    const p=projOf(t.ref); const at=p.items.findIndex(x=>x.t==="s"&&x.id===t.ref);
+    detach(id); const at2=p.items.findIndex(x=>x.t==="s"&&x.id===t.ref);
+    const gid="g"+(++gcount); G[gid]={n:"묶음 "+gcount,m:[t.ref,id]};
+    p.items.splice(at2,1,{t:"g",id:gid}); sel={t:"g",id:gid,focus:t.ref}; return;
+  }
+  if(t.mode==="join"||t.mode==="chip"){
+    const gid=t.gid; const same=G[gid].m.includes(id);
+    if(same){ G[gid].m.splice(G[gid].m.indexOf(id),1) } else detach(id);
+    if(!G[gid]) return;
+    let idx = t.mode==="chip" ? G[gid].m.indexOf(t.ref)+(t.after?1:0) : G[gid].m.length;
+    G[gid].m.splice(idx,0,id); sel={t:"g",id:gid,focus:id}; return;
+  }
+  const p=projOf(id)||P.find(p=>p.id===t.el.dataset.body);
+  detach(id);
+  const pj=P.find(x=>x.items===p.items)||p;
+  if(t.mode==="order"){ const to=pj.items.findIndex(x=>x.id===t.ref); insertItem(pj,t.after?to+1:to,{t:"s",id}) }
+  else pj.items.push({t:"s",id});
+  sel={t:"s",id,focus:id};
+}
+
+/* ---------- 삭제 ---------- */
+function toast(m){const t=$("#toast");t.textContent=m;t.style.display="block";clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display="none",3200)}
+function ask(title,text,ok){ $("#mtitle").textContent=title; $("#mtext").textContent=text; $("#modal").style.display="grid"; $("#myes").onclick=()=>{$("#modal").style.display="none";ok()}; $("#mno").onclick=()=>$("#modal").style.display="none" }
+document.addEventListener("click",e=>{
+  const ds=e.target.closest("[data-delsid]"), dg=e.target.closest("[data-delg]");
+  if(ds){ const id=ds.dataset.delsid; detach(id); delete S[id]; if(sel.t==="s"&&sel.id===id) sel=firstSel(); if(sel.t==="g"&&!G[sel.id]) sel=firstSel(); render() }
+  if(dg){ const gid=dg.dataset.delg; ask("묶음 전체 삭제","묶여져 있는 세션 모두 삭제됩니다.",()=>{
+    const p=P.find(p=>p.items.some(i=>i.t==="g"&&i.id===gid)); p.items=p.items.filter(i=>!(i.t==="g"&&i.id===gid));
+    G[gid].m.forEach(id=>delete S[id]); delete G[gid]; sel=firstSel(); render() }) }
+});
+function firstSel(){ for(const p of P){ const it=p.items[0]; if(it) return it.t==="s"?{t:"s",id:it.id,focus:it.id}:{t:"g",id:it.id,focus:G[it.id].m[0]} } return {t:"s",id:"s1",focus:"s1"} }
+render();
+</script>
+</body>
+</html>

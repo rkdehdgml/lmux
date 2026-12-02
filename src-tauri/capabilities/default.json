@@ -16,6 +16,7 @@
     "allow-project-rename",
     "allow-project-set-worktree",
     "allow-session-rename",
+    "allow-groups-set",
     "allow-session-start",
     "allow-session-attach",
     "allow-session-detach",

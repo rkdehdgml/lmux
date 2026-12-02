@@ -36,6 +36,13 @@ type Props = {
   onOpenChanges?: () => void;
 };
 
+/** WSL 세션의 tmux 표시. 실행 중이 아니면(아직 pane이 없다) 판단하지 않는다. */
+export function tmuxBadge(session: SessionRecord, status: string): "tmux" | "tmux 없음" | null {
+  if (!session.shell.startsWith("wsl:")) return null;
+  if (session.tmuxPaneId) return "tmux";
+  return status === "running" ? "tmux 없음" : null;
+}
+
 export function SessionPanel({ project, session, run, hook, ...props }: Props) {
   const status = sessionStatus(run);
   const live = hook?.live;
@@ -43,6 +50,7 @@ export function SessionPanel({ project, session, run, hook, ...props }: Props) {
   const pct = ctx ? contextPercent(ctx) : undefined;
   const color = pct !== undefined ? contextColor(pct) : undefined;
   const isWaiting = live?.type === "waiting";
+  const tmux = tmuxBadge(session, status);
   const agent =
     session.agent === "custom"
       ? session.customCommand
@@ -78,6 +86,16 @@ export function SessionPanel({ project, session, run, hook, ...props }: Props) {
           </div>
           <div className="ph-sub dim" title={project.path}>
             {project.name} · <span className="mono">{project.path}</span> · {props.shell} · {agent}
+            {tmux && (
+              <span
+                className={`tmux-badge ${tmux === "tmux" ? "on" : "off"}`}
+                title={tmux === "tmux"
+                  ? "Lmux를 닫아도 이 세션은 WSL에 남아 있어요"
+                  : "WSL에 tmux와 socat을 설치하면 재시작 후 화면이 이어져요"}
+              >
+                {tmux}
+              </span>
+            )}
           </div>
         </div>
         {(status === "failed" || exitCode(run) !== undefined) && (

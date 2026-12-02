@@ -7,6 +7,19 @@
 - 결정 기록은 `docs/decisions.md` D52~D57. 단계별 진행은 `docs/progress.md`.
 - 검증 상태: vitest 83개, cargo test 190개 통과. 실제 앱 e2e(`scripts/e2e/stage-4.sh`가 stage-2·3을 이어서 실행, `paste-image.sh`)는 통과했으나 **stage-3은 PC 부하가 있으면 간헐적으로 실패**한다(타이밍). 실패하면 Lmux가 모두 꺼져 있는지 확인하고 다시 돌린다.
 
+## 2026-12-02 오후 갱신: 세션 묶음 (D78) + tmux 창 분리
+**한 일**: ① tmux를 **세션마다 창 하나**로 바꿈(같은 창에 pane을 나누면 한쪽이 3행으로 눌렸다). `wsl_tmux.rs`의 `split_args`(`new-window`)·`resize_pane`(`resize-window -t <pane>`). 헤더에 `tmux`/`tmux 없음` 배지(`SessionPanel.tsx`의 `tmuxBadge`), 새 세션 창에 WSL 안내. ② **세션 묶음**: 계획서 `docs/superpowers/plans/2026-12-02-session-groups.md`, 시안 `docs/mockups/session-groups.dc.html`. 코드 `store.rs`(`SessionGroup`·`set_groups`·`prune_groups`), `lib.rs`(`groups_set`), `src/groups.ts`(규칙), `layout.ts`(`forSessions`·`single`), `useSessionDrag.ts`(`hitAt`), `Sidebar.tsx`(묶음 카드), `App.tsx`(`openGroup`·`deleteGroup`).
+**검증**: cargo test 383(+실제 WSL 3, 터미널에 `LMUX_SESSION_ID`·`LMUX_CLI`가 있으면 `control::env` 시험 2개가 실패하니 지우고 실행), vitest 155, tsc 통과. 실제 앱 e2e `scripts/e2e/groups.sh`(테스트 전용 앱 ID 빌드 `E2E_TARGET` 필요; 직전 실행의 agent-browser 세션이 남아 있으면 오탐하니 `agent-browser --session lmux-e2e-groups close` 먼저): 묶기·4개 한도·다른 프로젝트 거부·순서 바꾸기→분할 순서·빼기·클릭 영역·Esc 취소·커서·끄는 중 이름표·세션 종류 표시·cmd+PowerShell+WSL tmux 혼합 묶음·재시작 뒤 꺼진 세션 시작·묶음 이름 바꾸기·삭제. 추가 기능(이름표·종류 표시·묶음 이름 바꾸기·같은 묶음 에이전트 우선 해석)도 Codex 8차에서 높음·중간 없음(`docs/reviews/session-groups.md`). 같은 묶음 우선 해석은 `LMUX_SESSION_ID`가 있는 PowerShell·CMD 세션에서만 작동(WSL은 환경을 건드리지 않아 기존처럼 전체에서 고름).
+**2026-12-02 18시 푸시 시점 상태**: 위 기능은 모두 구현·테스트됨. 사용자가 퇴근해 **집 노트북에서 이어서** 한다. 설치 파일(`Lmux_0.1.0_x64-setup.exe`)은 16:40에 만든 것이 바탕화면에 있으나 **그 뒤 추가분**(끄는 중 이름표, 세션 종류 표시, 묶음 이름 바꾸기, 같은 묶음 에이전트 우선 해석, 개정 번호 `rev`)은 **미포함**이다. 집에서 `npm install` 뒤 `npx tauri build`로 다시 만든다.
+**남은 일(집에서)**: ① 최신 설치 파일 빌드·설치 후 사람이 확인: 끄는 중 이름표가 보이는지, 세션 이름 밑 종류 표시(Claude/Codex/셸 · PowerShell/WSL · tmux)가 잘리지 않는지, 묶음 이름 바꾸기(연필), 재시작 뒤 꺼진 세션이 든 묶음 열기, WSL 세션 2개 분할·재시작 재연결. ② PowerShell·CMD의 Claude에서 `lmuxctl send codex "…"`가 **같은 묶음의 Codex**로 가는지 실제로 확인(단위 시험만 했고 실제 Claude·Codex로는 안 해 봄). ③ `savedLayouts`(저장·불러오기) 숨길지 결정. ④ 선택: 키보드·우클릭 메뉴로 묶기, 드래그 중 사이드바 자동 스크롤(요구에 없어 안 함).
+**알려진 한계**: 같은 묶음 우선 해석은 `LMUX_SESSION_ID`가 있는 PowerShell·CMD에서만(WSL 호출자는 기존처럼 전체에서 고름). 이 PC의 Lmux에서 이 세션을 돌리면 터미널에 `LMUX_*` 환경변수가 있어 `cargo test`의 `control::env` 2건이 실패하니 `Remove-Item Env:LMUX_SESSION_ID,Env:LMUX_CLI` 뒤 실행.
+
+## 2026-12-02 갱신: WSL tmux 분할 + 글꼴 적용
+**한 일**: ① WSL 세션을 tmux pane에 매닮(D75). 코드 `src-tauri/src/wsl_tmux.rs`(신규), `workspace.rs`(`TmuxPlan`·`TmuxCleanup`), `lib.rs`(`attach_tmux`·`session_resize`), `shell.rs`(`wsl_socat_proxy`), `store.rs`(`tmux_pane_id`). 계획서 `docs/superpowers/plans/2026-12-02-wsl-tmux-pane.md`와 **다르게 정한 것**은 D75와 `.superpowers/sdd/2026-12-02-wsl-tmux-pane/progress.md`(git에 없음)에 있다. ② 설정의 글꼴·크기·줄 간격·커서가 터미널에 **적용되지 않던 것**을 고치고 글꼴을 22종으로(D76, D77). 코드 `src/fonts.ts`·`fontFaces.ts`·`terminalPrefs.ts`·`TerminalView.tsx`·`SetLook.tsx`.
+**검증**: cargo test 374(실제 WSL 시험 3개 포함: `cargo test wsl_tmux -- --include-ignored`, Ubuntu에 tmux·socat 필요, 시험이 느리다 약 45초), vitest 123, tsc 통과. 실제 ConPTY→wsl.exe→socat→tmux 왕복·재연결(`real_conpty_relay_round_trip_and_reconnect`)과 22종 글꼴 렌더링(브라우저)을 확인했다. **Codex 교차검증 11차에서 높음·중간 없음**(`docs/reviews/tmux-fonts.md`, 위임문 `tmux-fonts-brief.md`).
+**WSL 준비**: Ubuntu에 `socat`이 없으면 tmux 경로를 쓰지 않고 예전 방식으로 뜬다. 설치 `wsl -d Ubuntu -u root -- apt-get install -y socat`(이 PC에는 2026-12-02 설치함).
+**남은 일**: ① 설치 파일 빌드(`npx tauri build`)·바탕화면 교체·커밋·푸시(사용자가 요청 작업이 모두 끝난 뒤 하겠다고 함) ② 설치본에서 사람이 확인: WSL 세션 두 개 분할, 앱을 닫았다 열어 같은 pane에 다시 붙는지, 설정에서 글꼴 22종·크기·줄 간격·커서 변경이 열린 터미널에 바로 반영되는지 ③ (선택) 실제 앱 자동 확인 스크립트 `scripts/e2e/wsl-tmux.sh`(테스트 전용 앱 ID 빌드가 필요, `rename.sh`·`resume.sh` 참고) — 아직 없음 ④ 한계(D75): 패널 크기가 서로 다른 pane의 너비 불일치, 재시작 뒤 Claude 훅 포트 불일치 ⑤ 성능 탭의 WebGL·스크롤백 설정은 아직 터미널에 적용되지 않음(글꼴과 같은 문제, 요청 없어 손대지 않음).
+
 ## 2026-12-01 저녁 갱신: 이어받기·worktree·Enter 수정 (집에서 이어서)
 **한 일(구현·검증 완료, 이 커밋에 포함)**
 - 대화 이어받기(D71): Claude는 `Stop` 훅의 `session_id`를 저장해 `claude --resume`, Codex는 `~/.codex/sessions`의 기록 파일에서 **생성 시각·같은 폴더·후보 1개**일 때만 ID를 저장해 `codex resume`. 코드 `agent.rs`(`resume_line`), `codex_resume.rs`, `lib.rs`(`watch_codex_conversation`).
@@ -19,7 +32,7 @@
 1. 4차 Codex 지적 중 미반영: ① [높음, 결정 필요] 아주 긴 붙여넣기 표식(`[Pasted Content…]`)만 보고 자동 Enter를 보내는 것 — 사용자가 "현재 유지(보류)" 결정. ~~② Codex 감시 스레드가 자연 종료한 실행을 `running()`으로 못 거름.~~ ✅ 수정 완료(7차 검증까지 통과). ~~③ 숨김 세션 롤백이 `finish_session` 안(잠금 안)에서 Git 정리.~~ ✅ 수정 완료(7차 검증까지 통과).
 2. ~~**4차 수정 이후 Codex 재검증.** 5차~7차까지 진행, 높음·중간 없음 확인.~~ ✅ 완료.
 3. 설치본 재설치: 설치본(`%LOCALAPPDATA%\Lmux`)은 아직 옛 버전이다. 설치 파일은 `src-tauri/target/release/bundle/nsis/Lmux_0.1.0_x64-setup.exe`(git에 없음, `npx tauri build`로 만든다). **설치하면 실행 중인 Lmux와 그 안의 Claude·Codex 세션이 모두 종료**되므로 진행 중인 작업이 없을 때 한다. 옛 세션은 대화 ID가 저장돼 있지 않아 새 대화로 시작한다.
-4. **다음 단계: WSL에서 tmux로 화면 분할**(사용자 요청 2026-12-01, "현재 작업이 모두 이상 없으면 다음 단계"). 아직 설계도 시작 안 했다. superpowers 브레인스토밍부터.
+4. ~~다음 단계: WSL에서 tmux로 화면 분할~~ → **구현 완료(2026-12-02, 미커밋이면 `git status`)**. 아래 "2026-12-02 갱신" 참고.
 5. 알려진 한계: worktree 폴더에 Git이 무시하는 파일(node_modules 등)이 있으면 지우지 않고 남김, WSL 셸은 worktree 세션 거절, 저장소 하위 폴더 프로젝트는 worktree 불가, 새 worktree 폴더마다 Claude·Codex가 신뢰 확인을 물음, `--resume` 대상 기록이 지워졌으면 셸만 남음.
 
 **e2e 주의**: 테스트 앱은 앱 ID를 바꿔 따로 빌드한다(`CARGO_TARGET_DIR=<임시> npx tauri build --no-bundle --config '{"identifier":"io.github.lmux.e2etest"}'`). 그렇지 않으면 단일 인스턴스 규칙 때문에 사용자의 Lmux 창이 앞으로 올라온다. 스크립트를 돌리는 Claude의 환경변수(`CLAUDE*`)를 물려받으면 안쪽 Claude가 대화를 저장하지 않으므로 스크립트가 비워서 실행한다.

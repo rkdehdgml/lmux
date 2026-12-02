@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   drop,
   dropZone,
+  forSessions,
   geometry,
   leaves,
   type Node,
@@ -12,6 +13,7 @@ import {
   resize,
   roomFor,
   show,
+  single,
   split,
   transpose,
   type View,
@@ -208,5 +210,24 @@ describe("geometry", () => {
     expect(zoneAt(0.95, 0.6)).toBe("right");
     expect(zoneAt(0.5, 0.02)).toBe("top");
     expect(zoneAt(0.6, 0.98)).toBe("bottom");
+  });
+});
+
+describe("묶음 열기", () => {
+  it("묶인 세션을 순서대로 1~4칸에 나눈다", () => {
+    for (const ids of [["a"], ["a", "b"], ["a", "b", "c"], ["a", "b", "c", "d"]]) {
+      const view = forSessions(ids);
+      expect(leaves(view.tree)).toEqual(ids);
+      expect(presetOf(view.tree)).toBe(ids.length);
+      expect(view.focus).toBe(0);
+    }
+  });
+  it("묶이지 않은 세션은 칸 하나", () => {
+    const view = single("a");
+    expect(leaves(view.tree)).toEqual(["a"]);
+    expect(view.focus).toBe(0);
+  });
+  it("4개를 넘기면 앞의 4개만 쓴다", () => {
+    expect(leaves(forSessions(["a", "b", "c", "d", "e"]).tree)).toEqual(["a", "b", "c", "d"]);
   });
 });

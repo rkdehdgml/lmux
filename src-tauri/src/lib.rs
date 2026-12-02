@@ -21,6 +21,7 @@ mod store;
 mod usage;
 mod windows;
 mod workspace;
+mod wsl_tmux;
 
 use account::AccountRegistry;
 use changes::{FileTracker, GitWorktreeInfo};
@@ -207,19 +208,23 @@ fn project_remove(
     sessions: State<'_, Sessions>,
     id: String,
 ) -> Result<StoredState, String> {
-    let (state, cleanups) = {
+    let (state, cleanups, panes) = {
         let mut ws = lock(&workspace)?;
         // 정리 정보는 기록을 지우기 전에 얻고, 기록 삭제가 **성공한 뒤** 셸을 끝내고 잠금 밖에서 정리한다
         // (기록 삭제가 실패했는데 셸만 죽거나 폴더만 사라지는 일을 막는다).
         let cleanups = ws.project_worktree_cleanups(&id);
+        let panes = ws.project_tmux_cleanups(&id);
         for session in ws.store.remove_project(&id)? {
             ws.forget(&session);
             sessions.kill(&session);
         }
-        (ws.store.state().clone(), cleanups)
+        (ws.store.state().clone(), cleanups, panes)
     };
     for cleanup in cleanups {
         cleanup.run();
+    }
+    for pane in panes {
+        pane.run();
     }
     Ok(state)
 }
@@ -274,6 +279,14 @@ fn project_set_worktree(
     Ok(ws.store.state().clone())
 }
 
+/// 세션 묶음 전체를 저장한다. 규칙을 어기면(다른 프로젝트·5개 등) 저장하지 않고 이유를 돌려준다.
+#[tauri::command(async)]
+fn groups_set(workspace: Shared<'_>, groups: Vec<store::SessionGroup>) -> Result<StoredState, String> {
+    let mut ws = lock(&workspace)?;
+    ws.store.set_groups(groups)?;
+    Ok(ws.store.state().clone())
+}
+
 #[tauri::command(async)]
 fn session_rename(
     workspace: Shared<'_>,
@@ -302,17 +315,21 @@ fn session_delete(
     sessions: State<'_, Sessions>,
     id: String,
 ) -> Result<StoredState, String> {
-    let (state, cleanup) = {
+    let (state, cleanup, pane) = {
         let mut ws = lock(&workspace)?;
         // 정리 정보는 기록을 지우기 전에 얻고, 기록 삭제가 **성공한 뒤** 셸을 끝내고 잠금 밖에서 정리한다.
         let cleanup = ws.worktree_cleanup(&id);
+        let pane = ws.tmux_cleanup(&id);
         ws.store.remove_session(&id)?;
         ws.forget(&id);
         sessions.kill(&id);
-        (ws.store.state().clone(), cleanup)
+        (ws.store.state().clone(), cleanup, pane)
     };
     if let Some(cleanup) = cleanup {
         cleanup.run();
+    }
+    if let Some(pane) = pane {
+        pane.run();
     }
     Ok(state)
 }
@@ -347,6 +364,12 @@ fn start_session(
     if let Some(run) = sessions.running(&id) {
         return Ok(SessionStarted { run, os_build });
     }
+    // 같은 세션의 시작은 한 번에 하나. 기다리는 동안 다른 요청이 시작했을 수 있어 다시 확인한다.
+    let start_lock = start_lock_for(&id);
+    let _starting = start_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(run) = sessions.running(&id) {
+        return Ok(SessionStarted { run, os_build });
+    }
 
     // Claude 에이전트이면 훅 설정 파일을 만들고 토큰을 HookServer에 등록한다.
     {
@@ -375,8 +398,15 @@ fn start_session(
 
     // 폴더 확인은 응답 없는 네트워크 경로에서 오래 걸릴 수 있어 잠금 밖에서 한다.
     let launch = lock(&workspace)?.launch(&id)?;
-    let (mut command, typed) =
-        shell::command(&launch.shell, &launch.cwd, launch.startup.as_deref())?;
+    // WSL 세션은 tmux pane에 붙는다. tmux·socat이 없으면 예전 방식으로 띄운다.
+    let attached = match &launch.tmux {
+        Some(plan) => attach_tmux(&workspace, plan)?,
+        None => None,
+    };
+    let (mut command, typed) = match (&launch.tmux, &attached) {
+        (Some(plan), Some(_)) => (shell::wsl_socat_proxy(&plan.distro, &plan.sock)?, None),
+        _ => shell::command(&launch.shell, &launch.cwd, launch.startup.as_deref())?,
+    };
     // 이 세션에서 lmuxctl을 부르면 누가 불렀는지 알 수 있게 한다(WSL 제외).
     control::env::apply(&mut command, &id, launch.shell.starts_with("wsl:"));
     // 삭제와 겹쳐 기록 없는 셸이 남지 않도록 기록을 다시 확인하고 시작이 끝날 때까지 잠근다.
@@ -435,7 +465,78 @@ fn start_session(
     }
 
     ws.launched(&id);
+    if let (Some(plan), Some(pane)) = (launch.tmux.clone(), attached) {
+        // 시작할 때의 크기를 모아 적용한다. 화면이 글자 크기를 잰 뒤 `session_resize`로 보내는 크기가 나중에 오면
+        // 그것이 이긴다(`resize_soon`은 가장 나중 요청만 적용). 화면 없는 숨김 세션은 이 크기로 남는다.
+        wsl_tmux::resize_soon(&id, plan.distro.clone(), plan.session_name.clone(), pane.pane_id.clone(), plan.owner.clone(), cols, rows);
+        // 접속이 끝난 뒤 화면을 다시 그리게 한다(중계는 새로 나오는 출력만 전달한다).
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            let _ = wsl_tmux::refresh(&plan.distro, &pane.pane_id);
+        });
+    }
     Ok(SessionStarted { run, os_build })
+}
+
+/// 붙은 tmux pane.
+struct TmuxPane {
+    pane_id: String,
+}
+
+/// 같은 세션의 시작을 한 번에 하나씩 하게 하는 잠금. 두 요청이 pane을 따로 만들거나 서로의 중계를 교체하지 않게,
+/// 뒤에 온 요청은 앞의 시작이 끝나길 기다렸다가 이미 시작됐으면 그 실행을 돌려받는다.
+fn start_lock_for(session_id: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
+    static LOCKS: std::sync::Mutex<Vec<(String, std::sync::Arc<std::sync::Mutex<()>>)>> = std::sync::Mutex::new(Vec::new());
+    let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, lock)) = locks.iter().find(|(id, _)| id == session_id) {
+        return lock.clone();
+    }
+    let lock = std::sync::Arc::new(std::sync::Mutex::new(()));
+    locks.push((session_id.to_string(), lock.clone()));
+    lock
+}
+
+/// WSL 세션을 tmux pane에 붙인다(작업 공간 잠금 밖). 저장한 pane이 살아 있으면 중계만 다시 걸고,
+/// 없으면 새로 만들어 에이전트 명령을 입력한 뒤 기록한다. tmux·socat이 없으면 `None`(예전 방식).
+/// 새 pane을 만든 뒤 어느 단계든 실패하면 이번에 만든 pane만 닫는다(재시도에서 에이전트 명령을 건너뛰지 않게).
+fn attach_tmux(workspace: &Shared<'_>, plan: &workspace::TmuxPlan) -> Result<Option<TmuxPane>, String> {
+    if wsl_tmux::check_tools(&plan.distro).is_err() {
+        return Ok(None);
+    }
+    // 계획을 읽은 뒤 기록이 바뀌었을 수 있다(삭제 등). 지금 기록의 pane을 쓴다.
+    let stored = lock(workspace)?
+        .store
+        .state()
+        .sessions
+        .iter()
+        .find(|s| s.id == plan.session_id)
+        .and_then(|s| s.tmux_pane_id.clone());
+    let alive = stored
+        .as_deref()
+        .filter(|pane| wsl_tmux::pane_alive(&plan.distro, pane, &plan.owner));
+    if let Some(pane) = alive {
+        // 이미 도는 pane에는 다시 입력하지 않는다(재시작 때 `claude --resume`이 TUI에 입력되는 사고 방지).
+        wsl_tmux::arm_relay(&plan.distro, pane, &plan.sock)?;
+        return Ok(Some(TmuxPane { pane_id: pane.to_string() }));
+    }
+    wsl_tmux::forget_sizes(&plan.session_id); // 새 pane이므로 이전 pane의 크기 기록은 쓰지 않는다
+    let pane = wsl_tmux::create_pane(&plan.distro, &plan.session_name, &plan.workdir, wsl_tmux::SplitDir::Vertical, &plan.owner)?;
+    let setup = (|| -> Result<(), String> {
+        wsl_tmux::arm_relay(&plan.distro, &pane, &plan.sock)?;
+        if let Some(line) = &plan.startup {
+            wsl_tmux::type_command(&plan.distro, &pane, line)?;
+        }
+        lock(workspace)?
+            .store
+            .set_session_tmux(&plan.session_id, &pane, &plan.session_name)
+    })();
+    match setup {
+        Ok(()) => Ok(Some(TmuxPane { pane_id: pane })),
+        Err(error) => {
+            let _ = wsl_tmux::remove_pane(&plan.distro, &pane, &plan.sock, &plan.owner);
+            Err(error)
+        }
+    }
 }
 
 /// 시작한 Codex 세션의 대화 ID를 찾아 저장한다. 첫 지시를 보내야 기록 파일이 생기므로
@@ -571,11 +672,16 @@ fn session_write(
 // 리사이즈도 화면이 하나씩 보낸다. OS 호출이 늦어도 UI가 멈추지 않게 메인 스레드 밖에서 돈다.
 #[tauri::command(async)]
 fn session_resize(
+    workspace: Shared<'_>,
     sessions: State<'_, Sessions>,
     id: String,
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
+    // WSL 세션은 tmux pane의 크기도 맞춘다(모아서 마지막 크기만, 이 스레드는 기다리지 않는다).
+    if let Some((distro, name, pane, owner)) = lock(&workspace).ok().and_then(|ws| ws.tmux_target(&id)) {
+        wsl_tmux::resize_soon(&id, distro, name, pane, owner, cols, rows);
+    }
     sessions.resize(&id, cols, rows)
 }
 
@@ -824,7 +930,16 @@ async fn git_worktree_remove_cmd(
 
 #[tauri::command(async)]
 fn get_settings(workspace: Shared<'_>) -> Result<store::Settings, String> {
-    Ok(lock(&workspace)?.store.state().settings.clone())
+    let mut ws = lock(&workspace)?;
+    let current = ws.store.state().settings.clone();
+    if current.line_height_migrated {
+        return Ok(current);
+    }
+    // 옛 저장 파일: 정정한 값을 저장해 두어야 뒤에 사용자가 고른 값과 구별된다.
+    let fixed = current.normalized().sanitized();
+    // 저장은 쓸 수 있을 때만 된다(읽기 전용 인스턴스·일시적 디스크 오류여도 읽기는 돌려준다).
+    let _ = ws.store.set_settings(fixed.clone());
+    Ok(fixed)
 }
 
 #[tauri::command(async)]
@@ -1139,6 +1254,7 @@ pub fn run() {
             project_rename,
             project_set_worktree,
             session_rename,
+            groups_set,
             session_delete,
             session_start,
             session_attach,
