@@ -185,3 +185,25 @@ describe("UsageCluster", () => {
     expect(screen.getByText("—")).toBeTruthy();
   });
 });
+
+describe("AccountsPanel Codex", () => {
+  afterEach(() => cleanup());
+  const noop = () => {};
+  test("주간 한도만 받은 Codex는 5시간 줄 없이 주간만 보인다", () => {
+    const soon = Date.now() / 1000 + 3 * 86400;
+    const codex = makeUsage({
+      name: "Codex",
+      kind: "codex",
+      rateLimits: { fiveHour: null, sevenDay: { usedPercentage: 25, resetsAt: soon }, updatedMs: Date.now() },
+    });
+    render(<AccountsPanel usages={[codex]} tickSecs={5} onClose={noop} onRefresh={noop} />);
+    expect(screen.queryByText("5시간 사용량")).toBeNull();
+    expect(screen.getByText("주간 사용량")).not.toBeNull();
+  });
+  test("아직 기록이 없는 Codex도 5시간 줄은 만들지 않는다", () => {
+    const codex = makeUsage({ name: "Codex", kind: "codex", rateLimits: null });
+    render(<AccountsPanel usages={[codex]} tickSecs={5} onClose={noop} onRefresh={noop} />);
+    expect(screen.queryByText("5시간 사용량")).toBeNull();
+    expect(screen.getByText("주간 사용량")).not.toBeNull();
+  });
+});

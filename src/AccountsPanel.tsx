@@ -172,6 +172,9 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
               ["5시간", rates?.fiveHour, acc.usage.fiveHour],
               ["주간", rates?.sevenDay, acc.usage.sevenDay],
             ];
+            // Codex는 요금제에 따라 주간 한도만 준다(5시간 창 없음): 받은 창만 보이고, 받은 적이 없으면 주간만 자리 표시한다.
+            const shownWindows =
+              acc.kind === "codex" ? windows.filter(([label, w]) => w || (!rates && label === "주간")) : windows;
             const avatarChar = acc.name.charAt(0);
 
             return (
@@ -200,7 +203,7 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
                   </p>
                 )}
 
-                {windows.map(([label, window, tokens]) => {
+                {shownWindows.map(([label, window, tokens]) => {
                   const bar = rateBar(window);
                   return (
                     <div className="acc-bar-row" key={label}>

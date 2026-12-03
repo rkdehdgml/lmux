@@ -63,10 +63,24 @@ test("hitAt: 줄·멤버 앞뒤·카드·빈 영역을 구분한다", () => {
   expect(hitAt(5, 110)).toEqual<Hit>({ kind: "member", group: "g1", id: "s4", after: false });
   expect(hitAt(5, 120)).toEqual<Hit>({ kind: "member", group: "g1", id: "s4", after: true });
   expect(hitAt(5, 139)).toEqual<Hit>({ kind: "member", group: "g1", id: "s4", after: true });
+  // 좌우로 나란한 칸(data-axis="x")은 위·아래가 아니라 왼쪽·오른쪽 절반으로 앞·뒤를 가른다.
+  $("m1").dataset.axis = "x";
+  expect(hitAt(50, 139)).toEqual<Hit>({ kind: "member", group: "g1", id: "s4", after: false });
+  expect(hitAt(150, 101)).toEqual<Hit>({ kind: "member", group: "g1", id: "s4", after: true });
+  delete $("m1").dataset.axis;
   at = $("head");
   expect(hitAt(5, 5)).toEqual<Hit>({ kind: "group", group: "g1" });
   at = $("p1");
   expect(hitAt(5, 5)).toEqual<Hit>({ kind: "free", project: "p1" });
+  at = $("p1");
+  at.classList.add("project-toggle"); // 이름 줄(접기·펴기 단추)도 머리글이라 위에 놓으면 빼기
+  const toggle = document.createElement("button");
+  toggle.className = "project-toggle";
+  $("p1").append(toggle);
+  at = toggle;
+  expect(hitAt(5, 5)).toEqual<Hit>({ kind: "free", project: "p1" });
+  $("p1").classList.remove("project-toggle");
+  toggle.remove();
   at = $("addbtn"); // 머리글의 단추 위는 묶음에서 빼지 않는다
   expect(hitAt(5, 5)).toBeUndefined();
   at = $("blank"); // 사이드바의 빈 곳도 "빼기"(프로젝트 없이)

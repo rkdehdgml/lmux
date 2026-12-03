@@ -4,7 +4,10 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { StoredState } from "./api";
 import { Sidebar } from "./Sidebar";
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 // jsdom에는 <dialog>의 showModal·close가 없다.
 HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
@@ -63,6 +66,23 @@ test("묶음은 첫 멤버 자리에 카드 하나로, 멤버는 순서대로 �
   expect([...card.querySelectorAll(".sess-no")].map((n) => n.textContent)).toEqual(["1", "2"]);
   expect(card.textContent).toContain("2분할");
   expect(container.querySelectorAll(".sess-name").length).toBe(5); // 중복 없이 세션 수만큼
+});
+
+test("묶음 안 칸은 분할 모양대로 놓인다: 2개 좌우, 3개 왼쪽 1·오른쪽 2, 4개 2×2", () => {
+  const four = { ...more, groups: [{ id: "g1", projectId: "p1", name: "묶음 1", members: ["s1", "s2", "s4", "s5"] }] };
+  const three = { ...more, groups: [{ id: "g1", projectId: "p1", name: "묶음 1", members: ["s1", "s2", "s4"] }] };
+  const axes = (container: HTMLElement) => [...container.querySelectorAll("[data-member]")].map((n) => (n as HTMLElement).dataset.axis);
+  const two = show();
+  expect(two.container.querySelector(".sess-members.m2")).not.toBeNull();
+  expect(axes(two.container)).toEqual(["x", "x"]); // 좌우
+  cleanup();
+  const t = show({ state: three });
+  expect(t.container.querySelector(".sess-members.m3")).not.toBeNull();
+  expect(axes(t.container)).toEqual(["x", "y", "y"]); // 왼쪽 1개는 좌우 경계, 오른쪽 둘은 위아래
+  cleanup();
+  const f = show({ state: four });
+  expect(f.container.querySelector(".sess-members.m4")).not.toBeNull();
+  expect(axes(f.container)).toEqual(["y", "y", "y", "y"]);
 });
 
 test("끌어놓기 대상 표식이 있다(세션 줄, 묶음 안 줄, 묶음 카드, 빈 영역)", () => {
@@ -130,4 +150,29 @@ test("놓을 자리 표시: 세션 줄·멤버 앞뒤·묶음 카드·거부·�
   expect(cls({ hit: { kind: "group", group: "g1" }, bad: false }, ".sess-group")).toContain("drop-join");
   expect(cls({ hit: { kind: "group", group: "g1" }, bad: true }, ".sess-group")).toContain("drop-bad");
   expect(cls({ hit: { kind: "free", project: "p1" }, bad: false }, '[data-free="p1"]')).toContain("drop-free");
+});
+
+test("프로젝트를 누르면 접고 다시 누르면 펴며, 접힘은 다시 그려도 유지된다", () => {
+  const { container } = show();
+  const children = () => container.querySelector(".project-children") as HTMLElement;
+  expect(children().hidden).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "알파 접기" }));
+  expect(children().hidden).toBe(true);
+  expect(screen.getByRole("button", { name: "알파 펴기" }).getAttribute("aria-expanded")).toBe("false");
+  cleanup();
+  const again = show();
+  expect((again.container.querySelector(".project-children") as HTMLElement).hidden).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "알파 펴기" }));
+  expect((again.container.querySelector(".project-children") as HTMLElement).hidden).toBe(false);
+});
+
+test("접힌 프로젝트는 승인 대기를 작업 중보다 먼저 점으로 보이고, 펴져 있거나 해당 없으면 점이 없다", () => {
+  const live = (type: "working" | "waiting" | "done") => ({ run: 1, live: { type } as never, context: undefined });
+  const hooks = { s1: live("working"), s2: live("waiting"), s3: live("done") };
+  const { container } = show({ hooks });
+  expect(container.querySelector(".project-toggle .dot")).toBeNull(); // 펴져 있으면 점 없음
+  fireEvent.click(screen.getByRole("button", { name: "알파 접기" }));
+  fireEvent.click(screen.getByRole("button", { name: "베타 접기" }));
+  expect(screen.getByRole("img", { name: "승인 대기 세션 있음" }).className).toContain("waiting");
+  expect(container.querySelectorAll(".project-toggle .dot").length).toBe(1); // 베타는 완료뿐이라 점 없음
 });

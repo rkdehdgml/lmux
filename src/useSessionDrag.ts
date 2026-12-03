@@ -8,7 +8,7 @@ export type DragState = { session: string; target?: DropTarget; side?: Hit; x: n
 
 /**
  * 화면 좌표 아래의 사이드바 놓을 자리. 요소의 `data-*` 표식을 읽는다.
- * 묶음 안 줄은 위·아래 절반으로 앞·뒤를 가르고, 묶음 카드의 나머지는 "묶음에 넣기"다.
+ * 묶음 안 칸은 위·아래(좌우로 나란한 칸은 왼쪽·오른쪽) 절반으로 앞·뒤를 가르고, 묶음 카드의 나머지는 "묶음에 넣기"다.
  */
 export function hitAt(x: number, y: number): Hit | undefined {
   const el = document.elementFromPoint(x, y);
@@ -16,14 +16,15 @@ export function hitAt(x: number, y: number): Hit | undefined {
   const member = el.closest<HTMLElement>("[data-member]");
   if (member) {
     const box = member.getBoundingClientRect();
-    return { kind: "member", group: member.dataset.group!, id: member.dataset.member!, after: y >= box.top + box.height / 2 };
+    const after = member.dataset.axis === "x" ? x >= box.left + box.width / 2 : y >= box.top + box.height / 2;
+    return { kind: "member", group: member.dataset.group!, id: member.dataset.member!, after };
   }
   const group = el.closest<HTMLElement>("[data-group]");
   if (group) return { kind: "group", group: group.dataset.group! };
   const sess = el.closest<HTMLElement>("[data-sess]");
   if (sess) return { kind: "session", id: sess.dataset.sess! };
-  // 머리글의 단추(추가·이름 바꾸기 등)와 입력칸 위는 "빼기"가 아니다.
-  if (el.closest("button, input")) return;
+  // 머리글의 단추(추가·이름 바꾸기 등)와 입력칸 위는 "빼기"가 아니다. 접기·펴기를 맡은 이름 줄은 머리글 자체로 본다.
+  if (el.closest("button:not(.project-toggle), input")) return;
   const free = el.closest<HTMLElement>("[data-free]");
   if (free) return { kind: "free", project: free.dataset.free! };
   // 사이드바의 나머지 빈 곳(프로젝트 사이, 아래 여백, 안내 문구)에 놓아도 묶음에서 빠진다.

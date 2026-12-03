@@ -193,6 +193,8 @@ type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
 
 struct Session {
     run: u64,
+    /// 셸(또는 WSL 접속) 프로세스 번호. 이 아래에서 도는 프로세스가 이 세션 것이다.
+    pid: Option<u32>,
     shared: Arc<Shared>,
     master: Master,
     killer: Box<dyn ChildKiller + Send + Sync>,
@@ -305,6 +307,11 @@ impl Sessions {
         .flatten()
     }
 
+    /// 그 실행(`run`)의 셸 프로세스 번호. 그 사이 다시 시작됐으면 None(다른 실행의 번호를 쓰지 않게).
+    pub fn pid(&self, id: &str, run: u64) -> Option<u32> {
+        self.with(id, |s| (s.run == run).then_some(s.pid)).ok().flatten().flatten()
+    }
+
     /// 지금까지의 출력을 조각내어 먼저 보내고, 빈 데이터로 끝을 알린 뒤 실시간 출력을 이어 보낸다.
     pub fn attach(&self, id: &str, viewer: u64, sink: Sink) -> Result<AttachInfo, String> {
         let (run, shared) = self.with(id, |s| (s.run, s.shared.clone()))?;
@@ -415,6 +422,7 @@ fn spawn(
         .openpty(pty_size(cols, rows))
         .map_err(|e| e.to_string())?;
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    let pid = child.process_id();
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
@@ -449,6 +457,7 @@ fn spawn(
 
     Ok(Session {
         run,
+        pid,
         shared,
         master,
         killer,

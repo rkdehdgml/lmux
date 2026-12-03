@@ -115,12 +115,38 @@ export function itemsOf(sessions: SessionRecord[], groups: SessionGroup[]): Item
   return items;
 }
 
+const COLLAPSED_KEY = "lmux.collapsedProjects";
+
+function loadCollapsed(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCollapsed(ids: string[]) {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify(ids));
+  } catch {
+    // 저장 못 해도 이번 실행에서는 접힌 채로 동작한다
+  }
+}
+
 export function Sidebar(props: Props) {
   const { state, runs, hooks, shells, selected, visible } = props;
   const groups = state.groups ?? [];
   // 이름을 고치고 있는 항목: "p:<프로젝트 id>" 또는 "s:<세션 id>"
   const [editing, setEditing] = useState<string>();
   const [confirming, setConfirming] = useState<SessionGroup>();
+  const [collapsed, setCollapsed] = useState<string[]>(loadCollapsed);
+  const toggleProject = (id: string) =>
+    setCollapsed((cur) => {
+      const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+      saveCollapsed(next);
+      return next;
+    });
 
   const markClass = (kind: Hit["kind"], id: string, base: string) => {
     const hit = props.mark?.hit;
@@ -137,7 +163,8 @@ export function Sidebar(props: Props) {
     return ` ${base}`;
   };
 
-  const renderRow = (session: SessionRecord, member?: { group: SessionGroup; index: number }): ReactNode => {
+  // 묶음 카드는 화면 분할 모양대로 놓인다(2개: 좌우, 3개: 왼쪽 1·오른쪽 2, 4개: 2×2). 좌우로 나란한 칸은 앞·뒤를 x로 가른다.
+  const renderRow = (session: SessionRecord, member?: { group: SessionGroup; index: number; count: number }): ReactNode => {
     const status = sessionStatus(runs[session.id]);
     const hook = hooks[session.id];
     const live = hook?.live;
@@ -160,7 +187,10 @@ export function Sidebar(props: Props) {
     const mark = member
       ? markClass("member", session.id, "")
       : markClass("session", session.id, "drop-merge");
-    const marks = member ? { "data-member": session.id, "data-group": member.group.id } : { "data-sess": session.id };
+    const axis = member && (member.count === 2 || (member.count === 3 && member.index === 0)) ? "x" : "y";
+    const marks = member
+      ? { "data-member": session.id, "data-group": member.group.id, "data-axis": axis }
+      : { "data-sess": session.id };
     return (
       <div
         key={session.id}
@@ -238,22 +268,40 @@ export function Sidebar(props: Props) {
         </button>
       </div>
       <div className="side-list">
-        {groupByProject(state).map(({ project, sessions }) => (
+        {groupByProject(state).map(({ project, sessions }) => {
+          const folded = collapsed.includes(project.id);
+          // 접힌 동안 가려진 세션 중 승인 대기가 있으면 그것을, 없으면 작업 중을 보여준다.
+          const types = sessions.map((s) => hooks[s.id]?.live?.type);
+          const foldedDot = types.includes("waiting") ? "waiting" : types.includes("working") ? "working" : undefined;
+          return (
           <div className="project" key={project.id}>
             <div
               className={`project-head${markClass("free", project.id, "drop-free")}`}
               data-free={project.id}
               title={project.path}
             >
-              <FolderIcon />
               {editing === `p:${project.id}` ? (
-                <NameInput
-                  name={project.name}
-                  onSave={(name) => props.onRenameProject(project, name)}
-                  onDone={() => setEditing(undefined)}
-                />
+                <>
+                  <FolderIcon />
+                  <NameInput
+                    name={project.name}
+                    onSave={(name) => props.onRenameProject(project, name)}
+                    onDone={() => setEditing(undefined)}
+                  />
+                </>
               ) : (
-                <span className="project-name">{project.name}</span>
+                <button
+                  className="project-toggle"
+                  aria-expanded={!folded}
+                  aria-label={`${project.name} ${folded ? "펴기" : "접기"}`}
+                  onClick={() => toggleProject(project.id)}
+                >
+                  <FolderIcon />
+                  <span className="project-name">{project.name}</span>
+                  {folded && foldedDot && (
+                    <span className={`dot ${foldedDot}`} role="img" aria-label={foldedDot === "waiting" ? "승인 대기 세션 있음" : "작업 중 세션 있음"} />
+                  )}
+                </button>
               )}
               <button
                 className="btn ghost icon-btn quiet"
@@ -293,7 +341,7 @@ export function Sidebar(props: Props) {
               </button>
               <KindBadge kind={project.kind} />
             </div>
-            <div className="project-children">
+            <div className="project-children" hidden={folded}>
               {itemsOf(sessions, groups).map((item) =>
                 "group" in item ? (
                   <div
@@ -333,7 +381,11 @@ export function Sidebar(props: Props) {
                         <TrashIcon />
                       </button>
                     </div>
-                    {item.members.map((session, index) => renderRow(session, { group: item.group, index }))}
+                    <div className={`sess-members m${item.members.length}`}>
+                      {item.members.map((session, index) =>
+                        renderRow(session, { group: item.group, index, count: item.members.length }),
+                      )}
+                    </div>
                   </div>
                 ) : (
                   renderRow(item.session)
@@ -341,7 +393,8 @@ export function Sidebar(props: Props) {
               )}
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
       {state.sessions.some((s) => !visible.includes(s.id) && sessionStatus(runs[s.id]) === "running") && (
         <p className="side-note dim">숨긴 세션도 계속 돌아가요. 화면만 그리지 않아요.</p>

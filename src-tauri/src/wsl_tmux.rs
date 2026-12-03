@@ -398,6 +398,45 @@ fn starts_in(distro: &str, pane_id: &str, workdir: &str) -> bool {
     }
 }
 
+/// pane 아래에서 도는 Codex 프로세스의 시작 시각과 WSL의 Codex 대화 잠금 파일(`P`·`L` 줄, `codex_resume::parse_probe`).
+/// 시각은 밀리초: 프로세스는 `/proc/<pid>/stat`의 starttime(부팅 시각 기준), 잠금은 파일 수정 시각이다.
+/// pane이 이 Lmux 세션 것(`@lmux` 표시)이 아니거나 재어 보지 못한 값이 있으면 실패로 끝낸다(번호가 재사용된 pane을 보지 않게).
+pub fn codex_probe(distro: &str, pane_id: &str, owner: &str) -> Result<String, String> {
+    valid_pane_id(pane_id)?;
+    if !valid_owner(owner) {
+        return Err(format!("세션 번호가 올바르지 않아요: {owner}"));
+    }
+    const SCRIPT: &str = r##"home="${CODEX_HOME:-$HOME/.codex}"
+# pane 번호·소유 표시·프로세스 번호를 한 번의 호출로 읽어 함께 확인한다(두 호출 사이에 tmux가 다시 시작돼 번호가 재사용돼도 섞이지 않게).
+set -- "$1" "$2" $(tmux display-message -p -t "$1" "#{pane_id} #{@lmux} #{pane_pid}" 2>/dev/null)
+[ "$#" -eq 5 ] && [ "$3" = "$1" ] && [ "$4" = "$2" ] || exit 3
+root=$5
+btime=$(awk '/^btime/{print $2}' /proc/stat) || exit 4
+hz=$(getconf CLK_TCK) || exit 4
+# stat의 이름(comm)에는 공백·괄호가 들어갈 수 있어 마지막 ")" 뒤에서 읽는다: 필드 4(ppid)=f[2], 22(starttime)=f[20]
+info() { awk -v bt="$btime" -v hz="$hz" '{s=$0; sub(/^.*\) /,"",s); n=split(s,f," "); if (n<20) exit 1; ms=(bt+f[20]/hz)*1000; if (ms < 1e12) exit 1; printf "%s %.0f\n", f[2], ms}' "/proc/$1/stat" 2>/dev/null; }
+under() { p=$1; i=0; while [ -n "$p" ] && [ "$p" -gt 1 ] && [ "$i" -lt 64 ]; do [ "$p" = "$root" ] && return 0; p=$(info "$p" | cut -d" " -f1); i=$((i+1)); done; return 1; }
+for d in /proc/[0-9]*; do
+  pid=${d#/proc/}
+  [ "$(cat "$d/comm" 2>/dev/null)" = codex ] || continue
+  under "$pid" || continue
+  ms=$(info "$pid" | cut -d" " -f2); [ -n "$ms" ] || exit 5
+  echo "P $ms"
+done
+for f in "$home"/thread-writer-locks/*.lock; do
+  [ -e "$f" ] || continue
+  b=${f##*/}
+  ms=$(date -r "$f" +%s%3N) || exit 5
+  echo "L ${b%.lock} $ms"
+done
+exit 0"##;
+    exec(
+        distro,
+        "sh",
+        &["-c".to_string(), SCRIPT.to_string(), "lmux-codex".to_string(), pane_id.to_string(), owner.to_string()],
+        None,
+    )
+}
 /// 이 pane이 살아 있고 이 Lmux 세션의 것인지. tmux 서버가 다시 시작되면 pane 번호가 재사용되므로
 /// 번호만으로는 알 수 없다(소유 표시 `@lmux`를 본다).
 pub fn pane_alive(distro: &str, pane_id: &str, owner: &str) -> bool {
@@ -912,6 +951,20 @@ mod tests {
         assert!(!should_apply(3, 2));
         // 같은 크기를 나중에 다시 요청하면 새 순번이라 적용한다(같은 창의 다른 pane이 너비를 바꿨을 수 있다).
         assert!(should_apply(4, 4));
+    }
+
+    /// 실제 WSL에서: pane 아래의 codex 프로세스와 잠금 파일이 `codex_probe`에 나와야 한다. LMUX_TEST_PANE=%번호
+    #[test]
+    #[ignore = "실제 WSL의 tmux pane에서 Codex가 돌고 있어야 한다"]
+    fn real_wsl_codex_probe_lists_the_codex_under_a_pane() {
+        let pane = std::env::var("LMUX_TEST_PANE").unwrap_or_else(|_| "%0".into());
+        let owner = std::env::var("LMUX_TEST_OWNER").unwrap_or_default();
+        let out = codex_probe("Ubuntu", &pane, &owner).expect("probe");
+        println!("{out}");
+        let (starts, locks) = crate::codex_resume::parse_probe(&out);
+        assert!(!starts.is_empty(), "pane 아래 codex 프로세스를 찾지 못했다: {out}");
+        assert!(!locks.is_empty(), "잠금 파일이 없다: {out}");
+        println!("pick = {:?}", crate::codex_resume::pick(&locks, &starts, std::time::SystemTime::now() + std::time::Duration::from_secs(60)));
     }
 
     #[test]

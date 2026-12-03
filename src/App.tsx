@@ -539,7 +539,7 @@ export default function App() {
         onApprove={(choice) => {
           const h = hooks[session.id];
           const run = runs[session.id]?.started?.run;
-          if (!h || !run || h.live?.type !== "waiting") return;
+          if (!h || !run || h.live?.type !== "waiting" || !h.live.request) return;
           api
             .approve(session.id, run, h.live.request, choice)
             .catch((error) => setNotice(String(error)));

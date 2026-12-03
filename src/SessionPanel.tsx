@@ -108,7 +108,7 @@ export function SessionPanel({ project, session, run, hook, ...props }: Props) {
         </button>
       </div>
       <ConflictBanner files={props.conflictFiles ?? []} onOpenChanges={props.onOpenChanges ?? (() => {})} />
-      {isWaiting && (
+      {isWaiting && live.request !== "" && (
         <div className="approve-row" role="group" aria-label="승인 선택">
           <button className="btn approve" onClick={() => props.onApprove(1)}>1 · 예</button>
           <button className="btn approve" onClick={() => props.onApprove(2)}>2 · 세션 동안 허용</button>

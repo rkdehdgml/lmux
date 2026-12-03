@@ -93,15 +93,41 @@ pub fn draft_is_in_input_checked(screen: &str, text: &str, allow_marker: bool) -
 /// 화면에 사용자가 답해야 하는 질문(승인·신뢰 확인 등)이 떠 있는지. 보낸 직후 재확인에도 쓴다.
 pub fn looks_waiting(agent: Agent, screen: &str) -> bool {
     agent == Agent::Codex
-        && (CODEX_WAITING.iter().any(|m| screen.contains(m))
-            || screen.lines().any(is_numbered_menu_line))
+        && screen
+            .lines()
+            .any(|l| CODEX_WAITING.iter().any(|m| line_starts_with(l, m)) || is_numbered_menu_line(l))
+}
+
+/// 줄이 표식으로 **시작**하는지(앞의 `›`·`•`·번호 같은 기호는 건너뛴다). 대화 본문이나 입력한 글 속에
+/// 표식 문구가 섞여 있어도(예: 이 문구를 설명하는 답변) 상태로 오인하지 않기 위해 줄 중간은 보지 않는다.
+fn line_starts_with(line: &str, marker: &str) -> bool {
+    let rest = line.trim_start().trim_start_matches(|c: char| !c.is_alphanumeric());
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    let rest = match rest[digits..].strip_prefix('.') {
+        Some(after) if digits > 0 => after.trim_start(),
+        _ => rest,
+    };
+    rest.starts_with(marker)
 }
 
 fn classify_codex(screen: &str, idle_ms: u64) -> AgentState {
+    match codex_screen_state(screen) {
+        AgentState::Idle => quiet_or_busy(idle_ms),
+        other => other,
+    }
+}
+
+/// 화면 글자만으로 본 Codex 상태. 입력줄에서 글을 치는 동안의 출력은 작업 중이 아니므로 `Idle`을 그대로 돌려준다
+/// (사이드바 표시용; 지시를 보낼 수 있는지는 `classify`가 출력 정지 시간까지 본다).
+pub fn codex_screen_state(screen: &str) -> AgentState {
     if looks_waiting(Agent::Codex, screen) {
         return AgentState::Waiting;
     }
-    if screen.contains(CODEX_WORKING) {
+    // `• Working (5s • esc to interrupt)`: 줄이 Working으로 시작하고 표식을 담을 때만(본문 속 문구는 제외).
+    if screen
+        .lines()
+        .any(|l| line_starts_with(l, "Working") && l.contains(CODEX_WORKING))
+    {
         return AgentState::Working;
     }
     let has_prompt = screen
@@ -116,7 +142,7 @@ fn classify_codex(screen: &str, idle_ms: u64) -> AgentState {
     if !has_prompt || !footer_is_last {
         return AgentState::Unknown;
     }
-    quiet_or_busy(idle_ms)
+    AgentState::Idle
 }
 
 #[cfg(test)]
@@ -234,6 +260,19 @@ Press enter to confirm or esc to cancel";
         assert_eq!(classify(Agent::Codex, None, IDLE, QUIET), AgentState::Idle);
     }
 
+    /// 사이드바 점은 화면 글자만 본다: 입력줄에서 글을 치는 동안(출력이 계속 나와도)은 작업 중이 아니다.
+    #[test]
+    fn sidebar_state_reads_only_the_screen() {
+        assert_eq!(codex_screen_state(WORKING), AgentState::Working);
+        assert_eq!(codex_screen_state(APPROVAL), AgentState::Waiting);
+        assert_eq!(codex_screen_state(IDLE), AgentState::Idle);
+        // 글을 치는 중에는 안내줄이 모델·폴더 줄로 바뀌어 알 수 없다: 이전 표시를 그대로 둔다(작업 중으로 바뀌지 않는다).
+        assert_eq!(codex_screen_state(PASTED), AgentState::Unknown);
+        assert_eq!(codex_screen_state("셸 화면"), AgentState::Unknown);
+        // 지시를 보낼 수 있는지는 출력 정지 시간까지 본다(기존 동작 그대로).
+        assert_eq!(classify(Agent::Codex, None, IDLE, 500), AgentState::Working);
+    }
+
     #[test]
     fn codex_just_finished_is_working_within_busy_ms() {
         // 표식은 없고 입력줄만 있지만 방금까지 출력이 있었다.
@@ -300,5 +339,13 @@ Press enter to confirm or esc to cancel";
     fn other_agents_are_never_controllable() {
         assert_eq!(classify(Agent::None, None, IDLE, QUIET), AgentState::Unknown);
         assert_eq!(classify(Agent::Custom, None, IDLE, QUIET), AgentState::Unknown);
+    }
+    #[test]
+    fn marker_words_inside_prose_are_not_a_state() {
+        let prose = "  3. 중간 — 사용자 입력에 Yes, proceed (y) 또는 esc to interrupt가 보이면 오인합니다.\n› Ask Codex to do anything\n  ← for agents · ? for shortcuts\n";
+        assert_eq!(codex_screen_state(prose), AgentState::Idle);
+        assert_eq!(codex_screen_state("• Working (5s • esc to interrupt)\n› x\n  ? for shortcuts\n"), AgentState::Working);
+        assert_eq!(codex_screen_state("  Press enter to confirm or esc to cancel\n"), AgentState::Waiting);
+        assert_eq!(codex_screen_state("› 1. Yes, proceed (y)\n  2. No\n"), AgentState::Waiting);
     }
 }

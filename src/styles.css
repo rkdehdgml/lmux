@@ -278,6 +278,23 @@ body {
   padding: 4px 8px 6px;
   color: var(--muted);
 }
+.project-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.project-children[hidden] {
+  display: none;
+}
 .project-name {
   flex: 1;
   min-width: 0;
@@ -1190,6 +1207,22 @@ body.dragging * {
 .sess-group-count { font-size: 11px; font-weight: 400; color: var(--working) }
 .sess-group-bar:hover .sess-del { opacity: 1 }
 .sess-wrap.in-group::before { display: none }
+/* 묶음 안 칸을 화면 분할 모양으로: 2개 좌우, 3개 왼쪽 1·오른쪽 2, 4개 2×2(열 방향 순서) */
+.sess-members { display: grid; gap: 3px; grid-auto-flow: column; grid-template-columns: 1fr 1fr; grid-template-rows: auto }
+.sess-members.m3, .sess-members.m4 { grid-template-rows: auto auto }
+.sess-members.m3 > :first-child { grid-row: span 2 }
+.sess-members .sess-wrap { min-width: 0; align-items: stretch }
+.sess-members .sess-wrap:not(.on):not(:hover):not(.dragged) { background: color-mix(in srgb, var(--surface-2) 55%, transparent) }
+.sess-members .sess { align-items: flex-start; gap: 6px; padding: 7px 6px }
+.sess-members .sess-text { min-width: 0 }
+.sess-members .sess-text > span:not(.sess-ctx) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+/* 이름 바꾸기·삭제 단추는 마우스를 올렸을 때만 칸 오른쪽 위에 겹쳐 나온다(제목 줄을 가리지 않게 제목은 줄 아래로 밀지 않고 단추 배경을 둔다). */
+.sess-members .sess-del { position: absolute; top: 2px; right: 2px; margin: 0; padding: 2px 4px; background: var(--surface-2); z-index: 1 }
+.sess-members .sess-del:nth-of-type(2) { right: 26px }
+.sess-wrap[data-axis="x"].drop-before::after,
+.sess-wrap[data-axis="x"].drop-after::after { top: 6px; bottom: 6px; height: auto; width: 3px }
+.sess-wrap[data-axis="x"].drop-before::after { left: -3px; right: auto }
+.sess-wrap[data-axis="x"].drop-after::after { right: -3px; left: auto }
 .sess-no { flex: none; width: 12px; font-size: 11px; color: var(--dim); text-align: center }
 /* 끌어서 놓을 자리 표시 */
 /* 사이드바 빈 곳에 놓으면 묶음에서 빠진다는 표시 */

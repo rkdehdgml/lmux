@@ -457,15 +457,22 @@ fn start_session(
     // 세션이 실제로 일하는 폴더(worktree 방식이면 그 작업 폴더)를 FileTracker에 등록한다.
     {
         file_tracker.register_session(&id, &launch.cwd);
-        // Codex는 훅이 없으므로 대화 기록 파일에서 ID를 찾는다(WSL의 Codex는 기록이 WSL 안에 있어 제외).
+        // Codex는 훅이 없으므로 대화를 여는 때 생기는 잠금 파일에서 ID를 찾는다. WSL의 Codex는 WSL 안의 기록을
+        // 보므로 tmux pane에 붙은 세션만 찾는다(tmux 없는 예전 방식은 pane을 몰라 제외).
+        let wsl = launch.shell.starts_with("wsl:");
+        let pane = match (&launch.tmux, &attached) {
+            (Some(plan), Some(p)) => Some((plan.distro.clone(), p.pane_id.clone(), plan.owner.clone())),
+            _ => None,
+        };
         let needs_id = ws.store.state().sessions.iter().any(|s| {
-            s.id == id
-                && s.agent == agent::Agent::Codex
-                && s.agent_session.is_none()
-                && !s.shell.starts_with("wsl:")
+            s.id == id && s.agent == agent::Agent::Codex && s.agent_session.is_none() && (!wsl || pane.is_some())
         });
+        // Codex는 훅이 없어 화면 글자로 작업 중·승인 대기를 알아낸다(사이드바 점).
+        if ws.store.state().sessions.iter().any(|s| s.id == id && s.agent == agent::Agent::Codex) {
+            watch_codex_state(app.clone(), id.clone(), run);
+        }
         if needs_id {
-            watch_codex_conversation(app.clone(), id.clone(), run, launch.cwd.clone(), launched_at);
+            watch_codex_conversation(app.clone(), id.clone(), run, launch.cwd.clone(), launched_at, wsl.then_some(pane).flatten());
         }
     }
 
@@ -551,23 +558,140 @@ fn attach_tmux(workspace: &Shared<'_>, plan: &workspace::TmuxPlan) -> Result<Opt
     }
 }
 
-/// 시작한 Codex 세션의 대화 ID를 찾아 저장한다. 첫 지시를 보내야 기록 파일이 생기므로
-/// 5초마다 최대 30분 본다. 세션이 끝나거나 다시 시작되면 멈춘다.
+/// 끝난 Codex 실행의 작업 중·승인 대기 표시를 지우고, 절전 방지를 다시 계산한다(같은 실행의 상태일 때만).
+fn clear_codex_live(app: &AppHandle, id: &str, run: u64) {
+    let states: State<'_, Arc<HookStates>> = app.state();
+    let mut guard = states.states.lock().unwrap();
+    let Some(entry) = guard.get_mut(id) else { return };
+    if entry.run != run || entry.live.is_none() {
+        return;
+    }
+    entry.live = None;
+    let payload = SessionStatePayload {
+        id: id.to_string(),
+        run,
+        live: None,
+        context: entry.context.clone().map(ContextPayload::from),
+    };
+    drop(guard);
+    let _ = app.emit("session-state", payload);
+    if !any_session_working(&states) {
+        let wake: State<'_, std::sync::mpsc::SyncSender<bool>> = app.state();
+        let _ = wake.try_send(false);
+    }
+}
+
+/// Codex 세션의 화면을 1초마다 읽어 작업 중·승인 대기·완료를 세션 상태(`live`)로 반영한다.
+/// 승인 대기는 훅이 아니라 화면에서 알아낸 것이라 `request`가 비어 있고, 화면의 승인 단추는 보이지 않는다.
+/// 알 수 없는 화면(`Unknown`)은 이전 상태를 그대로 둔다. 세션이 끝나거나 다시 시작되면 멈춘다.
+fn watch_codex_state(app: AppHandle, id: String, run: u64) {
+    std::thread::spawn(move || {
+        use control::state::{AgentState, codex_screen_state};
+        let home = std::env::var_os("CODEX_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::Path::new(&p).join(".codex")));
+        let mut tick = 0u32;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            tick = tick.wrapping_add(1);
+            let sessions: State<'_, Sessions> = app.state();
+            if sessions.running(&id) != Some(run) {
+                clear_codex_live(&app, &id, run);
+                return;
+            }
+            let Ok(snap) = sessions.snapshot(&id) else { continue };
+            if snap.run != run {
+                clear_codex_live(&app, &id, run);
+                return;
+            }
+            let screen = control::screen::render(&snap.bytes, snap.cols, snap.rows, 60);
+            let seen = codex_screen_state(&screen);
+            // 컨텍스트는 대화 기록 파일에서 5초마다 읽는다(Codex는 상태줄을 Lmux에 알리지 않는다). WSL 기록은 읽지 못해 표시가 없다.
+            let read_ctx = if tick.is_multiple_of(5) {
+                let conversation = lock(&app.state::<Mutex<Workspace>>())
+                    .ok()
+                    .and_then(|ws| ws.store.state().sessions.iter().find(|s| s.id == id).and_then(|s| s.agent_session.clone()));
+                home.as_deref().zip(conversation).and_then(|(h, c)| codex_resume::context_of(h, &c))
+            } else {
+                None
+            };
+            let states: State<'_, Arc<HookStates>> = app.state();
+            let mut guard = states.states.lock().unwrap();
+            let Some(entry) = guard.get_mut(&id) else { continue };
+            if entry.run != run {
+                return;
+            }
+            let next = match (seen, &entry.live) {
+                (AgentState::Working, _) => Some(Live::Working),
+                (AgentState::Waiting, _) => Some(Live::Waiting { request: String::new() }),
+                // 일하다 멈추면 완료. 처음부터 입력만 기다리던 세션은 표시가 없다.
+                (AgentState::Idle, Some(_)) => Some(Live::Done),
+                (AgentState::Idle, None) => None,
+                (AgentState::Unknown, live) => live.clone(),
+            };
+            let ctx_changed = read_ctx.is_some() && read_ctx != entry.context;
+            if ctx_changed {
+                entry.context = read_ctx;
+            }
+            if next == entry.live && !ctx_changed {
+                continue;
+            }
+            entry.live = next.clone();
+            let payload = SessionStatePayload {
+                id: id.clone(),
+                run,
+                live: next.clone().map(LivePayload::from),
+                context: entry.context.clone().map(ContextPayload::from),
+            };
+            drop(guard);
+            let _ = app.emit("session-state", payload);
+            // 절전 방지: 일하는 세션이 있으면 켜고, 모두 멈췄으면 끈다(Claude 훅과 같은 규칙).
+            let wake: State<'_, std::sync::mpsc::SyncSender<bool>> = app.state();
+            if matches!(next, Some(Live::Working)) {
+                let _ = wake.try_send(true);
+            } else if !any_session_working(&states) {
+                let _ = wake.try_send(false);
+            }
+        }
+    });
+}
+
+/// 시작한 Codex 세션의 대화 ID를 찾아 저장한다. Codex가 대화를 열면서 잡는 잠금 파일과 그 파일을 쥔
+/// 프로세스로 이 세션 것인지 확인한다(`codex_resume::locate`). 세션이 끝나거나 다시 시작되면 멈춘다.
 /// `since`는 셸을 띄우기 전에 잡은 시각이다. 디스크 탐색은 작업 공간 잠금 밖에서 하고,
 /// 저장 직전에 같은 실행이 아직 살아 있고 ID가 비어 있는지 다시 확인한다.
 /// 후보가 모호하면(`codex_resume::find`) 저장하지 않고 새 대화로 남긴다.
-fn watch_codex_conversation(app: AppHandle, id: String, run: u64, cwd: String, since: std::time::SystemTime) {
+/// `wsl`은 WSL 세션의 (배포판, tmux pane, 소유 표시)이다.
+fn watch_codex_conversation(
+    app: AppHandle,
+    id: String,
+    run: u64,
+    cwd: String,
+    since: std::time::SystemTime,
+    wsl: Option<(String, String, String)>,
+) {
     let home = std::env::var_os("CODEX_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::Path::new(&p).join(".codex")));
-    let Some(home) = home else { return };
+    let Some(home) = home.or_else(|| wsl.as_ref().map(|_| std::path::PathBuf::new())) else { return };
     std::thread::spawn(move || {
         let alive = |app: &AppHandle| {
             let sessions: State<'_, Sessions> = app.state();
             sessions.running(&id) == Some(run)
         };
-        for _ in 0..360 {
-            std::thread::sleep(std::time::Duration::from_secs(5));
+        // 잠금 파일은 대화를 여는 즉시 생기지만 같은 때 시작한 다른 Codex를 가리려고 시작 뒤 15초는 기다린다.
+        // 세션이 끝날 때까지 보되, 오래 못 정하면 호출 비용(WSL은 wsl.exe 실행)을 줄이려고 간격을 늘린다.
+        let began = std::time::Instant::now();
+        loop {
+            let waited = began.elapsed();
+            let every = if waited < std::time::Duration::from_secs(60) {
+                2
+            } else if waited < std::time::Duration::from_secs(600) {
+                10
+            } else {
+                30
+            };
+            std::thread::sleep(std::time::Duration::from_secs(every));
             if !alive(&app) {
                 return;
             }
@@ -585,7 +709,19 @@ fn watch_codex_conversation(app: AppHandle, id: String, run: u64, cwd: String, s
                 }
                 ws.store.state().sessions.iter().filter_map(|s| s.agent_session.clone()).collect()
             };
-            let Some(found) = codex_resume::find(&home, &cwd, since, &taken) else { continue };
+            // 프로세스 확인(WSL은 wsl.exe 호출)은 잠금 밖에서 한다.
+            let found = match &wsl {
+                Some((distro, pane, owner)) => {
+                    // 판정 시각은 잠금 목록을 읽기 전에 잡는다(그 시각 전에 생긴 잠금은 모두 목록에 있다).
+                    let now = std::time::SystemTime::now();
+                    wsl_tmux::codex_probe(distro, pane, owner).ok().and_then(|out| {
+                        let (starts, locks) = codex_resume::parse_probe(&out);
+                        codex_resume::pick_wsl(&starts, locks, &taken, now)
+                    })
+                }
+                None => codex_resume::locate(&home, &cwd, since, &taken, app.state::<Sessions>().pid(&id, run)),
+            };
+            let Some(found) = found else { continue };
             // 탐색 중에 세션이 끝났거나 다시 시작됐으면 이 ID는 버린다.
             if !alive(&app) {
                 return;
@@ -623,6 +759,9 @@ fn session_approve(
 ) -> Result<(), String> {
     if choice == 0 || choice > 3 {
         return Err("선택 번호는 1·2·3이에요".into());
+    }
+    if request.is_empty() {
+        return Err("화면에서 알아낸 승인 대기라 Lmux가 대신 답할 수 없어요".into());
     }
     let states = hook_states.states.lock().unwrap();
     let entry = states.get(&id).ok_or("세션이 없어요")?;
