@@ -112,3 +112,20 @@ bash scripts/e2e/stage-2.sh    # 선택, Git Bash에서. 실행 중에는 앱 �
 - 실제 키보드의 한글 조합 입력, 마우스 복사·붙여넣기, NSIS 설치 파일.
 - PowerShell 7, bash가 없는 WSL 배포판, 폴더 선택 창에서 실제로 고르기(열림만 확인).
 - 실제 Claude Code·Codex에 첫 지시가 전달되는지(가짜 프로그램으로만 확인). 앱을 두 번 열었을 때의 화면.
+
+## 2026-12-03 묶음 후속: 끌어내기·라이트 테마·lmuxctl 묶음 표시
+- 묶음 멤버를 사이드바 빈 곳(단추·입력칸 제외)으로 끌어 놓으면 묶음에서 빠지고, 그 묶음이 펼쳐져 있었으면 남은 멤버로 분할이 줄어든다(1개 남으면 단일 화면). 라이트 테마는 어두운 배경용 하드코딩 색을 CSS 변수로 바꾸고 라이트 `--dim`을 `#6f778a`로 했다(터미널 미리보기·색 견본은 일부러 고정).
+- `lmuxctl sessions`: `group`·`sameGroup`, `[같은 묶음]` 표시(D80). 종류 이름 해석은 호출자 묶음의 실행 중인 세션이 먼저.
+- 검증: cargo 384+22 통과, vitest 155, tsc 깨끗, e2e `groups.sh` 66 통과, 신규 `scripts/e2e/control-group.sh` 통과(묶음 안 Codex가 묶음 밖 Codex보다 먼저 지시를 받음, 묶음 안 Codex가 끝나도 밖으로 우회하지 않음), 라이트 대비 점검 0건. 이전 실행에서 `groups.sh`가 한 번 "실패 있음"이었으나 원인 항목을 남기지 못했고 재실행에서 66/66 통과(오래된 agent-browser 세션 영향으로 추정, 미확정).
+- 실제 Claude+Codex 대화로 한 확인은 아니다. 가짜 Codex(`fake-codex.cjs`)와 실제 Lmux 앱·실제 `lmuxctl.exe`·실제 묶음으로 확인했다. 설치본(2026-12-03 09:07)은 이 변경 전 빌드다. 새 설치 파일은 아직 만들지 않았다.
+- 남은 한계: WSL 세션 호출자 미식별(D80 ⑤), `sessions`의 `[같은 묶음]`은 이 변경이 들어간 Lmux에서만 보인다.
+### 2026-12-03 WSL 호출자 식별 추가 (D81)
+- 새 WSL pane의 셸에 `LMUX_SESSION_ID`·`LMUX_CLI`(WSL 경로)·`WSLENV`가 들어간다(tmux `new-window -e`). WSL에서는 `"$LMUX_CLI" sessions`처럼 부르고 묶음 우선 규칙은 PowerShell과 같다. 묶음을 tmux 한 창의 pane 분할로 바꾸지는 않았다(D75: 패널마다 크기가 달라 세션마다 창을 따로 씀).
+- 검증: cargo 388+22 통과, 실제 WSL 시험 4건(`cargo test wsl_tmux -- --ignored`, 둘째 창이 첫 창 ID를 물려받지 않는지 포함), vitest 155, tsc 깨끗, clippy `-D warnings`, e2e `control-group.sh` 24 통과(WSL 세션에서 `(나)`·`[같은 묶음]`·묶음 안 Codex로 전송), `groups.sh` 66 통과, 라이트 대비 0건. 컨텍스트 관련 단위 시험(cargo `context` 11·`hook` 31, vitest ctx 3개 파일) 통과, 이번 변경은 컨텍스트 코드를 건드리지 않았다.
+- 못 한 것: `stage-4.sh`(컨텍스트 링·훅 화면 확인)는 실행 중인 다른 Lmux가 있으면(사용자의 실제 Lmux 포함) `win.ps1`이 창을 잘못 잡아 실패하므로 이번에는 돌리지 못했다. Lmux를 모두 닫은 상태에서 따로 돌려야 한다.
+- Codex 교차검토: 15~26차 기록은 `docs/reviews/session-groups.md`. 26차에 중간 1건을 "수정 안 함(이유)"으로 남겼다(지적이 점점 드문 시나리오로 좁혀져 마무리).
+- 설치본(2026-12-03 09:07)은 이 변경 전 빌드다. 새 설치 파일은 사용자 확인 뒤에 만든다.
+## 2026-12-03 오후: 계정 전환·손으로 입력한 claude (D82·D83)
+- 계정별 한도 저장, 모든 세션 셸에 claude 래퍼, SessionStart로 시작 계정 기록.
+- 검증: cargo 393+22, 실제 WSL 5, vitest 155, tsc, clippy, e2e context-account 11·control-group 24·groups 66, Codex 높음·중간 없음(수정 안 함은 docs/reviews/session-groups.md).
+- 새 설치 파일을 바탕화면에 교체(설치는 사용자). 커밋·푸시는 사용자 지시 대기. stage-4.sh(Lmux 전부 종료 필요)는 미실행.

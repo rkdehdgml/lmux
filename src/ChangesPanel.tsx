@@ -62,7 +62,7 @@ function FileLine({
   onSelect: () => void;
   onCheck: (v: boolean) => void;
 }) {
-  const bg = selected ? "#1C2130" : file.isConflict ? "#221B0E" : "transparent";
+  const bg = selected ? "var(--control)" : file.isConflict ? "color-mix(in srgb, var(--waiting) 18%, var(--surface))" : "transparent";
   return (
     <label
       className="changes-file-row"
@@ -77,7 +77,7 @@ function FileLine({
         onClick={e => e.stopPropagation()}
         aria-label={`${file.relPath} 커밋에 포함`}
       />
-      <span className="mono" style={{ color: STATUS_COLOR[file.status] ?? "#A0A8B8", fontSize: 11 }}>
+      <span className="mono" style={{ color: STATUS_COLOR[file.status] ?? "var(--muted)", fontSize: 11 }}>
         {STATUS_LABEL[file.status] ?? file.status}
       </span>
       <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -291,10 +291,10 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
 
           {/* Session filter tabs */}
           {uniqueSessions.length > 0 && (
-            <div role="group" aria-label="세션별 보기" style={{ display: "flex", gap: 4, background: "#0E1014", borderRadius: 9, padding: 3 }}>
+            <div role="group" aria-label="세션별 보기" style={{ display: "flex", gap: 4, background: "var(--bg)", borderRadius: 9, padding: 3 }}>
               <button
                 className="btn"
-                style={{ padding: "6px 10px", background: filter === "all" ? "#262C38" : "transparent", color: filter === "all" ? undefined : "#A0A8B8" }}
+                style={{ padding: "6px 10px", background: filter === "all" ? "var(--control)" : "transparent", color: filter === "all" ? undefined : "var(--muted)" }}
                 onClick={() => setFilter("all")}
               >
                 전체
@@ -303,7 +303,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
                 <button
                   key={s.id}
                   className="btn"
-                  style={{ padding: "6px 10px", background: filter === s.id ? "#262C38" : "transparent", color: filter === s.id ? undefined : "#A0A8B8" }}
+                  style={{ padding: "6px 10px", background: filter === s.id ? "var(--control)" : "transparent", color: filter === s.id ? undefined : "var(--muted)" }}
                   onClick={() => setFilter(s.id)}
                 >
                   {s.name}
@@ -320,11 +320,11 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
         </div>
 
         {/* Body */}
-        <div style={{ display: "flex", flexWrap: "wrap", minHeight: 420, gap: 0, margin: "0 16px", background: "#0E1014", borderRadius: 12, overflow: "hidden" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", minHeight: 420, gap: 0, margin: "0 16px", background: "var(--bg)", borderRadius: 12, overflow: "hidden" }}>
           {/* Left: file list */}
-          <div style={{ flex: "1 1 300px", maxWidth: 340, padding: "10px 8px", display: "flex", flexDirection: "column", gap: 2, background: "#111318" }}>
+          <div style={{ flex: "1 1 300px", maxWidth: 340, padding: "10px 8px", display: "flex", flexDirection: "column", gap: 2, background: "var(--surface-2)" }}>
             {loading ? (
-              <div role="status" style={{ padding: "24px 10px", color: "#A0A8B8", fontSize: 13, textAlign: "center" }}>
+              <div role="status" style={{ padding: "24px 10px", color: "var(--muted)", fontSize: 13, textAlign: "center" }}>
                 불러오는 중…
               </div>
             ) : error ? (
@@ -352,12 +352,12 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
           {/* Right: diff viewer */}
           <div style={{ flex: "999 1 480px", minWidth: 0, overflow: "auto" }}>
             {selectedFile && (
-              <div style={{ padding: "12px 18px", fontSize: 12, display: "flex", alignItems: "center", gap: 8, fontFamily: "var(--mono)", color: "#A0A8B8" }}>
+              <div style={{ padding: "12px 18px", fontSize: 12, display: "flex", alignItems: "center", gap: 8, fontFamily: "var(--mono)", color: "var(--muted)" }}>
                 {selectedFile}
               </div>
             )}
             {diffLoading ? (
-              <div role="status" style={{ padding: "24px 18px", color: "#A0A8B8", fontSize: 13 }}>불러오는 중…</div>
+              <div role="status" style={{ padding: "24px 18px", color: "var(--muted)", fontSize: 13 }}>불러오는 중…</div>
             ) : diff ? (
               <pre className="changes-diff-code">{diff}</pre>
             ) : (
@@ -369,7 +369,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
         {/* Footer */}
         <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "16px 24px 22px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <label htmlFor="mg-msg" style={{ fontSize: 13, fontWeight: 500, color: "#C7CCD6", flex: 1 }}>커밋 메시지</label>
+            <label htmlFor="mg-msg" style={{ fontSize: 13, fontWeight: 500, color: "var(--text)", flex: 1 }}>커밋 메시지</label>
           </div>
           <textarea
             id="mg-msg"
@@ -378,7 +378,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
             value={commitMsg}
             onChange={e => setCommitMsg(e.target.value)}
             placeholder="커밋 메시지를 입력하세요"
-            style={{ fontSize: 13, background: "#0E1014", border: "1px solid #262B36", borderRadius: 9, color: "#E8EAF0", padding: "10px 12px", resize: "none", fontFamily: "var(--mono)" }}
+            style={{ fontSize: 13, background: "var(--bg)", border: "1px solid var(--control)", borderRadius: 9, color: "var(--text)", padding: "10px 12px", resize: "none", fontFamily: "var(--mono)" }}
           />
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             {project.kind === "svn" && (
@@ -399,7 +399,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
 
           {/* Git worktree section */}
           {project.kind === "git" && worktrees.length > 0 && (
-            <div style={{ borderTop: "1px solid #20252F", paddingTop: 10 }}>
+            <div style={{ borderTop: "1px solid var(--control)", paddingTop: 10 }}>
               <div className="dim" style={{ fontSize: "11.5px", marginBottom: 6 }}>Git 워크트리</div>
               {worktrees.map(wt => (
                 <div key={wt.path} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, padding: "4px 0" }}>
@@ -414,7 +414,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
 
         {/* Toast */}
         {toast && (
-          <div role="alert" style={{ position: "absolute", bottom: 20, left: "50%", transform: "translateX(-50%)", background: "#1F242E", color: "#E8EAF0", padding: "8px 16px", borderRadius: 8, fontSize: 13, boxShadow: "0 4px 16px #000A" }}>
+          <div role="alert" style={{ position: "absolute", bottom: 20, left: "50%", transform: "translateX(-50%)", background: "var(--control)", color: "var(--text)", padding: "8px 16px", borderRadius: 8, fontSize: 13, boxShadow: "0 4px 16px #000A" }}>
             {toast}
           </div>
         )}

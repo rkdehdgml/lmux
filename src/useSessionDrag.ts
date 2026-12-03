@@ -23,8 +23,11 @@ export function hitAt(x: number, y: number): Hit | undefined {
   const sess = el.closest<HTMLElement>("[data-sess]");
   if (sess) return { kind: "session", id: sess.dataset.sess! };
   // 머리글의 단추(추가·이름 바꾸기 등)와 입력칸 위는 "빼기"가 아니다.
+  if (el.closest("button, input")) return;
   const free = el.closest<HTMLElement>("[data-free]");
-  if (free && !el.closest("button, input")) return { kind: "free", project: free.dataset.free! };
+  if (free) return { kind: "free", project: free.dataset.free! };
+  // 사이드바의 나머지 빈 곳(프로젝트 사이, 아래 여백, 안내 문구)에 놓아도 묶음에서 빠진다.
+  if (el.closest(".sidebar")) return { kind: "free" };
 }
 
 /** 이만큼 움직여야 클릭이 아니라 끌기로 본다. */

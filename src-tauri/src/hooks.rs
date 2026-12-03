@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 /// 훅 이벤트. 실제 Claude의 훅 환경에는 이벤트 이름을 담은 변수가 없어서(2.1.332에서 확인)
 /// 이벤트마다 이름을 URL에 직접 넣는다.
 pub const EVENTS: &[&str] = &[
+    START_EVENT,
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
@@ -14,6 +15,9 @@ pub const EVENTS: &[&str] = &[
     "Stop",
     "SessionEnd",
 ];
+
+/// `claude` 프로세스가 시작될 때. 그 시점의 로그인 계정을 기록한다.
+pub const START_EVENT: &str = "SessionStart";
 
 /// statusLine이 보내는 곳. Claude가 알려 주는 컨텍스트 사용률과 구독 한도가 온다.
 pub const STATUS_EVENT: &str = "StatusLine";

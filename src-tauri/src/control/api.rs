@@ -22,6 +22,11 @@ pub struct SessionInfo {
     pub idle_sec: u64,
     /// 요청한 세션 자신인지(자신에게는 지시할 수 없다).
     pub is_self: bool,
+    /// 속한 묶음의 이름(묶음이 없으면 JSON에서 빠진다).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// 요청한 세션과 같은 묶음인지. `codex`·`claude` 이름은 같은 묶음의 세션이 먼저 대상이 된다.
+    pub same_group: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

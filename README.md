@@ -82,7 +82,7 @@ Lmux 세션 안의 Claude가 같은 Lmux의 다른 에이전트 세션(예: 오�
 - 설치 때 `lmuxctl.exe`가 앱과 같은 폴더에 깔리고, Lmux가 띄운 세션에서는 `lmuxctl`만 입력하면 됩니다.
 - `lmuxctl sessions` · `screen` · `send` · `wait` · `spawn` (자세한 사용법은 `lmuxctl help`와 [`skills/lmux-cli/SKILL.md`](skills/lmux-cli/SKILL.md)).
 - 제어 대상은 Lmux에서 **Claude·Codex 에이전트로 띄운 세션**뿐이며, 서버는 127.0.0.1에서만 열리고 토큰이 있어야 합니다. 지시는 대상이 쉬는 중일 때만 보내고, 승인 대기 중이면 보내지 않습니다.
-- Claude가 쓰게 하려면 `skills/lmux-cli/`를 `~/.claude/skills/`로 복사하세요(Lmux는 사용자 설정을 자동으로 바꾸지 않습니다).
+- Claude가 쓰게 하려면 `skills/lmux-cli/` 폴더를 `~/.claude/skills/lmux-cli/`로 복사하세요(Lmux는 사용자 설정을 자동으로 바꾸지 않습니다). PowerShell 예: `Copy-Item -Recurse -Force skills\lmux-cli $HOME\.claude\skills\`. 이미 있는 폴더는 덮어쓰니 먼저 백업하세요. 복사 뒤 Claude 세션을 새로 열면 적용됩니다. 묶음 안 세션을 우선하는 규칙은 `lmuxctl sessions`의 `[같은 묶음]` 표시로 확인합니다.
 
 ### 라이선스
 

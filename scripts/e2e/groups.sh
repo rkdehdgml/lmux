@@ -129,10 +129,15 @@ echo '== 묶음에서 빼기(프로젝트 이름 위)'
 dragdrop 세션4 "$(proj pa)" 0.3 0.5
 check '끄는 중 "묶음에서 빼기" 안내' '[[ $MID_NOTE == *"묶음에서 빼기"* ]]'
 check '세션4가 빠져나옴' '[[ $(gnames) == "세션1+세션2+세션3" ]]'
+check '펼쳐 둔 4분할이 3분할로 줄어듦' '[[ $(order) == "세션1,세션2,세션3" ]]'
 check '빠진 세션은 단독 줄로 보임' '[[ $(js "String(!!document.querySelector(\"[data-sess]\") && [...document.querySelectorAll(\"[data-sess] .sess-name\")].some(n=>n.textContent===\"세션4\"))" | tr -d \") == true ]]'
-dragdrop 세션3 "$(proj pa)" 0.3 0.5
+dragdrop 세션3 "[...document.querySelectorAll('.side-note')].pop()" 0.5 0.5
+check '끄는 중 사이드바 빈 곳에서도 "묶음에서 빼기" 안내' '[[ $MID_NOTE == *"묶음에서 빼기"* ]]'
+check '사이드바 빈 곳에 놓아도 세션3이 빠져나옴' '[[ $(gnames) == "세션1+세션2" ]]'
+check '3분할이 2분할로 줄어듦' '[[ $(order) == "세션1,세션2" ]]'
 dragdrop 세션2 "$(proj pa)" 0.3 0.5
 check '1개만 남으면 묶음이 해제됨' '[[ -z $(gnames) && $(js "String(document.querySelectorAll(\".sess-group\").length)" | tr -d \") == 0 ]]'
+check '묶음이 풀리면 남은 세션 하나만 단일 화면' '[[ $(order) == "세션1" ]]'
 shot 05-dissolved
 
 echo '== 클릭 영역: 줄의 네 모서리 근처 어디에 놓아도 같은 줄로 인식'

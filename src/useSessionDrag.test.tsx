@@ -19,6 +19,10 @@ function Harness() {
     <div>
       <button id="grip" onPointerDown={begin("sX")}>끌기</button>
       <div id="pane" data-pane="0" />
+      <aside className="sidebar">
+        <div id="blank" />
+        <button id="newbtn">새 세션</button>
+      </aside>
       <div id="p1" data-free="p1">
         <button id="addbtn">추가</button>
         <div id="row" data-sess="s2" />
@@ -64,6 +68,10 @@ test("hitAt: 줄·멤버 앞뒤·카드·빈 영역을 구분한다", () => {
   at = $("p1");
   expect(hitAt(5, 5)).toEqual<Hit>({ kind: "free", project: "p1" });
   at = $("addbtn"); // 머리글의 단추 위는 묶음에서 빼지 않는다
+  expect(hitAt(5, 5)).toBeUndefined();
+  at = $("blank"); // 사이드바의 빈 곳도 "빼기"(프로젝트 없이)
+  expect(hitAt(5, 5)).toEqual<Hit>({ kind: "free" });
+  at = $("newbtn"); // 사이드바의 단추 위는 아니다
   expect(hitAt(5, 5)).toBeUndefined();
   at = document.body;
   expect(hitAt(5, 5)).toBeUndefined();

@@ -84,20 +84,20 @@ export default function SetMobile() {
     <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
       <div>
         <h2 style={{ margin: "0 0 4px", fontSize: 22, fontWeight: 700 }}>모바일 · 휴대폰</h2>
-        <p style={{ margin: 0, fontSize: 13, color: "#A0A8B8" }}>
+        <p style={{ margin: 0, fontSize: 13, color: "var(--muted)" }}>
           Tailscale 사설망을 통해 휴대폰에서 Lmux 세션을 보고 입력할 수 있어요.
         </p>
       </div>
 
       {/* 연결 상태 */}
       <section>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>연결 상태</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>연결 상태</h3>
         <div className="settings-card">
           <div className="settings-item">
             <span style={{ flex: 1 }}>
               모바일 서버
               <br />
-              <span style={{ fontSize: 12, color: "#8A93A5" }}>
+              <span style={{ fontSize: 12, color: "var(--dim)" }}>
                 {status?.ip ? `${status.ip}:${status.port}` : `포트 ${status?.port ?? 7420}`}
               </span>
             </span>
@@ -105,8 +105,8 @@ export default function SetMobile() {
               style={{
                 display: "inline-flex", alignItems: "center", padding: "2px 8px",
                 borderRadius: 5, fontSize: 11, fontWeight: 600,
-                background: serverRunning ? "#1b2b22" : "#232833",
-                color: serverRunning ? "#7fd8ae" : "#A0A8B8",
+                background: serverRunning ? "color-mix(in srgb, var(--done) 10%, var(--surface))" : "var(--surface-2)",
+                color: serverRunning ? "var(--done)" : "var(--muted)",
               }}
             >
               {serverRunning ? "켜짐" : "꺼짐"}
@@ -114,14 +114,14 @@ export default function SetMobile() {
           </div>
           {!serverRunning && (
             <div className="settings-item">
-              <span style={{ flex: 1, color: "#A0A8B8", fontSize: 13 }}>
+              <span style={{ flex: 1, color: "var(--muted)", fontSize: 13 }}>
                 서버를 켜면 Tailscale 사설망에서만 접속할 수 있어요.
               </span>
               <button className="btn primary" onClick={handleStartServer}>서버 켜기</button>
             </div>
           )}
           {!serverRunning && startError && (
-            <div className="settings-item" style={{ color: "#F27A82", fontSize: 13 }}>
+            <div className="settings-item" style={{ color: "var(--error)", fontSize: 13 }}>
               {startError}
             </div>
           )}
@@ -131,11 +131,11 @@ export default function SetMobile() {
       {/* TLS 경고 */}
       {serverRunning && !tlsOk && (
         <section>
-          <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>새 기기 페어링</h3>
+          <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>새 기기 페어링</h3>
           <div className="settings-card">
-            <div className="settings-item" style={{ color: "#F27A82", fontSize: 13, flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
+            <div className="settings-item" style={{ color: "var(--error)", fontSize: 13, flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
               <span>HTTPS가 필요해요.</span>
-              <span style={{ color: "#A0A8B8" }}>
+              <span style={{ color: "var(--muted)" }}>
                 <code>tailscale cert</code>로 TLS 인증서를 발급한 뒤 서버를 재시작하세요.
               </span>
             </div>
@@ -146,7 +146,7 @@ export default function SetMobile() {
       {/* QR 코드 */}
       {serverRunning && tlsOk && (
         <section>
-          <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>새 기기 페어링</h3>
+          <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>새 기기 페어링</h3>
           <div className="settings-card">
             {qrInfo ? (
               <div className="settings-item" style={{ alignItems: "flex-start", gap: 20 }}>
@@ -158,15 +158,15 @@ export default function SetMobile() {
                   <div style={{ fontSize: 13 }}>
                     휴대폰 카메라로 QR 코드를 스캔하거나 아래 주소에 접속하세요.
                   </div>
-                  <code style={{ fontSize: 12, color: "#8A93A5", wordBreak: "break-all" }}>{qrInfo.url}</code>
-                  <div style={{ fontSize: 12, color: countdown <= 30 ? "#F2B54A" : "#8A93A5" }}>
+                  <code style={{ fontSize: 12, color: "var(--dim)", wordBreak: "break-all" }}>{qrInfo.url}</code>
+                  <div style={{ fontSize: 12, color: countdown <= 30 ? "var(--waiting)" : "var(--dim)" }}>
                     {countdown}초 후 만료
                   </div>
                 </div>
               </div>
             ) : (
               <div className="settings-item">
-                <span style={{ color: "#A0A8B8", fontSize: 13 }}>QR 코드 준비 중…</span>
+                <span style={{ color: "var(--muted)", fontSize: 13 }}>QR 코드 준비 중…</span>
               </div>
             )}
           </div>
@@ -175,10 +175,10 @@ export default function SetMobile() {
 
       {/* 등록된 기기 */}
       <section>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>등록된 기기</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>등록된 기기</h3>
         <div className="settings-card">
           {devices.length === 0 ? (
-            <div className="settings-item" style={{ color: "#A0A8B8", fontSize: 13 }}>
+            <div className="settings-item" style={{ color: "var(--muted)", fontSize: 13 }}>
               등록된 기기가 없어요
             </div>
           ) : (
@@ -187,18 +187,18 @@ export default function SetMobile() {
                 <span style={{ flex: 1, minWidth: 150 }}>
                   {device.name}
                   <br />
-                  <span style={{ fontSize: 12, color: "#8A93A5" }}>
+                  <span style={{ fontSize: 12, color: "var(--dim)" }}>
                     등록 {formatTs(device.registeredMs)}
                   </span>
                 </span>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <div style={{ display: "flex", gap: 2, background: "#0E1014", borderRadius: 8, padding: 3 }}>
+                  <div style={{ display: "flex", gap: 2, background: "var(--bg)", borderRadius: 8, padding: 3 }}>
                     <button
                       className="btn"
                       style={{
                         padding: "4px 10px", fontSize: 12,
-                        background: device.permission === "view" ? "#262C38" : "transparent",
-                        color: device.permission === "view" ? "#E8EAF0" : "#A0A8B8",
+                        background: device.permission === "view" ? "var(--control)" : "transparent",
+                        color: device.permission === "view" ? "var(--text)" : "var(--muted)",
                       }}
                       onClick={() => handleSetPermission(device.id, "view")}
                     >보기</button>
@@ -206,15 +206,15 @@ export default function SetMobile() {
                       className="btn"
                       style={{
                         padding: "4px 10px", fontSize: 12,
-                        background: device.permission === "input" ? "#262C38" : "transparent",
-                        color: device.permission === "input" ? "#E8EAF0" : "#A0A8B8",
+                        background: device.permission === "input" ? "var(--control)" : "transparent",
+                        color: device.permission === "input" ? "var(--text)" : "var(--muted)",
                       }}
                       onClick={() => handleSetPermission(device.id, "input")}
                     >입력</button>
                   </div>
                   <button
                     className="btn"
-                    style={{ background: "#3A1A1E", color: "#F27A82", padding: "4px 10px", fontSize: 12 }}
+                    style={{ background: "color-mix(in srgb, var(--error) 16%, var(--surface))", color: "var(--error)", padding: "4px 10px", fontSize: 12 }}
                     onClick={() => handleRevoke(device.id)}
                   >해제</button>
                 </div>
@@ -227,14 +227,14 @@ export default function SetMobile() {
       {/* 접속 기록 */}
       {log.length > 0 && (
         <section>
-          <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>접속 기록</h3>
+          <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>접속 기록</h3>
           <div className="settings-card">
             {log.map((entry, i) => (
               <div key={i} className="settings-item" style={{ fontSize: 12, gap: 8, flexWrap: "wrap" }}>
-                <span style={{ color: "#8A93A5", flex: "none" }}>{formatTs(entry.timestampMs)}</span>
+                <span style={{ color: "var(--dim)", flex: "none" }}>{formatTs(entry.timestampMs)}</span>
                 <span style={{ flex: 1, minWidth: 100 }}>{entry.deviceName}</span>
-                <span style={{ color: "#A0A8B8" }}>{entry.action}</span>
-                <span className="mono" style={{ color: "#8A93A5", maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                <span style={{ color: "var(--muted)" }}>{entry.action}</span>
+                <span className="mono" style={{ color: "var(--dim)", maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {entry.target}
                 </span>
               </div>

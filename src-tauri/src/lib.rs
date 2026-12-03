@@ -44,6 +44,8 @@ use workspace::Workspace;
 #[derive(Default)]
 pub struct HookStates {
     states: Mutex<HashMap<String, HookEntry>>,
+    /// 이번 실행에서 `SessionStart`가 알려 준 로그인. 상태 등록보다 훅이 먼저 올 수 있다(WSL tmux).
+    started: Mutex<HashMap<String, Option<String>>>,
 }
 
 struct HookEntry {
@@ -51,6 +53,8 @@ struct HookEntry {
     name: String,
     /// 이 세션이 쓰는 계정(`rates::key_for_shell`). statusLine의 구독 한도를 그 계정에 모은다.
     account: String,
+    /// 세션을 시작할 때 로그인해 있던 이메일(`rates::record`).
+    email: Option<String>,
     live: Option<Live>,
     context: Option<Context>,
 }
@@ -371,33 +375,28 @@ fn start_session(
         return Ok(SessionStarted { run, os_build });
     }
 
-    // Claude 에이전트이면 훅 설정 파일을 만들고 토큰을 HookServer에 등록한다.
+    // 훅 설정 파일을 만들고 토큰을 HookServer에 등록한다. 셸 세션에서도 손으로 claude를 켤 수 있어 모든 세션에 만든다.
     {
         let mut ws = lock(&workspace)?;
-        let state = ws.store.state();
-        let is_claude = state
+        let is_wsl = ws
+            .store
+            .state()
             .sessions
             .iter()
-            .find(|s| s.id == id)
-            .map(|s| s.agent == agent::Agent::Claude)
-            .unwrap_or(false);
-        let is_wsl = state
-            .sessions
-            .iter()
-            .find(|s| s.id == id)
-            .map(|s| s.shell.starts_with("wsl:"))
-            .unwrap_or(false);
+            .any(|s| s.id == id && s.shell.starts_with("wsl:"));
         // 데이터 잠금을 가진 인스턴스만 훅 파일을 만들거나 덮어쓴다.
-        if is_claude
-            && ws.store.owns_lock()
+        if ws.store.owns_lock()
             && let Ok((_, token)) = ws.write_hook_settings(&id, hook_server.port(), is_wsl)
         {
             hook_server.register(&id, &token);
         }
     }
-
     // 폴더 확인은 응답 없는 네트워크 경로에서 오래 걸릴 수 있어 잠금 밖에서 한다.
     let launch = lock(&workspace)?.launch(&id)?;
+    hook_states.started.lock().unwrap().remove(&id);
+    // 로그인 이메일은 잠금 밖에서 읽는다(WSL 경로는 느릴 수 있다).
+    let login = || app.state::<account::ClaudeDirs>().email(&rates::key_for_shell(&launch.shell));
+    let email_before = login();
     // WSL 세션은 tmux pane에 붙는다. tmux·socat이 없으면 예전 방식으로 띄운다.
     let attached = match &launch.tmux {
         Some(plan) => attach_tmux(&workspace, plan)?,
@@ -409,6 +408,11 @@ fn start_session(
     };
     // 이 세션에서 lmuxctl을 부르면 누가 불렀는지 알 수 있게 한다(WSL 제외).
     control::env::apply(&mut command, &id, launch.shell.starts_with("wsl:"));
+    if let Some(settings) = lock(&workspace)?.hook_settings(&id) {
+        control::env::claude_hooks(&mut command, &launch.shell, &settings);
+    }
+    // 준비(tmux에 시작 명령 전송 포함) 도중 계정이 바뀌었으면 출처를 알 수 없으므로 저장하지 않는다.
+    let login_email = login().filter(|e| Some(e) == email_before.as_ref());
     // 삭제와 겹쳐 기록 없는 셸이 남지 않도록 기록을 다시 확인하고 시작이 끝날 때까지 잠근다.
     let mut ws = lock(&workspace)?;
     ws.launch(&id)?;
@@ -443,6 +447,7 @@ fn start_session(
         HookEntry {
             run,
             name: session_name,
+            email: hook_states.started.lock().unwrap().get(&id).cloned().unwrap_or(login_email),
             account: rates::key_for_shell(&launch.shell),
             live: None,
             context: None,
@@ -519,8 +524,15 @@ fn attach_tmux(workspace: &Shared<'_>, plan: &workspace::TmuxPlan) -> Result<Opt
         wsl_tmux::arm_relay(&plan.distro, pane, &plan.sock)?;
         return Ok(Some(TmuxPane { pane_id: pane.to_string() }));
     }
+    // 이 pane 안에서 lmuxctl을 부르면 누가 불렀는지 알 수 있게 한다.
+    let mut env = wsl_tmux::session_env(&plan.distro, &plan.session_name, &plan.session_id, control::env::cli_path().as_deref());
+    let settings = lock(workspace)?.hook_settings(&plan.session_id);
+    if let Some(path) = settings.filter(|_| wsl_tmux::can_set_env(&plan.distro)) {
+        env.push(format!("LMUX_CLAUDE_SETTINGS={}", workspace::windows_to_wsl_path(&path.to_string_lossy())));
+        env.push(format!("BASH_FUNC_claude%%={}", control::env::BASH_CLAUDE));
+    }
     wsl_tmux::forget_sizes(&plan.session_id); // 새 pane이므로 이전 pane의 크기 기록은 쓰지 않는다
-    let pane = wsl_tmux::create_pane(&plan.distro, &plan.session_name, &plan.workdir, wsl_tmux::SplitDir::Vertical, &plan.owner)?;
+    let pane = wsl_tmux::create_pane(&plan.distro, &plan.session_name, &plan.workdir, wsl_tmux::SplitDir::Vertical, &plan.owner, &env)?;
     let setup = (|| -> Result<(), String> {
         wsl_tmux::arm_relay(&plan.distro, &pane, &plan.sock)?;
         if let Some(line) = &plan.startup {
@@ -1116,6 +1128,7 @@ pub fn run() {
         .manage(Arc::new(HookStates::default()))
         .manage(rates::RateStore::default())
         .manage(Arc::new(FileTracker::default()))
+        .manage(AccountRegistry::new().claude_dirs())
         .manage(Mutex::new(AccountRegistry::new()))
         .manage(Mutex::new(Option::<mobile::MobileServer>::None))
         .setup(|app| {
@@ -1333,6 +1346,45 @@ fn any_session_working(states: &HookStates) -> bool {
         .any(|e| matches!(e.live, Some(Live::Working)))
 }
 
+/// `claude`가 (다시) 시작됐다. 그 시점의 로그인을 이 세션의 시작 로그인으로 삼고(`rates::record`),
+/// 이전 프로세스의 상태·컨텍스트는 지운다.
+fn handle_start(app: &AppHandle, states: &HookStates, ev: &SessionEvent) {
+    if !events::is_process_start(&ev.body) {
+        return;
+    }
+    let run = states.states.lock().unwrap().get(&ev.session).map(|e| e.run);
+    let account = states.states.lock().unwrap().get(&ev.session).map(|e| e.account.clone());
+    // 아직 등록 전이면 기록의 셸에서 계정을 구한다.
+    let account = account.or_else(|| {
+        let workspace: Shared<'_> = app.state();
+        let ws = lock(&workspace).ok()?;
+        let session = ws.store.state().sessions.iter().find(|s| s.id == ev.session)?;
+        Some(rates::key_for_shell(&session.shell))
+    });
+    let Some(account) = account else { return };
+    let email = app.state::<account::ClaudeDirs>().email(&account);
+    // 실행 번호 확인과 갱신은 같은 잠금 안에서 한다. 이메일을 읽는 동안 다시 시작됐으면 이전 실행의 이벤트다.
+    let payload = {
+        let mut guard = states.states.lock().unwrap();
+        if run.is_some() && guard.get(&ev.session).map(|e| e.run) != run {
+            return;
+        }
+        states.started.lock().unwrap().insert(ev.session.clone(), email.clone());
+        guard.get_mut(&ev.session).map(|entry| {
+            entry.email = email;
+            entry.live = None;
+            entry.context = None;
+            SessionStatePayload { id: ev.session.clone(), run: entry.run, live: None, context: None }
+        })
+    };
+    if let Some(payload) = payload {
+        let _ = app.emit("session-state", payload);
+        // 작업 중 표시를 지웠으므로 절전 방지도 다시 판단한다.
+        if !any_session_working(states) {
+            let _ = app.state::<std::sync::mpsc::SyncSender<bool>>().try_send(false);
+        }
+    }
+}
 /// statusLine 값(컨텍스트 사용량, 구독 한도)을 반영하고 화면에 알린다.
 fn handle_status(app: &AppHandle, states: &HookStates, ev: &SessionEvent) {
     let Some(status) = events::parse_status(&ev.body) else {
@@ -1345,7 +1397,7 @@ fn handle_status(app: &AppHandle, states: &HookStates, ev: &SessionEvent) {
     if status.context.is_some() {
         entry.context = status.context.clone();
     }
-    let account = entry.account.clone();
+    let (account, started) = (entry.account.clone(), entry.email.clone());
     let payload = SessionStatePayload {
         id: ev.session.clone(),
         run: entry.run,
@@ -1355,13 +1407,13 @@ fn handle_status(app: &AppHandle, states: &HookStates, ev: &SessionEvent) {
     drop(guard);
 
     if status.five_hour.is_some() || status.seven_day.is_some() {
+        let email = app.state::<account::ClaudeDirs>().email(&account);
         let store = app.state::<rates::RateStore>();
         let mut map = store
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let merged = rates::merge(map.remove(&account), &status, usage::now_ms());
-        map.insert(account, merged);
+        rates::record(&mut map, &account, started.as_deref(), email.as_deref(), &status, usage::now_ms());
         drop(map);
         let _ = app.emit("rate-limits", ());
     }
@@ -1379,6 +1431,10 @@ fn process_hook_event(
 
     if ev.hook == hooks::STATUS_EVENT {
         handle_status(app, states, &ev);
+        return;
+    }
+    if ev.hook == hooks::START_EVENT {
+        handle_start(app, states, &ev);
         return;
     }
     let hook = match events::parse(&ev.hook, &ev.body) {

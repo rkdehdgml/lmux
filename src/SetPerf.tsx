@@ -33,7 +33,7 @@ export default function SetPerf({ settings, onChange, sessionCount = 0, runningC
 
       {/* 앱 상태 */}
       <section>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>지금 앱 상태</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>지금 앱 상태</h3>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4,minmax(0,1fr))", gap: 10 }}>
           {[
             { label: "앱 메모리", value: "—", sub: "에이전트 프로세스 제외" },
@@ -43,16 +43,16 @@ export default function SetPerf({ settings, onChange, sessionCount = 0, runningC
           ].map((s) => (
             <div
               key={s.label}
-              style={{ background: "#14171D", borderRadius: 12, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 4 }}
+              style={{ background: "var(--surface)", borderRadius: 12, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 4 }}
             >
-              <span style={{ fontSize: 12, color: "#8A93A5" }}>{s.label}</span>
+              <span style={{ fontSize: 12, color: "var(--dim)" }}>{s.label}</span>
               <span
                 className="mono"
-                style={{ fontSize: 20, fontWeight: 600, color: s.label === "렌더링" ? "#4CC79A" : undefined }}
+                style={{ fontSize: 20, fontWeight: 600, color: s.label === "렌더링" ? "var(--done)" : undefined }}
               >
                 {s.value}
               </span>
-              <span style={{ fontSize: 11.5, color: "#8A93A5" }}>{s.sub}</span>
+              <span style={{ fontSize: 11.5, color: "var(--dim)" }}>{s.sub}</span>
             </div>
           ))}
         </div>
@@ -60,13 +60,13 @@ export default function SetPerf({ settings, onChange, sessionCount = 0, runningC
 
       {/* 렌더링 */}
       <section>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>렌더링</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>렌더링</h3>
         <div className="settings-card">
           <div className="settings-item">
             <span style={{ flex: 1 }}>
               숨긴 세션은 그리지 않기
               <br />
-              <span style={{ fontSize: 12, color: "#8A93A5" }}>세션은 계속 돌고, 출력만 쌓아 두다가 보일 때 한 번에 그려요</span>
+              <span style={{ fontSize: 12, color: "var(--dim)" }}>세션은 계속 돌고, 출력만 쌓아 두다가 보일 때 한 번에 그려요</span>
             </span>
             <Sw on={settings.hideInactive} label="숨긴 세션 그리지 않기" onChange={() => onChange({ hideInactive: !settings.hideInactive })} />
           </div>
@@ -74,7 +74,7 @@ export default function SetPerf({ settings, onChange, sessionCount = 0, runningC
             <span style={{ flex: 1 }}>
               GPU 가속 (WebGL)
               <br />
-              <span style={{ fontSize: 12, color: "#8A93A5" }}>끄면 호환성은 좋아지지만 출력이 많을 때 느려질 수 있어요</span>
+              <span style={{ fontSize: 12, color: "var(--dim)" }}>끄면 호환성은 좋아지지만 출력이 많을 때 느려질 수 있어요</span>
             </span>
             <Sw on={settings.webgl} label="GPU 가속" onChange={() => onChange({ webgl: !settings.webgl })} />
           </div>
@@ -100,7 +100,7 @@ export default function SetPerf({ settings, onChange, sessionCount = 0, runningC
 
       {/* 갱신 주기 */}
       <section>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>갱신 주기</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>갱신 주기</h3>
         <div className="settings-card">
           <div className="settings-item">
             <span style={{ flex: 1 }}>계정 사용량</span>
@@ -114,7 +114,7 @@ export default function SetPerf({ settings, onChange, sessionCount = 0, runningC
             <span style={{ flex: 1 }}>
               세션 상태 · 컨텍스트
               <br />
-              <span style={{ fontSize: 12, color: "#8A93A5" }}>
+              <span style={{ fontSize: 12, color: "var(--dim)" }}>
                 Claude Code 훅 이벤트로 바로 반영돼요. 훅이 없는 에이전트만 주기적으로 확인해요
               </span>
             </span>
@@ -127,7 +127,7 @@ export default function SetPerf({ settings, onChange, sessionCount = 0, runningC
 
       {/* 실행 */}
       <section>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>실행</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>실행</h3>
         <div className="settings-card">
           <div className="settings-item">
             <span style={{ flex: 1 }}>에이전트가 일하는 동안 절전 모드 막기</span>
@@ -141,7 +141,7 @@ export default function SetPerf({ settings, onChange, sessionCount = 0, runningC
             <span style={{ flex: 1 }}>
               Windows 시작할 때 실행
               <br />
-              <span style={{ fontSize: 12, color: "#8A93A5" }}>다음 버전에서 추가돼요</span>
+              <span style={{ fontSize: 12, color: "var(--dim)" }}>다음 버전에서 추가돼요</span>
             </span>
             <Sw on={false} label="시작 시 실행" onChange={() => {}} />
           </div>

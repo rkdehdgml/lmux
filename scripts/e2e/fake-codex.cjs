@@ -49,6 +49,8 @@ process.stdin.on("data", (chunk) => {
   if (buffer.includes("\r")) {
     const received = buffer.replace(/\x1b\[20[01]~/g, "").replace(/\r/g, "");
     fs.appendFileSync("received.txt", received + "\n");
+    // 어느 세션이 받았는지 가릴 수 있게 세션별 파일에도 남긴다.
+    if (process.env.LMUX_SESSION_ID) fs.appendFileSync(`received-${process.env.LMUX_SESSION_ID}.txt`, received + "\n");
     buffer = "";
     // 에이전트가 끝나고 바깥 셸만 남는 경우를 흉내 낸다.
     if (received.includes("EXITNOW")) process.exit(0);

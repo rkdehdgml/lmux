@@ -103,19 +103,131 @@ fn tmux_literal(text: &str) -> String {
     out
 }
 
+/// 새 창의 셸에 넣을 환경 변수(`KEY=값`)를 `-e`로 붙인다(tmux 3.2 이상).
+fn env_args(env: &[String]) -> Vec<String> {
+    env.iter().flat_map(|kv| ["-e".to_string(), kv.clone()]).collect()
+}
+
 fn new_session_args(name: &str, workdir: &str) -> Vec<String> {
     let mut a: Vec<String> = ["new-session", "-d", "-s", name, "-x"].map(String::from).into();
     a.extend([COLS.to_string(), "-y".into(), ROWS.to_string(), "-c".into(), tmux_literal(workdir)]);
     a.extend(["-P", "-F", "#{pane_id}"].map(String::from));
+    // 임시 첫 창은 셸 초기화에 기대지 않게 대기만 하는 프로세스를 띄운다(곧 닫고, 못 닫아도 10분 뒤 스스로 끝난다).
+    a.extend(["sleep", "600"].map(String::from)); // 셸을 거치지 않고 바로 실행한다
     a
 }
 
 /// Lmux 패널마다 크기가 다르므로 pane을 나누지 않고 tmux 창을 하나씩 따로 만든다(같은 창에서 나누면
 /// pane끼리 높이·너비를 빼앗아 한쪽이 3행으로 눌린다).
-fn split_args(name: &str, workdir: &str, _dir: SplitDir) -> Vec<String> {
-    ["new-window", "-d", "-t", name, "-c", &tmux_literal(workdir), "-P", "-F", "#{pane_id}"]
-        .map(String::from)
-        .into()
+fn split_args(name: &str, workdir: &str, _dir: SplitDir, env: &[String]) -> Vec<String> {
+    let mut a: Vec<String> = ["new-window", "-d", "-t", name, "-c", &tmux_literal(workdir)].map(String::from).into();
+    a.extend(env_args(env));
+    a.extend(["-P", "-F", "#{pane_id}"].map(String::from));
+    a
+}
+
+/// `tmux -V` 출력(`tmux 3.5a`, `tmux next-3.4` 등)이 `new-window -e`를 지원하는 3.2 이상인지.
+fn supports_env(version: &str) -> bool {
+    let digits: String = version.chars().skip_while(|c| !c.is_ascii_digit()).collect();
+    let mut parts = digits.split(|c: char| !c.is_ascii_digit());
+    match (parts.next().and_then(|v| v.parse::<u32>().ok()), parts.next().and_then(|v| v.parse::<u32>().ok())) {
+        (Some(major), Some(minor)) => (major, minor) >= (3, 2),
+        (Some(major), None) => major > 3,
+        _ => false,
+    }
+}
+
+/// 새 창이 물려받을 `WSLENV`. 프로젝트의 tmux 세션 환경에 값이 있으면 그것, 없으면 도는 서버의 전역 환경, 서버가 없으면
+/// (새 서버가 이 프로세스의 환경을 물려받는다) 지금 WSL 환경에서 읽는다. 어느 쪽이든 알 수 없으면 `None`.
+/// tmux 조회 오류가 "그 세션·변수·서버가 없음"인지(시간 초과·해석 불가와 구분한다).
+fn is_absent(error: &str) -> bool {
+    ["unknown variable", "can't find session"].iter().any(|m| error.contains(m)) || server_absent(error)
+}
+
+/// tmux 서버(소켓)가 없다는 오류. 소켓 접근 거부 같은 다른 연결 오류는 포함하지 않는다.
+fn server_absent(error: &str) -> bool {
+    error.contains("no server running") || (error.contains("error connecting") && error.to_lowercase().contains("no such file"))
+}
+
+fn current_wslenv(distro: &str, session_name: &str) -> Option<String> {
+    let own = ["show-environment".to_string(), "-t".to_string(), format!("={session_name}"), "WSLENV".to_string()];
+    // 세션이 없으면(이 프로젝트의 첫 창) 세션 환경 조회는 건너뛴다(tmux는 없는 세션 조회에 빈 오류로 실패한다).
+    let has_session = match tmux(distro, &["has-session".into(), "-t".into(), format!("={session_name}")], None) {
+        Ok(_) => true,
+        Err(e) if is_absent(&e) => false,
+        Err(_) => return None, // 시간 초과·접근 오류 등은 세션이 없다는 뜻이 아니다
+    };
+    match if has_session { tmux(distro, &own, None) } else { Err("can't find session".to_string()) } {
+        Ok(out) => {
+            let out = out.trim();
+            // `-WSLENV`는 세션 환경에서 일부러 지운 것이다. 전역 값으로 되돌리지 않는다.
+            if out == "-WSLENV" {
+                return Some(String::new());
+            }
+            if let Some(value) = out.strip_prefix("WSLENV=") {
+                return Some(value.to_string());
+            }
+            return None; // 해석할 수 없는 응답
+        }
+        // 세션·변수·서버가 없다고 확인된 경우에만 다음(전역) 조회로 넘어간다. 시간 초과 등은 주입을 건너뛴다.
+        Err(e) if is_absent(&e) => {}
+        Err(_) => return None,
+    }
+    let show = ["show-environment", "-g", "WSLENV"].map(String::from);
+    let from_shell = || exec(distro, "sh", &["-c".to_string(), "printf %s \"$WSLENV\"".to_string()], None).ok();
+    match tmux(distro, &show, None) {
+        Ok(out) => {
+            let out = out.trim();
+            if let Some(value) = out.strip_prefix("WSLENV=") {
+                Some(value.to_string())
+            } else if out == "-WSLENV" {
+                Some(String::new())
+            } else {
+                None
+            }
+        }
+        Err(e) if e.contains("unknown variable") => Some(String::new()),
+        Err(e) if server_absent(&e) => from_shell(),
+        Err(_) => None,
+    }
+}
+
+/// WSL 세션 안에서 `lmuxctl`이 호출한 세션을 알 수 있게 하는 환경 변수. `LMUX_SESSION_ID`는 `WSLENV`에 올려
+/// WSL에서 부른 `lmuxctl.exe`로 넘어가게 하고, `LMUX_CLI`는 `lmuxctl.exe`의 WSL 경로다(PATH에는 넣지 않는다).
+/// 일부가 안 구해져도 구한 것만 돌려준다(세션 시작을 막지 않는다).
+/// `new-window -e`는 tmux 3.2부터다. 그보다 낮거나 버전을 모르면 넣지 않는다(pane 만들기가 실패하면 안 된다).
+pub fn can_set_env(distro: &str) -> bool {
+    tmux(distro, &["-V".to_string()], None).is_ok_and(|v| supports_env(&v))
+}
+
+pub fn session_env(distro: &str, session_name: &str, session_id: &str, cli: Option<&std::path::Path>) -> Vec<String> {
+    if !valid_owner(session_id) {
+        return Vec::new();
+    }
+    if !can_set_env(distro) {
+        return Vec::new();
+    }
+    // 이미 있는 WSLENV 목록은 지키고 뒤에 붙인다. 지금 값을 알 수 없으면 덮어쓰지 않도록 아무것도 넣지 않는다.
+    let Some(current) = current_wslenv(distro, session_name) else {
+        return Vec::new();
+    };
+    let current = current.trim();
+    let mut env = vec![format!("LMUX_SESSION_ID={session_id}")];
+    env.push(if current.is_empty() {
+        "WSLENV=LMUX_SESSION_ID".to_string()
+    } else {
+        format!("WSLENV={current}:LMUX_SESSION_ID")
+    });
+    if let Some(cli) = cli.and_then(|p| p.to_str()) {
+        let args = ["-c".to_string(), "wslpath -u \"$1\"".to_string(), "sh".to_string(), cli.to_string()];
+        if let Ok(path) = exec(distro, "sh", &args, None) {
+            let path = path.trim();
+            if path.starts_with('/') {
+                env.push(format!("LMUX_CLI={path}"));
+            }
+        }
+    }
+    env
 }
 
 fn pipe_args(pane_id: &str, sock: &str) -> Vec<String> {
@@ -192,7 +304,7 @@ pub fn check_tools(distro: &str) -> Result<(), String> {
 
 /// 프로젝트의 tmux 세션에 pane을 하나 만들고 그 `pane_id`를 돌려준다.
 /// 세션이 없으면 세션을 만들고(그 첫 pane), 있으면 `split`으로 나눈다.
-pub fn create_pane(distro: &str, name: &str, workdir: &str, split: SplitDir, owner: &str) -> Result<String, String> {
+pub fn create_pane(distro: &str, name: &str, workdir: &str, split: SplitDir, owner: &str, env: &[String]) -> Result<String, String> {
     if !valid_owner(owner) {
         return Err(format!("세션 번호가 올바르지 않아요: {owner}"));
     }
@@ -208,9 +320,16 @@ pub fn create_pane(distro: &str, name: &str, workdir: &str, split: SplitDir, own
         let _guard = CREATE.lock().unwrap_or_else(|e| e.into_inner());
         let exists = tmux(distro, &["has-session".into(), "-t".into(), format!("={name}")], None).is_ok();
         let id = if exists {
-            tmux(distro, &split_args(&format!("={name}:"), workdir, split), None)?
+            // 예전 방식으로 만든 세션이 환경에 남긴 호출자 ID는 새 창이 물려받지 않게 지운다(없으면 아무 일도 없다).
+            for key in ["LMUX_SESSION_ID", "LMUX_CLI"] {
+                // 지우지 못하면 새 창이 옛 호출자 ID를 물려받을 수 있으므로 창을 만들지 않고 오류로 돌려준다.
+                tmux(distro, &["set-environment".into(), "-r".into(), "-t".into(), format!("={name}"), key.into()], None)?;
+            }
+            tmux(distro, &split_args(&format!("={name}:"), workdir, split, env), None)?
         } else {
-            let id = tmux(distro, &new_session_args(name, workdir), None)?;
+            // 세션은 환경 변수 없이 만든다(`new-session -e`는 값을 세션 환경에 저장해 이후 창이 물려받는다).
+            // Lmux pane은 항상 `new-window -e`(그 창의 프로세스에만 적용)로 만들고, 세션이 만든 첫 창은 뒤에 닫는다.
+            let placeholder = tmux(distro, &new_session_args(name, workdir), None)?.trim().to_string();
             // 상태줄이 pane 높이를 1행 가져간다.
             let off = ["set-option".into(), "-t".into(), format!("={name}:"), "status".into(), "off".into()];
             if let Err(e) = tmux(distro, &off, None) {
@@ -218,7 +337,16 @@ pub fn create_pane(distro: &str, name: &str, workdir: &str, split: SplitDir, own
                 let _ = tmux(distro, &["kill-session".into(), "-t".into(), format!("={name}")], None);
                 return Err(e);
             }
-            id
+            let cleanup = |e: String| {
+                let _ = tmux(distro, &["kill-session".into(), "-t".into(), format!("={name}")], None);
+                e
+            };
+            let made = tmux(distro, &split_args(&format!("={name}:"), workdir, split, env), None).map_err(cleanup)?;
+            // 임시 pane은 이미 사라졌거나 못 닫아도 괜찮다(세션 전체를 닫지 않는다). 못 닫으면 `sleep`이 끝나며 닫힌다.
+            if valid_pane_id(&placeholder).is_ok() {
+                let _ = tmux(distro, &["kill-pane".into(), "-t".into(), placeholder], None);
+            }
+            made
         };
         let id = id.trim().to_string();
         valid_pane_id(&id)?;
@@ -449,10 +577,109 @@ mod tests {
 
     #[test]
     fn splitting_adds_a_pane_and_reports_its_id() {
-        let v = split_args("=lmux-p", "/w", SplitDir::Vertical);
+        let v = split_args("=lmux-p", "/w", SplitDir::Vertical, &[]);
         assert_eq!(v[0], "new-window");
         assert!(v.contains(&"-d".to_string()));
         assert!(v.windows(2).any(|w| w[0] == "-F" && w[1] == "#{pane_id}"));
+    }
+
+    #[test]
+    fn session_env_goes_to_the_new_window_with_dash_e() {
+        let env = vec!["LMUX_SESSION_ID=s7".to_string(), "WSLENV=LMUX_SESSION_ID".to_string()];
+        let v = split_args("=lmux-p:", "/w", SplitDir::Vertical, &env);
+        assert!(v.windows(2).any(|w| w[0] == "-e" && w[1] == "LMUX_SESSION_ID=s7"), "{v:?}");
+        assert!(v.windows(2).any(|w| w[0] == "-e" && w[1] == "WSLENV=LMUX_SESSION_ID"), "{v:?}");
+        // -e는 -P·-F(출력 지정)와 섞이지 않는다.
+        assert!(v.windows(2).any(|w| w[0] == "-F" && w[1] == "#{pane_id}"), "{v:?}");
+    }
+
+    #[test]
+    fn only_tmux_3_2_or_newer_gets_env_injection() {
+        for ok in ["tmux 3.2", "tmux 3.2a", "tmux 3.5a", "tmux 3.10", "tmux 4.0", "tmux next-3.4"] {
+            assert!(supports_env(ok), "{ok}");
+        }
+        for bad in ["tmux 3.1c", "tmux 2.9a", "tmux 1.8", "tmux master", "", "tmux"] {
+            assert!(!supports_env(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_absence_errors_fall_through_to_the_next_wslenv_lookup() {
+        for absent in ["tmux 실패: unknown variable: WSLENV", "tmux 실패: can't find session: lmux-p", "tmux 실패: no server running on /tmp/tmux-1000/default"] {
+            assert!(is_absent(absent), "{absent}");
+        }
+        assert!(is_absent("tmux 실패: error connecting to /tmp/tmux-1000/default (No such file or directory)"));
+        assert!(!is_absent("tmux 실패: error connecting to /tmp/tmux-1000/default (Permission denied)"));
+        assert!(!is_absent("tmux 응답이 없어요"));
+        assert!(!is_absent("wsl.exe를 실행하지 못했어요: 접근 거부"));
+    }
+
+    #[test]
+    fn session_env_rejects_unsafe_session_ids() {
+        assert!(session_env("Ubuntu", "lmux-x", "s1;rm", None).is_empty());
+        assert!(session_env("Ubuntu", "lmux-x", "", None).is_empty());
+    }
+
+    /// 실제 WSL에서 새 pane의 셸이 환경 변수를 받고 `WSLENV`로 Windows 프로그램에 넘기는지.
+    #[test]
+    #[ignore = "실제 WSL Ubuntu 필요"]
+    fn real_wsl_pane_receives_session_env() {
+        let distro = "Ubuntu";
+        check_tools(distro).unwrap();
+        let name = format!("lmux-envtest-{}", std::process::id());
+        let env = session_env(distro, &name, "s77", None);
+        assert!(env.contains(&"LMUX_SESSION_ID=s77".to_string()), "{env:?}");
+        let pane = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "env-s77", &env).unwrap();
+        // 주입 없이 만든 둘째 창은 첫 창의 값을 물려받지 않는다(값은 `new-window -e`로 그 창에만 들어간다).
+        let second = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "env-s78", &[]).unwrap();
+        let second_file = format!("/tmp/{name}-second.txt");
+        type_command(distro, &second, &format!("echo \"[$LMUX_SESSION_ID]\" > {second_file}")).unwrap();
+        let file = format!("/tmp/{name}.txt");
+        type_command(distro, &pane, &format!("echo \"$LMUX_SESSION_ID|$WSLENV\" > {file}")).unwrap();
+        let mut got = String::new();
+        for _ in 0..30 {
+            got = exec(distro, "cat", std::slice::from_ref(&file), None).unwrap_or_default();
+            if !got.is_empty() { break; }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let mut second_got = String::new();
+        for _ in 0..30 {
+            second_got = exec(distro, "cat", std::slice::from_ref(&second_file), None).unwrap_or_default();
+            if !second_got.is_empty() { break; }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let _ = tmux(distro, &["kill-session".into(), "-t".into(), format!("={name}")], None);
+        let _ = exec(distro, "rm", &["-f".into(), file, second_file], None);
+        assert_eq!(second_got.trim(), "[]", "주입 없는 둘째 창이 첫 창의 ID를 물려받음: {second_got}");
+        assert!(got.trim().starts_with("s77|") && got.contains("LMUX_SESSION_ID"), "{got}");
+    }
+
+    /// 이미 있는 세션의 새 창에도 `-e` 값과 claude 래퍼가 들어가는지(`set-environment -r` 뒤).
+    #[test]
+    #[ignore = "실제 WSL Ubuntu 필요"]
+    fn real_wsl_typed_claude_gets_the_settings_file() {
+        let distro = "Ubuntu";
+        check_tools(distro).unwrap();
+        let name = format!("lmux-claudetest-{}", std::process::id());
+        let dir = format!("/tmp/{name}");
+        let fake = format!("mkdir -p {dir} && printf '#!/bin/sh\\necho \"ARGS=$*\"\\n' > {dir}/claude && chmod +x {dir}/claude");
+        exec(distro, "sh", &["-c".to_string(), fake], None).unwrap();
+        create_pane(distro, &name, "/tmp", SplitDir::Vertical, "c-s1", &session_env(distro, &name, "s1", None)).unwrap();
+        let mut env = session_env(distro, &name, "s2", None);
+        env.push("LMUX_CLAUDE_SETTINGS=/mnt/c/h/s2.json".into());
+        env.push(format!("BASH_FUNC_claude%%={}", crate::control::env::BASH_CLAUDE));
+        let pane = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "c-s2", &env).unwrap();
+        let file = format!("{dir}/out.txt");
+        type_command(distro, &pane, &format!("PATH={dir}:$PATH; {{ echo $LMUX_SESSION_ID; claude a b; }} > {file}")).unwrap();
+        let mut got = String::new();
+        for _ in 0..40 {
+            got = exec(distro, "cat", std::slice::from_ref(&file), None).unwrap_or_default();
+            if got.contains("ARGS=") { break; }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let _ = tmux(distro, &["kill-session".into(), "-t".into(), format!("={name}")], None);
+        let _ = exec(distro, "rm", &["-rf".into(), dir], None);
+        assert_eq!(got.trim(), "s2\nARGS=--settings /mnt/c/h/s2.json a b");
     }
 
     #[test]
@@ -479,12 +706,17 @@ mod tests {
         check_tools(distro).unwrap();
         let name = format!("lmux-e2e-{}", std::process::id());
         let sock = format!("/tmp/lmux/e2e-{}/s1.sock", std::process::id());
-        let a = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "sa").unwrap();
-        let b = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "sb").unwrap();
+        let a = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "sa", &[]).unwrap();
+        let b = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "sb", &[]).unwrap();
         assert_ne!(a, b);
         assert!(pane_alive(distro, &a, "sa") && pane_alive(distro, &b, "sb"));
         assert!(!pane_alive(distro, &a, "sb"), "다른 세션의 소유 표시");
-        assert_eq!(list_panes(distro, &name).unwrap(), [a.clone(), b.clone()]);
+        // 순서는 tmux가 비어 있는 창 번호를 다시 쓰므로 정해져 있지 않다. 임시 첫 창이 남아 있지 않은지(둘뿐)만 본다.
+        let mut listed = list_panes(distro, &name).unwrap();
+        listed.sort();
+        let mut expected = [a.clone(), b.clone()];
+        expected.sort();
+        assert_eq!(listed, expected);
         resize_pane(distro, &name, &a, "sa", 100, 30).unwrap();
         resize_pane(distro, &name, &b, "sb", 80, 20).unwrap();
         let size_a = tmux(distro, &["display-message", "-p", "-t", &a, "#{pane_width}"].map(String::from), None).unwrap();
@@ -530,7 +762,7 @@ mod tests {
         let id = std::process::id();
         let name = format!("lmux-e2e-rt-{id}");
         let sock = format!("/tmp/lmux/e2e-rt-{id}/s1.sock");
-        let pane = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "s1").unwrap();
+        let pane = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "s1", &[]).unwrap();
         arm_relay(distro, &pane, &sock).unwrap();
 
         let connect = || {
@@ -623,13 +855,13 @@ mod tests {
         exec(distro, "sh", &["-c".to_string(), format!("rm -f /tmp/lmux-pwn-{id}")], None).unwrap();
         let name = format!("lmux-e2e-odd-{id}");
         // 기준 pane을 남겨 두면 아래 pane들은 모두 `split-window` 경로로 만들어진다.
-        let keep = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "keep").unwrap();
-        let missing = create_pane(distro, &name, &format!("{base}/없는폴더"), SplitDir::Vertical, "kx");
+        let keep = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "keep", &[]).unwrap();
+        let missing = create_pane(distro, &name, &format!("{base}/없는폴더"), SplitDir::Vertical, "kx", &[]);
         assert!(missing.is_err(), "없는 폴더는 홈에서 열지 않고 오류로 알린다");
         for (i, dir) in names.iter().enumerate() {
             exec(distro, "mkdir", &["-p".into(), dir.clone()], None).unwrap();
             let owner = format!("so{i}");
-            let pane = create_pane(distro, &name, dir, SplitDir::Vertical, &owner).unwrap();
+            let pane = create_pane(distro, &name, dir, SplitDir::Vertical, &owner, &[]).unwrap();
             let args = ["display-message", "-p", "-t", &pane, "#{pane_current_path}"].map(String::from);
             assert_eq!(tmux(distro, &args, None).unwrap().trim(), dir, "시작 폴더가 달라졌다");
             assert!(!starts_in(distro, &pane, "/etc"), "다른 폴더를 같다고 하면 안 된다");
@@ -638,7 +870,7 @@ mod tests {
         }
         let check = ["-c".to_string(), format!("test ! -e /tmp/lmux-pwn-{id}")];
         exec(distro, "sh", &check, None).expect("폴더 이름의 #(명령)이 실행됐다");
-        assert!(create_pane(distro, &name, "/tmp/끝;", SplitDir::Vertical, "so9").is_err(), ";로 끝나는 폴더는 거절");
+        assert!(create_pane(distro, &name, "/tmp/끝;", SplitDir::Vertical, "so9", &[]).is_err(), ";로 끝나는 폴더는 거절");
         remove_pane(distro, &keep, "/tmp/lmux/none.sock", "keep").unwrap();
         let _ = exec(distro, "rm", &["-rf".into(), base], None);
     }
@@ -654,7 +886,7 @@ mod tests {
         assert_eq!(tmux_literal("end#"), "end##");
         let a = new_session_args("lmux-p-ubuntu", "/w/#{pane_id}");
         assert!(a.contains(&"/w/##{pane_id}".to_string()), "{a:?}");
-        let s = split_args("=lmux-p:", "/w/#(x)", SplitDir::Vertical);
+        let s = split_args("=lmux-p:", "/w/#(x)", SplitDir::Vertical, &[]);
         assert!(s.contains(&"/w/##(x)".to_string()), "{s:?}");
     }
 

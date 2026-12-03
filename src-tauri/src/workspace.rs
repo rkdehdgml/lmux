@@ -293,6 +293,11 @@ impl Workspace {
         Ok((self.hooks_dir.join(format!("{session_id}.json")), token))
     }
 
+    /// 이 세션의 훅 설정 파일(토큰을 만든 세션만).
+    pub fn hook_settings(&self, session_id: &str) -> Option<PathBuf> {
+        self.tokens.get(session_id).map(|_| self.hooks_dir.join(format!("{session_id}.json")))
+    }
+
     /// 훅 설정 파일과 토큰을 삭제한다.
     pub fn remove_hook_settings(&mut self, session_id: &str) {
         self.tokens.remove(session_id);
@@ -394,7 +399,7 @@ fn project_to_wsl_path(path: &str, distro: &str) -> Result<String, String> {
 
 /// Windows 절대 경로를 WSL의 POSIX 마운트 경로로 변환한다.
 /// `C:\Users\foo` → `/mnt/c/Users/foo`. 인식할 수 없는 형식이면 원본을 그대로 돌려준다.
-fn windows_to_wsl_path(win_path: &str) -> String {
+pub(crate) fn windows_to_wsl_path(win_path: &str) -> String {
     let p = win_path.replace('\\', "/");
     if p.len() >= 3 {
         let drive = p.chars().next().unwrap().to_ascii_lowercase();

@@ -33,7 +33,7 @@ export default function SetLook({ settings, onChange }: Props) {
 
       {/* 테마 */}
       <section>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>테마</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>테마</h3>
         <div role="radiogroup" aria-label="테마" style={{ display: "grid", gridTemplateColumns: "repeat(3,minmax(0,1fr))", gap: 10 }}>
           {[
             { value: "dark", label: "다크" },
@@ -47,8 +47,8 @@ export default function SetLook({ settings, onChange }: Props) {
               onClick={() => onChange({ theme: t.value })}
               style={{
                 display: "flex", flexDirection: "column", gap: 8, padding: 10, borderRadius: 12,
-                background: "#14171D", cursor: "pointer", fontSize: 13, border: 0,
-                color: "#E8EAF0", fontFamily: "inherit", textAlign: "left",
+                background: "var(--surface)", cursor: "pointer", fontSize: 13, border: 0,
+                color: "var(--text)", fontFamily: "inherit", textAlign: "left",
                 boxShadow: settings.theme === t.value ? "inset 0 0 0 2px #2F6FE4" : undefined,
               }}
             >
@@ -69,7 +69,7 @@ export default function SetLook({ settings, onChange }: Props) {
 
       {/* 기본 */}
       <section>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>기본</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>기본</h3>
         <div className="settings-card">
           <div className="settings-item">
             <span style={{ flex: 1 }}>강조색</span>
@@ -104,9 +104,9 @@ export default function SetLook({ settings, onChange }: Props) {
             <span style={{ flex: 1 }}>
               밀도
               <br />
-              <span style={{ fontSize: 12, color: "#8A93A5" }}>조밀하게 하면 패널 헤더와 목록 간격이 줄어요</span>
+              <span style={{ fontSize: 12, color: "var(--dim)" }}>조밀하게 하면 패널 헤더와 목록 간격이 줄어요</span>
             </span>
-            <div role="radiogroup" aria-label="밀도" style={{ display: "flex", gap: 2, background: "#0E1014", borderRadius: 8, padding: 3 }}>
+            <div role="radiogroup" aria-label="밀도" style={{ display: "flex", gap: 2, background: "var(--bg)", borderRadius: 8, padding: 3 }}>
               {[{ value: "normal", label: "기본" }, { value: "compact", label: "조밀" }].map((d) => (
                 <button
                   key={d.value}
@@ -116,8 +116,8 @@ export default function SetLook({ settings, onChange }: Props) {
                   onClick={() => onChange({ density: d.value })}
                   style={{
                     padding: "5px 12px",
-                    background: settings.density === d.value ? "#262C38" : "transparent",
-                    color: settings.density === d.value ? "#E8EAF0" : "#A0A8B8",
+                    background: settings.density === d.value ? "var(--control)" : "transparent",
+                    color: settings.density === d.value ? "var(--text)" : "var(--muted)",
                   }}
                 >
                   {d.label}
@@ -130,7 +130,7 @@ export default function SetLook({ settings, onChange }: Props) {
 
       {/* 터미널 */}
       <section>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>터미널</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>터미널</h3>
         <div className="settings-card">
           <div className="settings-item">
             <span style={{ flex: 1 }}>글꼴</span>
@@ -163,7 +163,7 @@ export default function SetLook({ settings, onChange }: Props) {
               }}
               aria-label="크기"
             />
-            <span style={{ color: "#8A93A5" }}>px</span>
+            <span style={{ color: "var(--dim)" }}>px</span>
             <input
               className="settings-input mono"
               style={{ width: 60 }}

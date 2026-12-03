@@ -227,7 +227,10 @@ export function Sidebar(props: Props) {
   };
 
   return (
-    <aside className="sidebar" aria-label="프로젝트와 세션">
+    <aside
+      className={`sidebar${props.mark?.hit.kind === "free" && !props.mark.hit.project && !props.mark.bad ? " drop-out" : ""}`}
+      aria-label="프로젝트와 세션"
+    >
       <div className="side-head">
         <span>프로젝트</span>
         <button className="btn ghost icon-btn" aria-label="프로젝트 추가" onClick={props.onAddProject}>

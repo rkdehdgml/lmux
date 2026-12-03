@@ -280,9 +280,9 @@ pub fn command(
                 let init = match run {
                     Some(line) => {
                         cmd.env(RUN_ENV, line);
-                        format!("{PS_UTF8}; {PS_RUN}")
+                        format!("{PS_UTF8}; {}; {PS_RUN}", crate::control::env::PS_CLAUDE)
                     }
-                    None => PS_UTF8.into(),
+                    None => format!("{PS_UTF8}; {}", crate::control::env::PS_CLAUDE),
                 };
                 cmd.args(["-NoLogo", "-NoExit", "-Command", &init]);
             }

@@ -26,39 +26,39 @@ export default function SetNotify({ settings, onChange }: Props) {
       </div>
 
       <section style={{ marginBottom: 22 }}>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>알림 받을 일</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>알림 받을 일</h3>
         <div className="settings-card" style={{ padding: "4px 10px", overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5 }}>
             <thead>
               <tr>
-                <th style={{ padding: "12px 10px", textAlign: "left", fontSize: 12, color: "#A0A8B8", fontWeight: 500 }}>상황</th>
-                <th style={{ padding: "12px 10px", textAlign: "center", fontSize: 12, color: "#A0A8B8", fontWeight: 500 }}>PC 알림</th>
-                <th style={{ padding: "12px 10px", textAlign: "center", fontSize: 12, color: "#A0A8B8", fontWeight: 500 }}>폰 알림</th>
-                <th style={{ padding: "12px 10px", textAlign: "center", fontSize: 12, color: "#A0A8B8", fontWeight: 500 }}>소리</th>
+                <th style={{ padding: "12px 10px", textAlign: "left", fontSize: 12, color: "var(--muted)", fontWeight: 500 }}>상황</th>
+                <th style={{ padding: "12px 10px", textAlign: "center", fontSize: 12, color: "var(--muted)", fontWeight: 500 }}>PC 알림</th>
+                <th style={{ padding: "12px 10px", textAlign: "center", fontSize: 12, color: "var(--muted)", fontWeight: 500 }}>폰 알림</th>
+                <th style={{ padding: "12px 10px", textAlign: "center", fontSize: 12, color: "var(--muted)", fontWeight: 500 }}>소리</th>
               </tr>
             </thead>
             <tbody>
               {ROWS.map((row) => (
-                <tr key={row.pc} style={{ borderTop: "1px solid #1F242D" }}>
+                <tr key={row.pc} style={{ borderTop: "1px solid var(--surface-2)" }}>
                   <td style={{ padding: "12px 10px", fontWeight: 400 }}>{row.label}</td>
                   <td style={{ padding: "12px 10px", textAlign: "center" }}>
                     <input
                       type="checkbox"
                       checked={settings[row.pc] as boolean}
                       onChange={(e) => onChange({ [row.pc]: e.target.checked } as Partial<AppSettings>)}
-                      style={{ accentColor: "#6EA8FF", width: 16, height: 16 }}
+                      style={{ accentColor: "var(--working)", width: 16, height: 16 }}
                       aria-label={`${row.label} PC`}
                     />
                   </td>
                   <td style={{ padding: "12px 10px", textAlign: "center" }}>
-                    <input type="checkbox" disabled style={{ accentColor: "#6EA8FF", width: 16, height: 16, opacity: 0.4 }} aria-label={`${row.label} 폰`} />
+                    <input type="checkbox" disabled style={{ accentColor: "var(--working)", width: 16, height: 16, opacity: 0.4 }} aria-label={`${row.label} 폰`} />
                   </td>
                   <td style={{ padding: "12px 10px", textAlign: "center" }}>
-                    <input type="checkbox" disabled style={{ accentColor: "#6EA8FF", width: 16, height: 16, opacity: 0.4 }} aria-label={`${row.label} 소리`} />
+                    <input type="checkbox" disabled style={{ accentColor: "var(--working)", width: 16, height: 16, opacity: 0.4 }} aria-label={`${row.label} 소리`} />
                   </td>
                 </tr>
               ))}
-              <tr style={{ borderTop: "1px solid #1F242D" }}>
+              <tr style={{ borderTop: "1px solid var(--surface-2)" }}>
                 <td style={{ padding: "12px 10px" }}>
                   컨텍스트가{" "}
                   <select
@@ -79,15 +79,15 @@ export default function SetNotify({ settings, onChange }: Props) {
                     type="checkbox"
                     checked={settings.notifyContext}
                     onChange={(e) => onChange({ notifyContext: e.target.checked })}
-                    style={{ accentColor: "#6EA8FF", width: 16, height: 16 }}
+                    style={{ accentColor: "var(--working)", width: 16, height: 16 }}
                     aria-label="컨텍스트 PC"
                   />
                 </td>
                 <td style={{ padding: "12px 10px", textAlign: "center" }}>
-                  <input type="checkbox" disabled style={{ accentColor: "#6EA8FF", width: 16, height: 16, opacity: 0.4 }} aria-label="컨텍스트 폰" />
+                  <input type="checkbox" disabled style={{ accentColor: "var(--working)", width: 16, height: 16, opacity: 0.4 }} aria-label="컨텍스트 폰" />
                 </td>
                 <td style={{ padding: "12px 10px", textAlign: "center" }}>
-                  <input type="checkbox" disabled style={{ accentColor: "#6EA8FF", width: 16, height: 16, opacity: 0.4 }} aria-label="컨텍스트 소리" />
+                  <input type="checkbox" disabled style={{ accentColor: "var(--working)", width: 16, height: 16, opacity: 0.4 }} aria-label="컨텍스트 소리" />
                 </td>
               </tr>
             </tbody>
@@ -96,10 +96,10 @@ export default function SetNotify({ settings, onChange }: Props) {
       </section>
 
       <section>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>폰 알림 규칙</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>폰 알림 규칙</h3>
         <div className="settings-card">
           <div className="settings-item" style={{ opacity: 0.5 }}>
-            <span style={{ flex: 1, fontSize: 13, color: "#8A93A5" }}>
+            <span style={{ flex: 1, fontSize: 13, color: "var(--dim)" }}>
               폰 알림 설정은 Stage 8(모바일 연동) 단계에서 추가돼요.
             </span>
           </div>

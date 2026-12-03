@@ -53,6 +53,7 @@ impl Host for AppHost {
                     shell: s.shell.clone(),
                     place,
                     group: state.groups.iter().find(|g| g.members.contains(&s.id)).map(|g| g.id.clone()),
+                    group_name: state.groups.iter().find(|g| g.members.contains(&s.id)).map(|g| g.name.clone()),
                 }
             })
             .collect()

@@ -32,6 +32,8 @@ pub struct SessionRow {
     pub place: String,
     /// 묶음에 들어 있으면 그 묶음의 id. 같은 묶음의 세션끼리는 `codex`·`claude` 이름을 먼저 서로에게 푼다.
     pub group: Option<String>,
+    /// 묶음의 이름(사람과 에이전트가 보는 표시용).
+    pub group_name: Option<String>,
 }
 
 /// 등록된 프로젝트 한 줄.
@@ -134,7 +136,9 @@ fn busy_error(state: AgentState) -> ApiError {
 }
 
 impl<H: Host> Control<H> {
-    fn info(&self, row: &SessionRow, caller: Option<&str>) -> SessionInfo {
+
+    /// `my_group`은 호출한 세션의 묶음 id. 목록 하나를 만들 때 한 번만 구해 모든 줄에 같은 값을 쓴다.
+    fn info(&self, row: &SessionRow, caller: Option<&str>, my_group: Option<&str>) -> SessionInfo {
         let snap = self.host.snapshot(&row.id);
         let (running, state, idle_sec) = match &snap {
             Some(s) if s.exit_code.is_none() => {
@@ -156,6 +160,8 @@ impl<H: Host> Control<H> {
             state,
             idle_sec,
             is_self: caller == Some(row.id.as_str()),
+            group: row.group_name.clone(),
+            same_group: my_group.is_some() && row.group.as_deref() == my_group,
         }
     }
 
@@ -204,7 +210,7 @@ impl<H: Host> Control<H> {
                     409,
                     format!("{target} 세션이 {}개예요. id로 지정해 주세요", many.len()),
                 );
-                error.candidates = many.iter().map(|r| self.info(r, caller)).collect();
+                error.candidates = many.iter().map(|r| self.info(r, caller, my_group.map(String::as_str))).collect();
                 Err(error)
             }
         }
@@ -284,7 +290,9 @@ impl<H: Host> Control<H> {
 
 impl<H: Host> ControlApi for Control<H> {
     fn sessions(&self, caller: Option<&str>) -> Vec<SessionInfo> {
-        self.host.rows().iter().map(|r| self.info(r, caller)).collect()
+        let rows = self.host.rows();
+        let mine = caller.and_then(|c| rows.iter().find(|r| r.id == c)).and_then(|r| r.group.clone());
+        rows.iter().map(|r| self.info(r, caller, mine.as_deref())).collect()
     }
 
     fn screen(&self, caller: Option<&str>, id: &str, lines: usize) -> Result<String, ApiError> {
@@ -500,19 +508,20 @@ impl<H: Host> ControlApi for Control<H> {
             })
             .min_by_key(|r| my_group.is_none() || r.group != my_group);
         if let Some(row) = reusable {
-            return Ok(self.info(row, caller));
+            return Ok(self.info(row, caller, my_group.as_deref()));
         }
         let id = self
             .host
             .start_hidden(&project_id, kind)
             .map_err(|m| ApiError::new(500, m))?;
-        let row = self
-            .host
-            .rows()
-            .into_iter()
+        // 새 세션과 호출자의 묶음은 같은 목록 한 번에서 구한다.
+        let rows = self.host.rows();
+        let row = rows
+            .iter()
             .find(|r| r.id == id)
             .ok_or_else(|| ApiError::new(500, "새 세션을 찾을 수 없어요"))?;
-        Ok(self.info(&row, caller))
+        let mine = caller.and_then(|c| rows.iter().find(|r| r.id == c)).and_then(|r| r.group.as_deref());
+        Ok(self.info(row, caller, mine))
     }
 }
 
@@ -602,6 +611,7 @@ mod tests {
                     shell: "cmd".into(),
                     place: if id == "s1" { "1번 패널".into() } else { "숨김".into() },
                     group: f.group.clone(),
+                    group_name: f.group.as_ref().map(|g| format!("묶음-{g}")),
                 })
                 .collect();
             rows.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1025,6 +1035,24 @@ mod tests {
         let host = FakeHost::with(&[("s1", claude), ("s2", g(IDLE_SCREEN)), ("s3", Fake::codex(IDLE_SCREEN))]);
         control(&host).send(Some("s1"), "codex", "검증해 줘", None).unwrap();
         assert_eq!(host.writes()[0].0, "s2");
+    }
+
+    #[test]
+    fn sessions_reports_group_name_and_same_group() {
+        let g = |s: &str| Fake { group: Some("g1".into()), ..Fake::codex(s) };
+        let host = FakeHost::with(&[("s1", g("")), ("s2", g(IDLE_SCREEN)), ("s3", Fake::codex(IDLE_SCREEN))]);
+        let by = |list: &[SessionInfo], id: &str| list.iter().find(|i| i.id == id).unwrap().clone();
+        // 묶음 있음: 같은 묶음이면 sameGroup, 묶음 없는 세션은 group 없음.
+        let list = control(&host).sessions(Some("s1"));
+        assert_eq!((by(&list, "s2").group.as_deref(), by(&list, "s2").same_group), (Some("묶음-g1"), true));
+        assert_eq!((by(&list, "s3").group, by(&list, "s3").same_group), (None, false));
+        // 호출자 없음: 묶음 이름은 보이지만 sameGroup은 모두 false.
+        let list = control(&host).sessions(None);
+        assert_eq!(by(&list, "s2").group.as_deref(), Some("묶음-g1"));
+        assert!(list.iter().all(|i| !i.same_group));
+        // 묶음 없는 호출자: 묶음 세션도 sameGroup이 아니다.
+        let list = control(&host).sessions(Some("s3"));
+        assert!(list.iter().all(|i| !i.same_group));
     }
 
     #[test]

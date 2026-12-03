@@ -75,6 +75,9 @@ test("묶음 밖 빈 곳에 놓으면 빠져나온다(2개짜리면 묶음 해�
   expect(groupsOf(run([g("g1", ["a", "b"])], "b", { kind: "free", project: "p1" }))).toEqual([]);
   expect(run([g("g1", ["a", "b"])], "c", { kind: "free", project: "p1" })).toBeNull();
   expect(run([g("g1", ["a", "b"])], "b", { kind: "free", project: "p2" })).toEqual({ error: CROSS_MESSAGE });
+  // 사이드바 빈 곳(프로젝트 표시 없음)에 놓아도 빠져나온다
+  expect(groupsOf(run([g("g1", ["a", "b", "c"])], "b", { kind: "free" }))[0].members).toEqual(["a", "c"]);
+  expect(run([g("g1", ["a", "b"])], "c", { kind: "free" })).toBeNull();
 });
 
 test("묶음 멤버를 묶이지 않은 세션 위에 놓으면 새 묶음, 원래 묶음은 규칙대로 정리", () => {

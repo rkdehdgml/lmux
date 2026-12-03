@@ -258,6 +258,8 @@ mod tests {
             state: AgentState::Idle,
             idle_sec: 9,
             is_self: false,
+            group: None,
+            same_group: false,
         }
     }
 

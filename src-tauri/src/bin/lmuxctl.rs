@@ -20,7 +20,7 @@ lmuxctl — Lmux 안의 에이전트 세션을 다룹니다
   lmuxctl help                                          이 도움말
 
 공통: --json 이면 JSON 그대로 출력
-<세션|종류>: 세션 id, 또는 codex·claude(그 종류가 실행 중인 세션이 하나일 때만)
+<세션|종류>: 세션 id, 또는 codex·claude(자기 자신은 제외. 호출한 세션의 묶음 안 실행 중인 것이 먼저이고, 묶음에 그 종류가 아예 없을 때만 전체에서 찾는다. 묶음의 것이 모두 멈췄으면 거절. 후보가 둘 이상이면 id로 지정)
 종료 코드: 0 성공, 1 거절·오류, 2 Lmux가 실행 중이 아님
 ";
 
@@ -203,9 +203,16 @@ fn session_line(s: &serde_json::Value) -> String {
     let text = |k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or("");
     let running = s.get("running").and_then(|v| v.as_bool()).unwrap_or(false);
     let state = if running { text("state") } else { "중지" };
-    let me = if s.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false) { " (나)" } else { "" };
+    let flag = |k: &str| s.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    let me = if flag("isSelf") { " (나)" } else { "" };
+    // 묶음에 들어 있으면 이름을, 호출한 세션과 같은 묶음이면 [같은 묶음]을 붙인다(codex·claude 이름이 먼저 풀리는 대상).
+    let group = match (text("group"), flag("sameGroup")) {
+        ("", _) => String::new(),
+        (name, true) => format!(" [같은 묶음: {name}]"),
+        (name, false) => format!(" [묶음: {name}]"),
+    };
     format!(
-        "{:<6} {:<7} {:<8} {:<9} {} ({}){me}",
+        "{:<6} {:<7} {:<8} {:<9} {} ({}){me}{group}",
         text("id"),
         text("agent"),
         state,
@@ -519,8 +526,10 @@ mod tests {
     }
 
     const LIST: &str = r#"[
-      {"id":"s1","name":"Claude 작업","project":"lmux","projectPath":"C:\\lmux","agent":"claude","shell":"cmd","running":true,"place":"1번 패널","state":"working","idleSec":0,"isSelf":true},
-      {"id":"s2","name":"Codex (자동)","project":"lmux","projectPath":"C:\\lmux","agent":"codex","shell":"cmd","running":true,"place":"숨김","state":"idle","idleSec":12,"isSelf":false}]"#;
+      {"id":"s1","name":"Claude 작업","project":"lmux","projectPath":"C:\\lmux","agent":"claude","shell":"cmd","running":true,"place":"1번 패널","state":"working","idleSec":0,"isSelf":true,"group":"검증팀","sameGroup":true},
+      {"id":"s2","name":"Codex (자동)","project":"lmux","projectPath":"C:\\lmux","agent":"codex","shell":"cmd","running":true,"place":"숨김","state":"idle","idleSec":12,"isSelf":false,"group":"검증팀","sameGroup":true},
+      {"id":"s3","name":"Codex (다른 묶음)","project":"lmux","projectPath":"C:\\lmux","agent":"codex","shell":"cmd","running":true,"place":"숨김","state":"idle","idleSec":5,"isSelf":false,"group":"딴 묶음","sameGroup":false},
+      {"id":"s4","name":"Codex (단독)","project":"lmux","projectPath":"C:\\lmux","agent":"codex","shell":"cmd","running":true,"place":"숨김","state":"idle","idleSec":7,"isSelf":false}]"#;
 
     #[test]
     fn json_flag_prints_the_raw_body() {
@@ -536,6 +545,15 @@ mod tests {
         assert!(lines[0].contains("id") && lines[0].contains("상태"), "{out}");
         assert!(lines.iter().any(|l| l.contains("s1") && l.contains("claude") && l.contains("working") && l.contains("(나)")), "{out}");
         assert!(lines.iter().any(|l| l.contains("s2") && l.contains("codex") && l.contains("idle") && l.contains("숨김")), "{out}");
+    }
+
+    #[test]
+    fn group_membership_is_shown_for_same_other_and_no_group() {
+        let (_, out, _) = render(&Cmd::Sessions, 200, LIST, false);
+        let line = |id: &str| out.lines().find(|l| l.starts_with(id)).unwrap().to_string();
+        assert!(line("s2").contains("[같은 묶음: 검증팀]"), "{out}");
+        assert!(line("s3").contains("[묶음: 딴 묶음]") && !line("s3").contains("같은 묶음"), "{out}");
+        assert!(!line("s4").contains("묶음"), "묶음 없는 세션에는 표시가 없다: {out}");
     }
 
     #[test]

@@ -65,14 +65,14 @@ export default function SetKeys() {
         placeholder="동작이나 키로 찾기 (예: 분할, Ctrl+K)"
         aria-label="단축키 검색"
         style={{
-          fontFamily: "inherit", fontSize: 13.5, background: "#14171D", border: 0,
-          borderRadius: 10, color: "#E8EAF0", padding: "12px 14px", outline: "none",
+          fontFamily: "inherit", fontSize: 13.5, background: "var(--surface)", border: 0,
+          borderRadius: 10, color: "var(--text)", padding: "12px 14px", outline: "none",
         }}
       />
 
       {SECTIONS.map((sec) => (
         <section key={sec.title}>
-          <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "#C7CCD6" }}>{sec.title}</h3>
+          <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>{sec.title}</h3>
           <div className="settings-card" style={{ padding: "0 20px" }}>
             {sec.rows.map((row, i) => (
               <div
@@ -80,8 +80,8 @@ export default function SetKeys() {
                 style={{
                   display: "flex", alignItems: "center", gap: 12,
                   padding: row.conflict ? "11px 20px" : "11px 0",
-                  borderTop: i > 0 ? "1px solid #1F242D" : undefined, fontSize: 13.5,
-                  background: row.conflict ? "#221B0E" : undefined,
+                  borderTop: i > 0 ? "1px solid var(--surface-2)" : undefined, fontSize: 13.5,
+                  background: row.conflict ? "color-mix(in srgb, var(--waiting) 18%, var(--surface))" : undefined,
                   margin: row.conflict ? "0 -20px" : undefined,
                 } as React.CSSProperties}
               >
@@ -90,7 +90,7 @@ export default function SetKeys() {
                   {row.conflict && (
                     <>
                       <br />
-                      <span style={{ fontSize: 12, color: "#EBC277" }}>{row.conflict}</span>
+                      <span style={{ fontSize: 12, color: "var(--waiting)" }}>{row.conflict}</span>
                     </>
                   )}
                 </span>
@@ -99,7 +99,7 @@ export default function SetKeys() {
                     key={k}
                     className="mono"
                     style={{
-                      fontSize: 12, background: "#1F242E", borderRadius: 6,
+                      fontSize: 12, background: "var(--control)", borderRadius: 6,
                       padding: "3px 8px", boxShadow: "inset 0 -1px 0 #0E1014",
                     }}
                   >
@@ -109,7 +109,7 @@ export default function SetKeys() {
                 <button
                   className="btn"
                   disabled
-                  style={{ fontSize: 12, border: 0, background: "transparent", color: "#8DBAFF", cursor: "default", opacity: 0.5 }}
+                  style={{ fontSize: 12, border: 0, background: "transparent", color: "var(--working)", cursor: "default", opacity: 0.5 }}
                 >
                   변경
                 </button>

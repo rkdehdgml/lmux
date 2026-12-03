@@ -966,8 +966,7 @@ mod tests {
 
     #[test]
     fn last_running_persists_in_state() {
-        let mut s = State::default();
-        s.last_running = vec!["s1".to_string()];
+        let s = State { last_running: vec!["s1".to_string()], ..State::default() };
         let json = serde_json::to_string(&s).unwrap();
         let back: State = serde_json::from_str(&json).unwrap();
         assert_eq!(back.last_running, vec!["s1"]);

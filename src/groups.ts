@@ -10,7 +10,8 @@ export type Hit =
   | { kind: "session"; id: string }
   | { kind: "member"; group: string; id: string; after: boolean }
   | { kind: "group"; group: string }
-  | { kind: "free"; project: string };
+  /** 묶음 밖의 빈 자리. `project`는 프로젝트 머리글 위에 놓았을 때만 있다(다른 프로젝트면 거부). */
+  | { kind: "free"; project?: string };
 
 /** 묶음 목록이 바뀌면 `groups`, 규칙을 어기면 `error`, 바뀔 것이 없으면 `null`. */
 export type Outcome = { groups: SessionGroup[]; focus?: { group: string; session: string } } | { error: string } | null;
@@ -51,7 +52,7 @@ export function dropOnto(
       ? project(hit.id)
       : hit.kind === "group"
         ? groups.find((g) => g.id === hit.group)?.projectId
-        : hit.project;
+        : (hit.project ?? me.projectId); // 프로젝트 없이 사이드바 빈 곳에 놓으면 자기 프로젝트
   if (targetProject === undefined) return null;
   if (targetProject !== me.projectId) return { error: CROSS_MESSAGE };
 

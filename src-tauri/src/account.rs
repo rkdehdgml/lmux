@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use crate::identity;
-use crate::rates::{RateLimits, fresh, key_for_account};
+use crate::rates::{RateLimits, fresh, identity_key, key_for_account};
 use crate::usage::{WindowUsage, aggregate_codex_sessions, aggregate_folder};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,6 +17,20 @@ pub struct AccountSummary {
     /// 구독 한도. Claude는 statusLine으로 받은 값, Codex는 세션 기록의 마지막 값.
     #[serde(rename = "rateLimits")]
     pub rate_limits: Option<RateLimits>,
+}
+
+pub struct ClaudeDirs(Vec<(String, PathBuf)>);
+
+impl ClaudeDirs {
+    /// 이 계정 키로 지금 로그인한 이메일.
+    pub fn email(&self, key: &str) -> Option<String> {
+        // 같은 WSL 배포판에 `.claude`를 가진 사용자가 여럿이면 누구 값인지 알 수 없다.
+        let mut dirs = self.0.iter().filter(|(k, _)| k == key);
+        match (dirs.next(), dirs.next()) {
+            (Some((_, dir)), None) => identity::claude_email(dir),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -57,6 +71,12 @@ impl AccountRegistry {
         Self { accounts }
     }
 
+    /// Claude 계정 키 → 설정 폴더. statusLine을 받을 때 집계 잠금 없이 이메일을 읽으려고 따로 둔다.
+    pub fn claude_dirs(&self) -> ClaudeDirs {
+        let claude = self.accounts.iter().filter(|(_, _, kind)| *kind == AccountKind::Claude);
+        ClaudeDirs(claude.filter_map(|(name, paths, _)| Some((key_for_account(name), paths.first()?.clone()))).collect())
+    }
+
     /// `rates`는 계정 키(`rates::key_for_account`) → Claude가 알려 준 한도.
     pub fn all_summaries(
         &self,
@@ -81,6 +101,10 @@ impl AccountRegistry {
                     AccountKind::Claude => "claude",
                     AccountKind::Codex => "codex",
                 };
+                let email = paths.first().and_then(|p| match kind {
+                    AccountKind::Claude => identity::claude_email(p),
+                    AccountKind::Codex => identity::codex_email(p),
+                });
                 AccountSummary {
                     name: name.clone(),
                     kind: kind_str.to_string(),
@@ -89,16 +113,13 @@ impl AccountRegistry {
                         .map(|p| p.to_string_lossy().into_owned())
                         .collect(),
                     usage: combined,
-                    email: paths.first().and_then(|p| match kind {
-                        AccountKind::Claude => identity::claude_email(p),
-                        AccountKind::Codex => identity::codex_email(p),
-                    }),
                     rate_limits: match kind {
-                        AccountKind::Claude => rates.get(&key_for_account(name)).cloned(),
+                        AccountKind::Claude => rates.get(&identity_key(&key_for_account(name), email.as_deref())).cloned(),
                         AccountKind::Codex => paths.first().and_then(|p| identity::codex_rate_limits(p)),
                     }
                     .map(|r| fresh(r, now_ms))
                     .filter(|r| !r.is_empty()),
+                    email,
                 }
             })
             .collect()
@@ -158,7 +179,8 @@ mod tests {
             seven_day: None,
             updated_ms: 1,
         };
-        HashMap::from([("default".to_string(), limits)])
+        // one_account의 설정 폴더에는 로그인 이메일이 없다.
+        HashMap::from([(identity_key("default", None), limits)])
     }
 
     #[test]
@@ -178,6 +200,37 @@ mod tests {
             .clone()
             .unwrap();
         assert_eq!(shown.five_hour.unwrap().used_percentage, 23.5);
+    }
+
+    #[test]
+    fn after_switching_the_login_the_previous_accounts_limit_is_not_shown() {
+        let (dir, reg) = one_account();
+        let login = |email: &str| {
+            let json = format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#);
+            std::fs::write(dir.path().join(".claude.json"), json).unwrap();
+        };
+        let now = crate::usage::now_ms();
+        let mut map = HashMap::new();
+        let old = rates(now / 1000 + 3600).into_values().next().unwrap();
+        map.insert(identity_key("default", Some("old@x.com")), old);
+        login("old@x.com");
+        assert!(reg.all_summaries(now, 0, &map)[0].rate_limits.is_some());
+        assert_eq!(reg.claude_dirs().email("default").as_deref(), Some("old@x.com"));
+        login("new@x.com");
+        let shown = &reg.all_summaries(now, 0, &map)[0];
+        assert_eq!(shown.email.as_deref(), Some("new@x.com"));
+        assert!(shown.rate_limits.is_none());
+    }
+
+    #[test]
+    fn two_users_behind_one_key_have_no_known_email() {
+        let (dir, _) = one_account();
+        std::fs::write(dir.path().join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"a@x.com"}}"#).unwrap();
+        let path = dir.path().to_path_buf();
+        let one = ClaudeDirs(vec![("wsl:U".into(), path.clone())]);
+        let two = ClaudeDirs(vec![("wsl:U".into(), path.clone()), ("wsl:U".into(), path)]);
+        assert_eq!(one.email("wsl:U").as_deref(), Some("a@x.com"));
+        assert_eq!(two.email("wsl:U"), None);
     }
 
     #[test]

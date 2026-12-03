@@ -53,6 +53,21 @@ pub fn merge(prev: Option<RateLimits>, status: &Status, now_ms: u64) -> RateLimi
     next
 }
 
+/// 저장 키: 셸 계정 키 + 로그인한 이메일. 계정을 바꾸면 이전 계정의 한도가 새 계정에 보이지 않는다.
+pub fn identity_key(account: &str, email: Option<&str>) -> String {
+    format!("{account}|{}", email.unwrap_or(""))
+}
+
+/// statusLine의 한도를 로그인한 계정에 담는다. 이벤트에는 계정 정보가 없으므로, 세션을 시작할 때의
+/// 로그인(`started`)이 지금 로그인(`current`)과 다르면 출처를 알 수 없어 버린다.
+/// shortcut: 계정 전환 전에 켠 세션의 한도는 다시 시작할 때까지 안 보인다. statusLine이 계정을 알려 주면 그 값을 쓴다.
+pub fn record(map: &mut HashMap<String, RateLimits>, account: &str, started: Option<&str>, current: Option<&str>, status: &Status, now_ms: u64) {
+    if current.is_some() && started == current {
+        let key = identity_key(account, current);
+        let merged = merge(map.remove(&key), status, now_ms);
+        map.insert(key, merged);
+    }
+}
 /// 초기화 시각이 지난 창은 지운다(Claude도 그렇게 한다).
 pub fn fresh(mut rates: RateLimits, now_ms: u64) -> RateLimits {
     let live = |w: Option<Window>| w.filter(|w| w.resets_at.saturating_mul(1000) > now_ms);
@@ -79,6 +94,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_report_is_kept_only_when_the_session_started_under_the_current_login() {
+        let mut map = HashMap::new();
+        let s = status(Some((80.0, 100)), Some((60.0, 900)));
+        let (old, new) = (Some("old@x.com"), Some("new@x.com"));
+        // 이메일을 못 읽은 것끼리는 같은 계정으로 보지 않는다.
+        record(&mut map, "default", None, None, &s, 1);
+        assert!(map.is_empty());
+        record(&mut map, "default", old, old, &s, 1);
+        // 전환 전에 켠 세션: 어느 계정 값인지 알 수 없어 새 계정에도 이전 계정에도 넣지 않는다.
+        record(&mut map, "default", old, new, &status(Some((99.0, 100)), None), 2);
+        assert!(!map.contains_key(&identity_key("default", new)));
+        assert_eq!(map[&identity_key("default", old)].updated_ms, 1);
+        // 전환 뒤에 켠 세션: 초기화 시각이 이전 계정과 같아도 받는다.
+        record(&mut map, "default", new, new, &s, 3);
+        assert_eq!(map[&identity_key("default", new)].updated_ms, 3);
+    }
     #[test]
     fn windows_use_the_account_of_the_sessions_shell() {
         assert_eq!(key_for_shell("powershell"), "default");

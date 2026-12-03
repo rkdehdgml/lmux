@@ -17,7 +17,7 @@ import { Dialog } from "./Dialog";
 import { GearIcon, Logo, PhoneIcon } from "./icons";
 import { layoutShortcut } from "./keys";
 import { LayoutBar, LayoutDialog } from "./LayoutBar";
-import { describeDrop, dropOnto } from "./groups";
+import { describeDrop, dropOnto, groupOf } from "./groups";
 import {
   drop,
   forSessions,
@@ -88,6 +88,8 @@ export default function App() {
   const [runs, setRuns] = useState<Record<string, RunState>>({});
   const [hooks, setHooks] = useState<Record<string, SessionHookState>>({});
   const [view, setView] = useState<View>(EMPTY);
+  const viewRef = useRef(view); // 늦게 끝나는 저장 안에서 지금 화면을 읽는다
+  viewRef.current = view;
   const [maximized, setMaximized] = useState(false);
   const [focusTick, setFocusTick] = useState(0);
   // 저장 파일에 있는 배치. 읽은 직후에는 다시 저장하지 않는다.
@@ -325,12 +327,25 @@ export default function App() {
         const now = stateRef.current;
         if (!now) return;
         const out = dropOnto(now.groups ?? [], now.sessions, session, hit, newGroupId);
-        if (!out) return;
+        if (!out) return setFocusTick((n) => n + 1);
         if ("error" in out) return setNotice(out.error);
+        const before = groupOf(now.groups ?? [], session);
+        // 그 묶음이 지금 화면에 펼쳐져 있었는지(저장하는 동안 화면이 바뀌어도 저장 전 모습으로 판단한다).
+        const showing = () => {
+          const shown = leaves(viewRef.current.tree).filter((s): s is string => s !== null);
+          return !!before && before.members.length === shown.length && before.members.every((m) => shown.includes(m));
+        };
+        const wasShown = showing();
         try {
           const next = setState(await api.setGroups(out.groups));
           const made = out.focus && next.groups?.find((g) => g.id === out.focus!.group);
           if (made) openGroup(made, out.focus!.session);
+          else if (before && wasShown && showing()) { // 저장하는 동안 다른 화면으로 옮겼다면 건드리지 않는다
+            // 묶음에서 빠졌으면 펼쳐진 분할도 줄어든다(남은 멤버가 둘 이상이면 그 묶음, 하나면 단일 화면).
+            const left = next.groups?.find((g) => g.id === before.id);
+            if (left) openGroup(left);
+            else openSingle(before.members.filter((m) => m !== session)[0]);
+          }
         } catch (error) {
           setNotice(String(error));
         }
@@ -415,7 +430,7 @@ export default function App() {
     setMaximized(false);
     setView(single(id));
     setFocusTick((n) => n + 1);
-    if (sessionStatus(runs[id]) === "idle") void start(id);
+    if (sessionStatus(runsRef.current[id]) === "idle") void start(id); // 저장이 끝난 뒤에도 불리므로 최신 실행 상태를 본다
   };
   /** 묶음 이름 바꾸기. 끌어놓기 저장과 같은 줄에 서서, 그 사이에 바뀐 멤버를 옛 값으로 덮어쓰지 않는다. */
   const renameGroup = (group: SessionGroup, name: string) => {

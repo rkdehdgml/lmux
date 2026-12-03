@@ -105,6 +105,12 @@ pub fn extract_files(hook: &str, body: &[u8]) -> Vec<String> {
     }
 }
 
+/// `SessionStart` 훅이 새 프로세스의 시작(처음 또는 이어받기)인지. `/clear`·압축은 같은 프로세스다.
+pub fn is_process_start(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .is_ok_and(|v| matches!(v["source"].as_str(), Some("startup" | "resume")))
+}
+
 /// statusLine 본문에서 컨텍스트 사용량과 구독 한도를 읽는다.
 /// 첫 응답 전에는 값이 비어 있고, 한도는 구독(Pro·Max 등)에서만 오며 창마다 따로 빠질 수 있다.
 pub fn parse_status(body: &[u8]) -> Option<Status> {
@@ -351,6 +357,15 @@ mod tests {
         assert_eq!(s, Some(Live::Done));
         let s = next(s, Hook::End);
         assert_eq!(s, None);
+    }
+
+    #[test]
+    fn only_a_new_claude_process_counts_as_a_start() {
+        assert!(is_process_start(br#"{"source":"startup"}"#));
+        assert!(is_process_start(br#"{"source":"resume"}"#));
+        assert!(!is_process_start(br#"{"source":"compact"}"#));
+        assert!(!is_process_start(br#"{"source":"clear"}"#));
+        assert!(!is_process_start(b"x"));
     }
 
     // ── statusLine ───────────────────────────────────────────────────────────
