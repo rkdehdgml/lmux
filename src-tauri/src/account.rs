@@ -84,7 +84,9 @@ impl AccountRegistry {
         utc_offset_min: i64,
         rates: &HashMap<String, RateLimits>,
     ) -> Vec<AccountSummary> {
-        self.accounts
+        let mut summaries: Vec<AccountSummary> = Vec::new();
+        for summary in self
+            .accounts
             .iter()
             .map(|(name, paths, kind)| {
                 let mut combined = WindowUsage::default();
@@ -122,7 +124,22 @@ impl AccountRegistry {
                     email,
                 }
             })
-            .collect()
+        {
+            // 같은 이메일로 로그인한 Claude 계정(PowerShell·WSL 등)은 한 계정이다: 사용량은 합치고 한도는 하나만 둔다.
+            let same = summary.email.as_deref().filter(|_| summary.kind == "claude").and_then(|e| {
+                summaries.iter().position(|a| a.kind == "claude" && a.email.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(e)))
+            });
+            match same {
+                Some(i) => {
+                    let first = &mut summaries[i];
+                    merge_window(&mut first.usage, &summary.usage);
+                    first.paths.extend(summary.paths);
+                    first.rate_limits = first.rate_limits.take().or(summary.rate_limits);
+                }
+                None => summaries.push(summary),
+            }
+        }
+        summaries
     }
 }
 
@@ -221,6 +238,36 @@ mod tests {
         let shown = &reg.all_summaries(now, 0, &map)[0];
         assert_eq!(shown.email.as_deref(), Some("new@x.com"));
         assert!(shown.rate_limits.is_none());
+    }
+
+    #[test]
+    fn the_same_login_in_two_homes_is_one_account() {
+        // PowerShell(기본 계정)과 WSL에 같은 이메일로 로그인했으면 한 계정이다: 사용량은 합치고 한도는 하나다.
+        let login = |dir: &std::path::Path, email: &str| {
+            std::fs::write(dir.join(".claude.json"), format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#)).unwrap();
+        };
+        let (win, wsl, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        login(win.path(), "Me@x.com");
+        login(wsl.path(), "me@x.com");
+        login(other.path(), "else@x.com");
+        let reg = AccountRegistry {
+            accounts: vec![
+                ("기본 계정".to_string(), vec![win.path().to_path_buf()], AccountKind::Claude),
+                ("WSL:Ubuntu/dhkang".to_string(), vec![wsl.path().to_path_buf()], AccountKind::Claude),
+                ("WSL:Ubuntu/other".to_string(), vec![other.path().to_path_buf()], AccountKind::Claude),
+            ],
+        };
+        let now = crate::usage::now_ms();
+        let w = Window { used_percentage: 32.0, resets_at: now / 1000 + 3600 };
+        let limits = RateLimits { five_hour: Some(w), seven_day: None, updated_ms: 1 };
+        let map = HashMap::from([(identity_key("default", Some("me@x.com")), limits)]);
+        let shown = reg.all_summaries(now, 0, &map);
+        assert_eq!(shown.len(), 2, "같은 이메일은 한 줄: {:?}", shown.iter().map(|a| &a.name).collect::<Vec<_>>());
+        assert_eq!(shown[0].name, "기본 계정");
+        assert_eq!(shown[0].paths.len(), 2, "두 폴더의 사용량을 합친다");
+        assert_eq!(shown[0].rate_limits.as_ref().unwrap().five_hour.as_ref().unwrap().used_percentage, 32.0);
+        assert_eq!(shown[1].email.as_deref(), Some("else@x.com"));
+        assert!(shown[1].rate_limits.is_none(), "다른 계정에는 보이지 않는다");
     }
 
     #[test]

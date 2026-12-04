@@ -103,7 +103,7 @@ const BEFORE: Duration = Duration::from_secs(2);
 const AFTER: Duration = Duration::from_secs(15);
 
 /// 대화 ID 모양(UUID)인지. 잠금 파일 이름에서 ID를 꺼낼 때 엉뚱한 파일을 거른다.
-fn is_thread_id(s: &str) -> bool {
+pub fn is_thread_id(s: &str) -> bool {
     s.len() == 36 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
@@ -135,8 +135,25 @@ fn only_new(locks: Vec<(String, SystemTime)>, taken: &[String]) -> Vec<(String, 
 }
 
 /// WSL 세션: `parse_probe`로 읽은 pane 아래 Codex 시작 시각들과 잠금 파일들에서 이 세션의 대화를 고른다.
-pub fn pick_wsl(starts: &[SystemTime], locks: Vec<(String, SystemTime)>, taken: &[String], now: SystemTime) -> Option<String> {
-    pick(&only_new(locks, taken), starts, now)
+/// 고른 대화는 기록 파일이 있을 때(`saved`, `parse_saved`)만 돌려준다: 첫 지시 전에는 아직 이어받을 수 없다.
+pub fn pick_wsl(
+    starts: &[SystemTime],
+    locks: Vec<(String, SystemTime)>,
+    taken: &[String],
+    now: SystemTime,
+    saved: &[String],
+) -> Option<String> {
+    pick(&only_new(locks, taken), starts, now).filter(|id| saved.contains(id))
+}
+
+/// `parse_probe`와 같은 출력에서 기록 파일이 있는 대화 ID(`R <ID>` 줄).
+pub fn parse_saved(out: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|l| l.strip_prefix("R "))
+        .map(str::trim)
+        .filter(|id| is_thread_id(id))
+        .map(String::from)
+        .collect()
 }
 
 /// 이 세션 아래에서 Codex가 시작한 시각들 근처에 만들어진 대화가 **정확히 하나**일 때 그 ID.
@@ -240,7 +257,8 @@ pub fn locate(codex_home: &Path, cwd: &str, since: SystemTime, taken: &[String],
     let now = SystemTime::now();
     match lock_threads(codex_home, taken) {
         Some(candidates) if candidates.is_empty() => None,
-        Some(candidates) => pick(&candidates, &codex_starts(root?), now),
+        // 기록 파일은 첫 지시 뒤에야 생긴다. 그 전의 ID를 저장하면 다시 열 때 `codex resume`이 실패한다.
+        Some(candidates) => pick(&candidates, &codex_starts(root?), now).filter(|id| rollout_path(codex_home, id).is_some()),
         None => find(codex_home, cwd, since, taken),
     }
 }
@@ -386,8 +404,24 @@ mod tests {
     fn pick_wsl_ignores_taken_locks() {
         let locks = vec![(A.to_string(), at(1000)), (B.to_string(), at(1001))];
         let later = at(5000);
-        assert_eq!(pick_wsl(&[at(999)], locks.clone(), &[A.into()], later).as_deref(), Some(B));
-        assert_eq!(pick_wsl(&[at(999)], locks, &[], later), None, "둘 다 가까우면 모호");
+        let saved = [A.to_string(), B.to_string()];
+        assert_eq!(pick_wsl(&[at(999)], locks.clone(), &[A.into()], later, &saved).as_deref(), Some(B));
+        assert_eq!(pick_wsl(&[at(999)], locks, &[], later, &saved), None, "둘 다 가까우면 모호");
+    }
+
+    #[test]
+    fn pick_wsl_waits_until_the_conversation_has_a_rollout() {
+        // 첫 지시 전에는 기록 파일이 없어 `codex resume`이 실패한다: 저장하지 않고 다음 확인을 기다린다.
+        let locks = vec![(A.to_string(), at(1000))];
+        let later = at(5000);
+        assert_eq!(pick_wsl(&[at(999)], locks.clone(), &[], later, &[]), None);
+        assert_eq!(pick_wsl(&[at(999)], locks, &[], later, &[A.to_string()]).as_deref(), Some(A));
+    }
+
+    #[test]
+    fn parse_saved_reads_only_thread_ids_marked_with_r() {
+        let out = format!("P 1000000\nL {A} 1001000\nR {A}\nR not-an-id\nR\nL {B} 5\n");
+        assert_eq!(parse_saved(&out), [A]);
     }
 
     #[test]

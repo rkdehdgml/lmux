@@ -23,7 +23,16 @@ pub struct HookServer {
 
 impl HookServer {
     pub fn start(on_event: impl Fn(SessionEvent) + Send + Sync + 'static) -> io::Result<Self> {
-        let server = Server::http("127.0.0.1:0").map_err(|e| io::Error::other(e.to_string()))?;
+        Self::start_on(None, on_event)
+    }
+
+    /// `preferred`(지난 실행의 포트)가 비어 있으면 그 포트로, 아니면 임의 포트로 연다. 앱을 다시 켜도 같은 포트여야
+    /// 그 사이 살아 있던 claude가 시작할 때 받은 주소로 보내는 상태 신호가 닿는다.
+    pub fn start_on(preferred: Option<u16>, on_event: impl Fn(SessionEvent) + Send + Sync + 'static) -> io::Result<Self> {
+        let server = preferred
+            .and_then(|port| Server::http(("127.0.0.1", port)).ok())
+            .map_or_else(|| Server::http("127.0.0.1:0"), Ok)
+            .map_err(|e| io::Error::other(e.to_string()))?;
         let port = server
             .server_addr()
             .to_ip()
@@ -216,6 +225,18 @@ mod tests {
 
         // 첫 번째 이벤트만 전달됨
         assert_eq!(events.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_previous_port_is_reused_when_it_is_free_and_replaced_when_taken() {
+        // 앱을 다시 켜도 같은 포트여야, 그 사이 살아 있던 claude가 옛 주소로 보내는 신호가 닿는다.
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let free = probe.local_addr().unwrap().port();
+        drop(probe);
+        let first = HookServer::start_on(Some(free), |_| {}).unwrap();
+        assert_eq!(first.port(), free, "비어 있는 이전 포트를 다시 쓴다");
+        let second = HookServer::start_on(Some(free), |_| {}).unwrap();
+        assert_ne!(second.port(), free, "이미 쓰이는 포트면 임의 포트로 물러난다");
     }
 
     #[test]

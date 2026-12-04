@@ -54,8 +54,10 @@ fn kill_condition(owner: &str) -> String {
 
 /// 크기를 바꿀 때의 조건: 이 pane이 프로젝트의 tmux 세션 `name` 안에 있고 소유 표시가 `owner`와 같다
 /// (이름은 영문·숫자·`-`만 쓰는 꼴). 같은 프로젝트에서 번호가 재사용돼도 다른 세션의 pane은 건드리지 않는다.
+/// 같은 창이 연결된 다른 세션(WSLmux 등 `new-session -t`)에도 속하면 `#{session_name}`은 연결 세션의 이름으로
+/// 풀리므로 `#{session_group}`(원본 세션 이름)도 받는다. 아니면 조건이 거짓이 돼 크기가 조용히 안 바뀐다.
 fn resize_condition(name: &str, owner: &str) -> String {
-    format!("#{{&&:#{{==:#{{session_name}},{name}}},#{{==:#{{@lmux}},{owner}}}}}")
+    format!("#{{&&:#{{||:#{{==:#{{session_name}},{name}}},#{{==:#{{session_group}},{name}}}}},#{{==:#{{@lmux}},{owner}}}}}")
 }
 
 /// 소유 표시로 쓰는 Lmux 세션 id. tmux 명령 인수에 들어가므로 영문·숫자·`-`·`_`만 받는다.
@@ -423,11 +425,14 @@ for d in /proc/[0-9]*; do
   ms=$(info "$pid" | cut -d" " -f2); [ -n "$ms" ] || exit 5
   echo "P $ms"
 done
+# 기록 파일은 첫 지시 뒤에야 생긴다: 있는 대화만 `R`로 알려 준다(없는 ID로는 `codex resume`이 실패한다).
+saved=$(find "$home/sessions" -name 'rollout-*.jsonl' 2>/dev/null)
 for f in "$home"/thread-writer-locks/*.lock; do
   [ -e "$f" ] || continue
   b=${f##*/}
   ms=$(date -r "$f" +%s%3N) || exit 5
   echo "L ${b%.lock} $ms"
+  case "$saved" in *"-${b%.lock}.jsonl"*) echo "R ${b%.lock}" ;; esac
 done
 exit 0"##;
     exec(
@@ -436,6 +441,16 @@ exit 0"##;
         &["-c".to_string(), SCRIPT.to_string(), "lmux-codex".to_string(), pane_id.to_string(), owner.to_string()],
         None,
     )
+}
+/// WSL에 이 Codex 대화의 기록 파일이 있는지(없으면 `codex resume <ID>`가 실패한다). 확인하지 못하면 Err.
+pub fn codex_rollout_exists(distro: &str, id: &str) -> Result<bool, String> {
+    if !crate::codex_resume::is_thread_id(id) {
+        return Ok(false);
+    }
+    const SCRIPT: &str = r##"home="${CODEX_HOME:-$HOME/.codex}"
+if find "$home/sessions" -name "*-$1.jsonl" 2>/dev/null | grep -q .; then echo yes; else echo no; fi"##;
+    exec(distro, "sh", &["-c".to_string(), SCRIPT.to_string(), "lmux-codex".to_string(), id.to_string()], None)
+        .map(|out| out.trim() == "yes")
 }
 /// 이 pane이 살아 있고 이 Lmux 세션의 것인지. tmux 서버가 다시 시작되면 pane 번호가 재사용되므로
 /// 번호만으로는 알 수 없다(소유 표시 `@lmux`를 본다).
@@ -548,9 +563,12 @@ fn parse_pane_list(output: &str) -> Vec<String> {
 }
 
 /// 중계에 새로 붙은 화면을 다시 그리게 한다. 중계는 새로 나오는 출력만 전달하므로 그대로 두면 비어 보인다.
-/// 셸이면 Ctrl+L(프롬프트를 다시 그림), 그 밖의 프로그램(TUI)이면 SIGWINCH를 보낸다.
-pub fn refresh(distro: &str, pane_id: &str) -> Result<(), String> {
+/// 먼저 중계 소켓에 Lmux가 접속할 때까지 기다린다(최대 약 7초): 접속 전에 그린 화면은 어디로도 가지 않아 사라진다.
+/// 그다음 셸이면 Ctrl+L(프롬프트를 다시 그림), 그 밖의 프로그램(TUI)이면 높이를 흔들어 처음부터 다시 그리게 한다.
+pub fn refresh(distro: &str, pane_id: &str, sock: &str) -> Result<(), String> {
     valid_pane_id(pane_id)?;
+    // 접속 대기는 최선을 다할 뿐이다: 못 기다려도 그린다.
+    let _ = exec(distro, "sh", &["-c".to_string(), wait_connected_script(sock)], None);
     let current = tmux(
         distro,
         &["display-message", "-p", "-t", pane_id, "#{pane_current_command}"].map(String::from),
@@ -559,14 +577,56 @@ pub fn refresh(distro: &str, pane_id: &str) -> Result<(), String> {
     if is_shell(current.trim()) {
         return tmux(distro, &["send-keys", "-t", pane_id, "C-l"].map(String::from), None).map(|_| ());
     }
-    let script = format!(
-        "tty=$(tmux display-message -p -t {pane_id} '#{{pane_tty}}'); pkill -WINCH -t \"${{tty#/dev/}}\""
-    );
-    exec(distro, "sh", &["-c".to_string(), script], None).map(|_| ())
+    exec(distro, "sh", &["-c".to_string(), redraw_script(pane_id)], None).map(|_| ())
+}
+
+/// 소켓에 접속한 쪽이 생길 때까지 0.2초마다 본다(`/proc/net/unix`의 연결된 소켓 상태 03). 접속하면 0.4초 더 기다려 중계가
+/// 자리 잡게 한다. 소켓 경로는 작은따옴표로 감싸므로 따옴표가 든 경로는 기다리지 않는다.
+fn wait_connected_script(sock: &str) -> String {
+    if sock.contains('\'') || sock.contains('\n') {
+        return "true".to_string();
+    }
+    format!(
+        "i=0; while [ $i -lt 35 ]; do \
+           awk -v s='{sock}' '$NF==s && $6==\"03\" {{f=1}} END {{exit !f}}' /proc/net/unix && {{ sleep 0.4; exit 0; }}; \
+           sleep 0.2; i=$((i+1)); done; exit 0"
+    )
+}
+
+/// TUI를 처음부터 다시 그리게 하는 셸 스크립트. 크기가 그대로면 SIGWINCH만으로는 바뀐 부분만 다시 그려(Codex·Claude 모두
+/// 화면이 빈 채로 남는다) 창 높이를 1줄 줄였다 되돌려 실제로 크기를 바꾼다. 너비를 바꾸면 줄 길이가 달라진 조각이
+/// 화면에 남아 깨지므로(Lmux 터미널은 열 수가 그대로다) 높이만 바꾼다. 높이를 못 읽으면 SIGWINCH만 보낸다.
+fn redraw_script(pane_id: &str) -> String {
+    format!(
+        "h=$(tmux display-message -p -t {pane_id} '#{{window_height}}'); \
+         if [ \"${{h:-0}}\" -gt 5 ] 2>/dev/null; then \
+           tmux resize-window -t {pane_id} -y $((h-1)) && sleep 0.3; tmux resize-window -t {pane_id} -y \"$h\"; \
+         fi; \
+         tty=$(tmux display-message -p -t {pane_id} '#{{pane_tty}}'); pkill -WINCH -t \"${{tty#/dev/}}\" || true"
+    )
 }
 
 fn is_shell(command: &str) -> bool {
     matches!(command, "bash" | "zsh" | "sh" | "dash" | "fish" | "ash" | "ksh")
+}
+
+#[cfg(test)]
+mod redraw_tests {
+    #[test]
+    fn waits_for_a_connected_client_on_the_relay_socket() {
+        let s = super::wait_connected_script("/tmp/lmux/p/s1.sock");
+        assert!(s.contains("/proc/net/unix") && s.contains("s='/tmp/lmux/p/s1.sock'"), "{s}");
+        assert_eq!(super::wait_connected_script("/tmp/a'b"), "true");
+    }
+
+    #[test]
+    fn redraw_bounces_the_height_only_and_restores_it() {
+        let s = super::redraw_script("%7");
+        assert!(s.contains("resize-window -t %7 -y $((h-1))"), "{s}");
+        assert!(s.contains("resize-window -t %7 -y \"$h\""), "{s}");
+        assert!(!s.contains(" -x "), "너비를 바꾸면 화면이 깨진다: {s}");
+        assert!(s.contains("pkill -WINCH"), "{s}");
+    }
 }
 
 /// pane의 셸에 한 줄을 입력하고 Enter를 누른다. 글은 표준 입력으로 넘겨 인수 인용과 끝의 `;` 문제를 피한다.
@@ -725,8 +785,33 @@ mod tests {
     fn resizing_only_touches_a_pane_of_this_projects_tmux_session() {
         assert_eq!(
             resize_condition("lmux-7cdf637d-p1-ubuntu", "ab12cd34-s7"),
-            "#{&&:#{==:#{session_name},lmux-7cdf637d-p1-ubuntu},#{==:#{@lmux},ab12cd34-s7}}"
+            "#{&&:#{||:#{==:#{session_name},lmux-7cdf637d-p1-ubuntu},#{==:#{session_group},lmux-7cdf637d-p1-ubuntu}},#{==:#{@lmux},ab12cd34-s7}}"
         );
+    }
+
+    /// 같은 창이 연결된 다른 tmux 세션(WSLmux 등, `new-session -t`)에도 속하면 pane의 `#{session_name}`은 연결 세션의
+    /// 이름으로 풀린다. 그래도 크기는 바뀌어야 한다(2026-12-04: 조용히 건너뛰어 재시작 뒤 화면이 깨졌다).
+    /// 실제 WSL: `cargo test grouped_session -- --ignored`
+    #[test]
+    #[ignore = "실제 WSL Ubuntu 필요"]
+    fn grouped_session_does_not_block_resize() {
+        let distro = "Ubuntu";
+        check_tools(distro).unwrap();
+        let name = format!("lmux-e2e-grp-{}", std::process::id());
+        let pane = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "sg", &[]).unwrap();
+        let linked = format!("wslmux-e2e-{}", std::process::id());
+        let args = ["new-session", "-d", "-t", &name, "-s", &linked, "-x", "181", "-y", "40"].map(String::from);
+        tmux(distro, &args, None).unwrap();
+        let size = |p: &str| tmux(distro, &["display-message", "-p", "-t", p, "#{window_width}x#{window_height}"].map(String::from), None).unwrap();
+        let seen = tmux(distro, &["display-message", "-p", "-t", &pane, "#{session_name}"].map(String::from), None).unwrap();
+        let result = resize_pane(distro, &name, &pane, "sg", 107, 38);
+        let after = size(&pane);
+        let _ = tmux(distro, &["kill-session".into(), "-t".into(), format!("={linked}")], None);
+        let _ = remove_pane(distro, &pane, "/tmp/lmux/e2e-grp.sock", "sg");
+        let _ = tmux(distro, &["kill-session".into(), "-t".into(), format!("={name}")], None);
+        assert_eq!(seen.trim(), linked, "전제: 연결 세션 이름으로 풀린다");
+        result.unwrap();
+        assert_eq!(after.trim(), "107x38", "연결 세션이 있어도 크기가 적용돼야 한다");
     }
 
     #[test]
@@ -765,7 +850,7 @@ mod tests {
         let size = |p: &str| tmux(distro, &["display-message", "-p", "-t", p, "#{pane_width}x#{pane_height}"].map(String::from), None).unwrap();
         assert_ne!(size(&a).trim(), size(&b).trim(), "pane마다 크기가 따로여야 한다");
         assert!(size(&b).trim().ends_with("x19") || size(&b).trim().ends_with("x20"), "{}", size(&b));
-        refresh(distro, &a).unwrap();
+        refresh(distro, &a, &sock).unwrap();
         arm_relay(distro, &a, &sock).unwrap();
         let listeners = |sock: &str| -> usize {
             let script = ["-c".to_string(), format!("pgrep -fc '[U]NIX-LISTEN:{sock},' || true")];

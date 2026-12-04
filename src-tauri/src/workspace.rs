@@ -79,6 +79,8 @@ pub struct Workspace {
     pub hooks_dir: PathBuf,
     /// 세션별 훅 토큰. HookServer에 등록된 것과 일치해야 한다.
     tokens: HashMap<String, String>,
+    /// 훅 토큰을 만드는 이 데이터 폴더의 비밀값. 앱을 다시 켜도 같아서 토큰도 같다(살아 있는 claude가 쥔 옛 설정이 계속 통한다).
+    hook_secret: String,
     /// 이 데이터 폴더의 짧은 표식(경로의 해시). tmux 세션 이름과 소유 표시에 들어간다.
     instance: String,
 }
@@ -98,6 +100,7 @@ impl Workspace {
             prompts: HashMap::new(),
             hooks_dir,
             tokens: HashMap::new(),
+            hook_secret: load_hook_secret(dir),
             instance: instance_id(dir),
         }
     }
@@ -287,7 +290,7 @@ impl Workspace {
         port: u16,
         is_wsl: bool,
     ) -> std::io::Result<(PathBuf, String)> {
-        let token = generate_token();
+        let token = session_token(&self.hook_secret, session_id);
         hooks::write(&self.hooks_dir, session_id, port, &token, is_wsl)?;
         self.tokens.insert(session_id.to_string(), token.clone());
         Ok((self.hooks_dir.join(format!("{session_id}.json")), token))
@@ -413,18 +416,26 @@ pub(crate) fn windows_to_wsl_path(win_path: &str) -> String {
     win_path.to_string()
 }
 
-/// 세션별로 유일한 훅 토큰을 생성한다.
-/// 형식: 초(8) + 나노초(8) + 카운터(4) = 20 hex 문자 (~80비트 예측 불가).
-fn generate_token() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let dur = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = dur.as_secs();
-    let nanos = dur.subsec_nanos();
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!("{secs:08x}{nanos:08x}{seq:04x}")
+/// 훅 토큰: 데이터 폴더의 비밀값과 세션 id에서 정해진다(세션마다 다르고, 재시작해도 같다).
+/// 이 값을 아는 쪽만 그 세션의 상태 신호를 보낼 수 있다.
+fn session_token(secret: &str, session_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(format!("{secret}:{session_id}")))
+}
+
+/// 데이터 폴더의 훅 비밀값. 없으면 만들어 저장한다(저장하지 못하면 이번 실행에서만 쓰는 값이라 재시작 뒤 신호는 안 닿는다).
+/// 비밀값은 훅 설정 폴더(`hooks/`) 밖에 둔다: 그 폴더는 시작·종료 때 비워진다.
+fn load_hook_secret(dir: &Path) -> String {
+    let path = dir.join("hook-secret");
+    if let Ok(saved) = std::fs::read_to_string(&path)
+        && saved.trim().len() >= 32
+    {
+        return saved.trim().to_string();
+    }
+    let secret = crate::control::new_token();
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(&path, &secret);
+    secret
 }
 
 #[cfg(test)]
@@ -810,16 +821,24 @@ mod tests {
     }
 
     #[test]
-    fn token_has_sufficient_length_for_entropy() {
-        // 20 hex chars (secs + subsec_nanos + counter) — fails with the old 12-char format
-        for _ in 0..5 {
-            let token = generate_token();
-            assert!(
-                token.len() >= 20,
-                "token too short for adequate entropy: {token} (len {})",
-                token.len()
-            );
-        }
+    fn a_sessions_hook_token_is_the_same_after_the_app_restarts() {
+        // 앱을 다시 켜도 살아 있는 claude(옛 설정을 쥐고 있다)의 신호가 맞는 토큰으로 인정돼야 한다.
+        let dir = std::env::temp_dir().join(format!("lmux-ws-{}-tok", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let token = |ws: &mut Workspace, id: &str| ws.write_hook_settings(id, 9000, false).unwrap().1;
+        let mut first = Workspace::open(&dir);
+        let (a1, b1) = (token(&mut first, "s1"), token(&mut first, "s2"));
+        drop(first);
+        let mut second = Workspace::open(&dir);
+        assert_eq!(token(&mut second, "s1"), a1, "재시작 뒤에도 같은 토큰");
+        assert_ne!(a1, b1, "세션마다 다르다");
+        drop(second);
+        let other = std::env::temp_dir().join(format!("lmux-ws-{}-tok2", std::process::id()));
+        let _ = std::fs::remove_dir_all(&other);
+        assert_ne!(token(&mut Workspace::open(&other), "s1"), a1, "데이터 폴더마다 다르다");
+        assert!(a1.len() >= 32, "{a1}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     #[test]

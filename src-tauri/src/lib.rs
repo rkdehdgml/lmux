@@ -392,7 +392,7 @@ fn start_session(
         }
     }
     // 폴더 확인은 응답 없는 네트워크 경로에서 오래 걸릴 수 있어 잠금 밖에서 한다.
-    drop_unsaved_codex_id(&mut *lock(&workspace)?, &id);
+    drop_unsaved_codex_id(&workspace, &id);
     let launch = lock(&workspace)?.launch(&id)?;
     hook_states.started.lock().unwrap().remove(&id);
     // 로그인 이메일은 잠금 밖에서 읽는다(WSL 경로는 느릴 수 있다).
@@ -483,9 +483,9 @@ fn start_session(
         // 그것이 이긴다(`resize_soon`은 가장 나중 요청만 적용). 화면 없는 숨김 세션은 이 크기로 남는다.
         wsl_tmux::resize_soon(&id, plan.distro.clone(), plan.session_name.clone(), pane.pane_id.clone(), plan.owner.clone(), cols, rows);
         // 접속이 끝난 뒤 화면을 다시 그리게 한다(중계는 새로 나오는 출력만 전달한다).
+        // 중계 접속 전에 그린 화면은 사라지므로(접속은 WSL을 여럿 띄우면 몇 초 걸리기도 한다) 접속한 뒤에 그린다.
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(700));
-            let _ = wsl_tmux::refresh(&plan.distro, &pane.pane_id);
+            let _ = wsl_tmux::refresh(&plan.distro, &pane.pane_id, &plan.sock);
         });
     }
     Ok(SessionStarted { run, os_build })
@@ -561,22 +561,32 @@ fn attach_tmux(workspace: &Shared<'_>, plan: &workspace::TmuxPlan) -> Result<Opt
 
 /// 저장된 Codex 대화 ID에 기록 파일이 없으면 지운다: 첫 지시 전에 닫은 대화는 기록이 남지 않아
 /// `codex resume <ID>`가 "No saved session"으로 실패한다. 지우면 새 대화로 시작하고 ID를 다시 찾는다.
-/// WSL 세션은 기록이 WSL 안에 있어 확인하지 않는다.
-fn drop_unsaved_codex_id(ws: &mut workspace::Workspace, id: &str) {
-    let home = std::env::var_os("CODEX_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::Path::new(&p).join(".codex")));
-    let Some(home) = home else { return };
-    let stale = ws
-        .store
-        .state()
-        .sessions
-        .iter()
-        .find(|s| s.id == id && s.agent == agent::Agent::Codex && !s.shell.starts_with("wsl:"))
-        .and_then(|s| s.agent_session.clone())
-        .is_some_and(|c| codex_resume::rollout_path(&home, &c).is_none());
-    if stale {
-        let _ = ws.store.clear_agent_session(id);
+/// WSL 세션은 WSL 안의 기록을 `wsl.exe`로 확인한다(확인하지 못하면 그대로 둔다). 확인은 작업 공간 잠금 밖에서 한다.
+fn drop_unsaved_codex_id(workspace: &Shared<'_>, id: &str) {
+    let Some((shell, conversation)) = lock(workspace).ok().and_then(|ws| {
+        ws.store
+            .state()
+            .sessions
+            .iter()
+            .find(|s| s.id == id && s.agent == agent::Agent::Codex)
+            .and_then(|s| Some((s.shell.clone(), s.agent_session.clone()?)))
+    }) else {
+        return;
+    };
+    let saved = match shell.strip_prefix("wsl:") {
+        Some(distro) => wsl_tmux::codex_rollout_exists(distro, &conversation).ok(),
+        None => std::env::var_os("CODEX_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::Path::new(&p).join(".codex")))
+            .map(|home| codex_resume::rollout_path(&home, &conversation).is_some()),
+    };
+    if saved == Some(false)
+        && let Ok(mut ws) = lock(workspace)
+    {
+        // 확인하는 사이 다른 ID로 바뀌었으면 건드리지 않는다.
+        if ws.store.state().sessions.iter().any(|s| s.id == id && s.agent_session.as_deref() == Some(conversation.as_str())) {
+            let _ = ws.store.clear_agent_session(id);
+        }
     }
 }
 
@@ -603,16 +613,36 @@ fn clear_codex_live(app: &AppHandle, id: &str, run: u64) {
     }
 }
 
+/// 화면에서 읽은 Codex 상태로 사이드바 표시를 정한다. `used`: 이 세션에 이미 대화가 있는지(저장된 대화 ID).
+/// 일하다 멈추면 완료. 앱을 다시 켜서 이미 입력만 기다리는 대화에 붙었을 때도(`used`) 완료로 본다:
+/// Working을 못 봤다고 "실행 중"에 머물면 끝난 세션과 구분되지 않는다. 한 번도 쓰지 않은 새 세션만 표시가 없다.
+fn codex_next_live(seen: control::state::AgentState, live: &Option<Live>, used: bool) -> Option<Live> {
+    use control::state::AgentState;
+    match (seen, live) {
+        (AgentState::Working, _) => Some(Live::Working),
+        (AgentState::Waiting, _) => Some(Live::Waiting { request: String::new() }),
+        (AgentState::Idle, Some(_)) => Some(Live::Done),
+        (AgentState::Idle, None) => used.then_some(Live::Done),
+        (AgentState::Unknown, live) => live.clone(),
+    }
+}
+
 /// Codex 세션의 화면을 1초마다 읽어 작업 중·승인 대기·완료를 세션 상태(`live`)로 반영한다.
 /// 승인 대기는 훅이 아니라 화면에서 알아낸 것이라 `request`가 비어 있고, 화면의 승인 단추는 보이지 않는다.
 /// 알 수 없는 화면(`Unknown`)은 이전 상태를 그대로 둔다. 세션이 끝나거나 다시 시작되면 멈춘다.
 fn watch_codex_state(app: AppHandle, id: String, run: u64) {
     std::thread::spawn(move || {
-        use control::state::{AgentState, codex_screen_state};
+        use control::state::codex_screen_state;
         let home = std::env::var_os("CODEX_HOME")
             .map(std::path::PathBuf::from)
             .or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::Path::new(&p).join(".codex")));
         let mut tick = 0u32;
+        let has_conversation = || {
+            lock(&app.state::<Mutex<Workspace>>())
+                .ok()
+                .and_then(|ws| ws.store.state().sessions.iter().find(|s| s.id == id).and_then(|s| s.agent_session.clone()))
+        };
+        let mut used = has_conversation().is_some();
         loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
             tick = tick.wrapping_add(1);
@@ -630,9 +660,8 @@ fn watch_codex_state(app: AppHandle, id: String, run: u64) {
             let seen = codex_screen_state(&screen);
             // 컨텍스트는 대화 기록 파일에서 5초마다 읽는다(Codex는 상태줄을 Lmux에 알리지 않는다). WSL 기록은 읽지 못해 표시가 없다.
             let read_ctx = if tick.is_multiple_of(5) {
-                let conversation = lock(&app.state::<Mutex<Workspace>>())
-                    .ok()
-                    .and_then(|ws| ws.store.state().sessions.iter().find(|s| s.id == id).and_then(|s| s.agent_session.clone()));
+                let conversation = has_conversation();
+                used = conversation.is_some();
                 home.as_deref().zip(conversation).and_then(|(h, c)| codex_resume::context_of(h, &c))
             } else {
                 None
@@ -643,14 +672,7 @@ fn watch_codex_state(app: AppHandle, id: String, run: u64) {
             if entry.run != run {
                 return;
             }
-            let next = match (seen, &entry.live) {
-                (AgentState::Working, _) => Some(Live::Working),
-                (AgentState::Waiting, _) => Some(Live::Waiting { request: String::new() }),
-                // 일하다 멈추면 완료. 처음부터 입력만 기다리던 세션은 표시가 없다.
-                (AgentState::Idle, Some(_)) => Some(Live::Done),
-                (AgentState::Idle, None) => None,
-                (AgentState::Unknown, live) => live.clone(),
-            };
+            let next = codex_next_live(seen, &entry.live, used);
             let ctx_changed = read_ctx.is_some() && read_ctx != entry.context;
             if ctx_changed {
                 entry.context = read_ctx;
@@ -738,7 +760,7 @@ fn watch_codex_conversation(
                     let now = std::time::SystemTime::now();
                     wsl_tmux::codex_probe(distro, pane, owner).ok().and_then(|out| {
                         let (starts, locks) = codex_resume::parse_probe(&out);
-                        codex_resume::pick_wsl(&starts, locks, &taken, now)
+                        codex_resume::pick_wsl(&starts, locks, &taken, now, &codex_resume::parse_saved(&out))
                     })
                 }
                 None => codex_resume::locate(&home, &cwd, since, &taken, app.state::<Sessions>().pid(&id, run)),
@@ -1332,18 +1354,28 @@ pub fn run() {
             let hook_app = app.handle().clone();
             let hs_arc = Arc::clone(&*app.state::<Arc<HookStates>>());
             let ft_arc = Arc::clone(&*app.state::<Arc<FileTracker>>());
-            let server = HookServer::start(move |ev: SessionEvent| {
-                process_hook_event(&hook_app, &hs_arc, &ft_arc, ev);
-            })
-            .expect("훅 수신 서버를 시작하지 못했어요");
-            app.manage(server);
-
-            // 에이전트 제어 서버: 데이터 잠금을 가진 인스턴스만 연다. 실패해도 앱은 계속 쓸 수 있다.
             let owns_data = app
                 .state::<Mutex<Workspace>>()
                 .lock()
                 .map(|ws| ws.store.owns_lock())
                 .unwrap_or(false);
+            // 지난 실행의 포트를 먼저 쓴다: 앱을 다시 켜도 살아 있던 claude가 시작할 때 받은 주소로 상태를 보낸다.
+            let port_file = dir.join("hook-port");
+            let last_port = std::fs::read_to_string(&port_file).ok().and_then(|p| p.trim().parse::<u16>().ok());
+            let server = HookServer::start_on(last_port, move |ev: SessionEvent| {
+                process_hook_event(&hook_app, &hs_arc, &ft_arc, ev);
+            })
+            .expect("훅 수신 서버를 시작하지 못했어요");
+            if last_port.is_some_and(|last| last != server.port()) {
+                eprintln!("지난 훅 포트를 쓸 수 없어 {}번 포트로 열었어요: 그 전에 시작한 claude의 상태는 다시 시작하기 전까지 안 보여요", server.port());
+            }
+            // 데이터 잠금을 가진 인스턴스만 포트를 기록한다(같은 폴더의 두 번째 인스턴스가 첫 번째의 기록을 덮지 않게).
+            if owns_data {
+                let _ = std::fs::write(&port_file, server.port().to_string());
+            }
+            app.manage(server);
+
+            // 에이전트 제어 서버: 데이터 잠금을 가진 인스턴스만 연다. 실패해도 앱은 계속 쓸 수 있다.
             if owns_data {
                 let token = control::new_token();
                 let api = Arc::new(control::app_api::Control::new(control::host::AppHost::new(
@@ -1695,6 +1727,30 @@ fn process_hook_event(
         if !is_focused {
             let _ = app.notification().builder().title(&title).show();
         }
+    }
+}
+
+#[cfg(test)]
+mod codex_live_tests {
+    use super::*;
+    use control::state::AgentState::{Idle, Unknown, Waiting, Working};
+
+    #[test]
+    fn an_idle_codex_with_a_conversation_shows_done_even_if_work_was_never_seen() {
+        // 앱을 다시 켜면 이미 끝난 대화에 붙는다: Working을 본 적이 없어도 완료로 보여야 "실행 중"에 머물지 않는다.
+        assert_eq!(codex_next_live(Idle, &None, true), Some(Live::Done));
+        // 한 번도 쓰지 않은 새 세션은 표시가 없다.
+        assert_eq!(codex_next_live(Idle, &None, false), None);
+        // 일하다 멈춘 세션은 대화 ID가 아직 없어도 완료.
+        assert_eq!(codex_next_live(Idle, &Some(Live::Working), false), Some(Live::Done));
+    }
+
+    #[test]
+    fn working_waiting_and_unknown_screens_keep_their_meaning() {
+        assert_eq!(codex_next_live(Working, &None, true), Some(Live::Working));
+        assert_eq!(codex_next_live(Waiting, &Some(Live::Working), false), Some(Live::Waiting { request: String::new() }));
+        assert_eq!(codex_next_live(Unknown, &Some(Live::Done), true), Some(Live::Done));
+        assert_eq!(codex_next_live(Unknown, &None, true), None);
     }
 }
 
