@@ -134,7 +134,8 @@ fn merge_window(dst: &mut WindowUsage, src: &WindowUsage) {
 
 fn wsl_claude_paths() -> Vec<(String, PathBuf)> {
     let mut result = Vec::new();
-    for distro in crate::shell::wsl_distros() {
+    // 꺼진 WSL은 깨우지 않는다(`\\wsl$`를 읽으면 시작된다). 켜진 배포판의 계정만 보인다.
+    for distro in crate::shell::wsl_running_distros() {
         let home_root = PathBuf::from(format!(r"\\wsl$\{distro}\home"));
         let Ok(entries) = std::fs::read_dir(&home_root) else {
             continue;

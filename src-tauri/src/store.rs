@@ -761,6 +761,18 @@ impl Store {
         })
     }
 
+    /// 저장한 대화 ID를 지운다(그 대화가 기록으로 남지 않아 이어받을 수 없을 때).
+    pub fn clear_agent_session(&mut self, id: &str) -> Result<(), String> {
+        if !self.state().sessions.iter().any(|s| s.id == id && s.agent_session.is_some()) {
+            return Ok(());
+        }
+        self.change(|state| {
+            let session = state.sessions.iter_mut().find(|s| s.id == id).ok_or("세션이 없어요")?;
+            session.agent_session = None;
+            Ok(())
+        })
+    }
+
     pub fn rename_project(&mut self, id: &str, name: &str) -> Result<(), String> {
         let name = checked_name(name)?;
         self.change(|state| {
@@ -1043,6 +1055,22 @@ mod tests {
         let (store, _) = Store::open(&data);
         let saved = store.state().sessions.iter().find(|x| x.id == s.id).unwrap();
         assert_eq!(saved.agent_session.as_deref(), Some("abc-123"));
+    }
+
+    #[test]
+    fn a_saved_conversation_id_can_be_cleared() {
+        let temp = Temp::new("clear-agent-session");
+        let data = temp.0.join("data");
+        let work = temp.sub("work");
+        let (mut store, _) = Store::open(&data);
+        let project = add(&mut store, &work).unwrap();
+        let s = store.add_session(&project.id, "", "cmd", Agent::Codex, "").unwrap();
+        store.set_agent_session(&s.id, "abc-123").unwrap();
+        store.clear_agent_session(&s.id).unwrap();
+        store.clear_agent_session(&s.id).unwrap(); // 이미 비어 있어도 오류가 아니다
+        drop(store);
+        let (store, _) = Store::open(&data);
+        assert_eq!(store.state().sessions.iter().find(|x| x.id == s.id).unwrap().agent_session, None);
     }
 
     #[test]

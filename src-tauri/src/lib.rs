@@ -392,6 +392,7 @@ fn start_session(
         }
     }
     // 폴더 확인은 응답 없는 네트워크 경로에서 오래 걸릴 수 있어 잠금 밖에서 한다.
+    drop_unsaved_codex_id(&mut *lock(&workspace)?, &id);
     let launch = lock(&workspace)?.launch(&id)?;
     hook_states.started.lock().unwrap().remove(&id);
     // 로그인 이메일은 잠금 밖에서 읽는다(WSL 경로는 느릴 수 있다).
@@ -555,6 +556,27 @@ fn attach_tmux(workspace: &Shared<'_>, plan: &workspace::TmuxPlan) -> Result<Opt
             let _ = wsl_tmux::remove_pane(&plan.distro, &pane, &plan.sock, &plan.owner);
             Err(error)
         }
+    }
+}
+
+/// 저장된 Codex 대화 ID에 기록 파일이 없으면 지운다: 첫 지시 전에 닫은 대화는 기록이 남지 않아
+/// `codex resume <ID>`가 "No saved session"으로 실패한다. 지우면 새 대화로 시작하고 ID를 다시 찾는다.
+/// WSL 세션은 기록이 WSL 안에 있어 확인하지 않는다.
+fn drop_unsaved_codex_id(ws: &mut workspace::Workspace, id: &str) {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::Path::new(&p).join(".codex")));
+    let Some(home) = home else { return };
+    let stale = ws
+        .store
+        .state()
+        .sessions
+        .iter()
+        .find(|s| s.id == id && s.agent == agent::Agent::Codex && !s.shell.starts_with("wsl:"))
+        .and_then(|s| s.agent_session.clone())
+        .is_some_and(|c| codex_resume::rollout_path(&home, &c).is_none());
+    if stale {
+        let _ = ws.store.clear_agent_session(id);
     }
 }
 

@@ -93,9 +93,20 @@ pub fn parse_wsl_list(bytes: &[u8]) -> Vec<String> {
 
 /// WSL이 없거나 응답하지 않으면 빈 목록.
 pub(crate) fn wsl_distros() -> Vec<String> {
+    wsl_list(&["-l", "-q"])
+}
+
+/// 지금 **켜져 있는** 배포판만. `\\wsl$`를 읽으면 꺼진 배포판이 시작되므로(부팅 직후 WSL 오류 알림의 원인이 될 수 있다),
+/// 계정 확인처럼 꼭 켤 필요 없는 읽기는 이 목록에만 한다. 켜진 배포판이 없을 때 나오는 안내 문장은 전체 목록과 겹치지 않아 걸러진다.
+pub(crate) fn wsl_running_distros() -> Vec<String> {
+    let all = wsl_distros();
+    wsl_list(&["-l", "--running", "-q"]).into_iter().filter(|name| all.contains(name)).collect()
+}
+
+fn wsl_list(args: &[&str]) -> Vec<String> {
     let mut command = Command::new(system32("wsl.exe"));
     command
-        .args(["-l", "-q"])
+        .args(args)
         .env_remove("WSL_UTF8")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

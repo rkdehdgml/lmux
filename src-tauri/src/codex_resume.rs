@@ -62,6 +62,18 @@ pub fn find(codex_home: &Path, cwd: &str, since: SystemTime, taken: &[String]) -
     found.next().is_none().then_some(only)
 }
 
+/// 이 대화의 기록 파일. Codex는 대화를 열 때 잠금만 만들고 **첫 지시를 받은 뒤에야** 기록을 남긴다.
+/// 기록이 없는 ID는 `codex resume`이 "No saved session"으로 실패하므로 이어받기 전에 이것으로 확인한다.
+pub fn rollout_path(codex_home: &Path, id: &str) -> Option<PathBuf> {
+    if !is_thread_id(id) {
+        return None;
+    }
+    let mut files = Vec::new();
+    rollouts(&codex_home.join("sessions"), &mut files);
+    let tail = format!("-{id}.jsonl");
+    files.into_iter().find(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&tail)))
+}
+
 /// 이 대화의 컨텍스트 사용량: 기록 파일 끝쪽의 마지막 `token_count`에서 (직전 호출의 전체 토큰, 모델 컨텍스트 창).
 /// 마지막 호출의 토큰이 지금 컨텍스트에 들어 있는 양이다(누적 합계가 아니다). 기록이 없거나 아직 호출 전이면 None.
 pub fn context_of(codex_home: &Path, id: &str) -> Option<crate::events::Context> {
@@ -69,10 +81,7 @@ pub fn context_of(codex_home: &Path, id: &str) -> Option<crate::events::Context>
     if !is_thread_id(id) {
         return None;
     }
-    let mut files = Vec::new();
-    rollouts(&codex_home.join("sessions"), &mut files);
-    let tail = format!("-{id}.jsonl");
-    let file = files.into_iter().find(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&tail)))?;
+    let file = rollout_path(codex_home, id)?;
     let mut f = fs::File::open(file).ok()?;
     let len = f.metadata().ok()?.len();
     // token_count는 호출마다 쌓이므로 끝 512KB 안에 마지막 것이 있다(줄이 잘린 첫 줄은 읽히지 않아 건너뛴다).
@@ -435,5 +444,16 @@ mod tests {
         bytes.extend_from_slice(&"가나다".as_bytes()[..4]);
         fs::write(&path, bytes).unwrap();
         assert_eq!(context_of(dir.path(), id).unwrap().used, 25029);
+    }
+    #[test]
+    fn a_conversation_without_a_rollout_cannot_be_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "0198a1b2-1111-2222-3333-444455556666";
+        assert!(rollout_path(dir.path(), id).is_none());
+        let day = dir.path().join("sessions/2026/12/03");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join(format!("rollout-2026-12-03T00-00-00-{id}.jsonl")), "{}\n").unwrap();
+        assert!(rollout_path(dir.path(), id).is_some());
+        assert!(rollout_path(dir.path(), "bad").is_none());
     }
 }
