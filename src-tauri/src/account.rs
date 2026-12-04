@@ -19,17 +19,31 @@ pub struct AccountSummary {
     pub rate_limits: Option<RateLimits>,
 }
 
-pub struct ClaudeDirs(Vec<(String, PathBuf)>);
+/// Claude 계정 키 → 설정 폴더. 계정 목록을 새로 만들 때 함께 바꿔 끼운다(`replace`).
+pub struct ClaudeDirs(std::sync::Mutex<Vec<(String, PathBuf)>>);
 
 impl ClaudeDirs {
+    pub fn new(dirs: Vec<(String, PathBuf)>) -> Self {
+        Self(std::sync::Mutex::new(dirs))
+    }
+
+    pub fn replace(&self, dirs: Vec<(String, PathBuf)>) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = dirs;
+    }
+
     /// 이 계정 키로 지금 로그인한 이메일.
     pub fn email(&self, key: &str) -> Option<String> {
-        // 같은 WSL 배포판에 `.claude`를 가진 사용자가 여럿이면 누구 값인지 알 수 없다.
-        let mut dirs = self.0.iter().filter(|(k, _)| k == key);
-        match (dirs.next(), dirs.next()) {
-            (Some((_, dir)), None) => identity::claude_email(dir),
-            _ => None,
-        }
+        // 폴더만 복사하고 잠금을 풀어 파일을 읽는다.
+        let dir = {
+            let all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // 같은 WSL 배포판에 `.claude`를 가진 사용자가 여럿이면 누구 값인지 알 수 없다.
+            let mut dirs = all.iter().filter(|(k, _)| k == key);
+            match (dirs.next(), dirs.next()) {
+                (Some((_, dir)), None) => dir.clone(),
+                _ => return None,
+            }
+        };
+        identity::claude_email(&dir)
     }
 }
 
@@ -41,6 +55,7 @@ enum AccountKind {
 
 pub struct AccountRegistry {
     accounts: Vec<(String, Vec<PathBuf>, AccountKind)>,
+    built: std::time::Instant,
 }
 
 impl Default for AccountRegistry {
@@ -68,13 +83,22 @@ impl AccountRegistry {
             accounts.push((name, vec![path], AccountKind::Claude));
         }
 
-        Self { accounts }
+        Self { accounts, built: std::time::Instant::now() }
+    }
+
+    /// 만든 지 `max`가 지났는가(WSL이 나중에 켜지거나 계정이 늘어도 따라가려고 주기적으로 다시 만든다).
+    pub fn is_stale(&self, max: std::time::Duration) -> bool {
+        self.built.elapsed() >= max
     }
 
     /// Claude 계정 키 → 설정 폴더. statusLine을 받을 때 집계 잠금 없이 이메일을 읽으려고 따로 둔다.
     pub fn claude_dirs(&self) -> ClaudeDirs {
+        ClaudeDirs::new(self.claude_dir_list())
+    }
+
+    pub fn claude_dir_list(&self) -> Vec<(String, PathBuf)> {
         let claude = self.accounts.iter().filter(|(_, _, kind)| *kind == AccountKind::Claude);
-        ClaudeDirs(claude.filter_map(|(name, paths, _)| Some((key_for_account(name), paths.first()?.clone()))).collect())
+        claude.filter_map(|(name, paths, _)| Some((key_for_account(name), paths.first()?.clone()))).collect()
     }
 
     /// `rates`는 계정 키(`rates::key_for_account`) → Claude가 알려 준 한도.
@@ -174,6 +198,26 @@ mod tests {
     use crate::events::Window;
 
     #[test]
+    fn the_login_email_follows_a_replaced_folder_list() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (dir, email) in [(&a, "a@x.com"), (&b, "b@x.com")] {
+            std::fs::write(dir.path().join(".claude.json"), format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#)).unwrap();
+        }
+        let dirs = ClaudeDirs::new(vec![("default".to_string(), a.path().to_path_buf())]);
+        assert_eq!(dirs.email("default").as_deref(), Some("a@x.com"));
+        dirs.replace(vec![("default".to_string(), b.path().to_path_buf())]);
+        assert_eq!(dirs.email("default").as_deref(), Some("b@x.com"));
+    }
+
+    #[test]
+    fn a_registry_older_than_the_limit_is_stale() {
+        let mut reg = AccountRegistry { accounts: Vec::new(), built: std::time::Instant::now() };
+        assert!(!reg.is_stale(std::time::Duration::from_secs(60)));
+        reg.built = std::time::Instant::now() - std::time::Duration::from_secs(120);
+        assert!(reg.is_stale(std::time::Duration::from_secs(60)));
+    }
+
+    #[test]
     fn registry_new_includes_windows_claude() {
         let reg = AccountRegistry::new();
         let _ = reg.all_summaries(crate::usage::now_ms(), 0, &HashMap::new());
@@ -183,6 +227,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let reg = AccountRegistry {
             accounts: vec![("기본 계정".to_string(), vec![dir.path().to_path_buf()], AccountKind::Claude)],
+            built: std::time::Instant::now(),
         };
         (dir, reg)
     }
@@ -256,6 +301,7 @@ mod tests {
                 ("WSL:Ubuntu/dhkang".to_string(), vec![wsl.path().to_path_buf()], AccountKind::Claude),
                 ("WSL:Ubuntu/other".to_string(), vec![other.path().to_path_buf()], AccountKind::Claude),
             ],
+            built: std::time::Instant::now(),
         };
         let now = crate::usage::now_ms();
         let w = Window { used_percentage: 32.0, resets_at: now / 1000 + 3600 };
@@ -275,8 +321,8 @@ mod tests {
         let (dir, _) = one_account();
         std::fs::write(dir.path().join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"a@x.com"}}"#).unwrap();
         let path = dir.path().to_path_buf();
-        let one = ClaudeDirs(vec![("wsl:U".into(), path.clone())]);
-        let two = ClaudeDirs(vec![("wsl:U".into(), path.clone()), ("wsl:U".into(), path)]);
+        let one = ClaudeDirs::new(vec![("wsl:U".into(), path.clone())]);
+        let two = ClaudeDirs::new(vec![("wsl:U".into(), path.clone()), ("wsl:U".into(), path)]);
         assert_eq!(one.email("wsl:U").as_deref(), Some("a@x.com"));
         assert_eq!(two.email("wsl:U"), None);
     }

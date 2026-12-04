@@ -904,12 +904,27 @@ fn layout_delete(workspace: Shared<'_>, id: String) -> Result<StoredState, Strin
     Ok(ws.store.state().clone())
 }
 
+/// 계정 목록(WSL 홈 포함)을 다시 만드는 간격.
+const ACCOUNT_REFRESH: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[tauri::command(async)]
 fn account_list(
     registry: State<'_, Mutex<AccountRegistry>>,
+    claude_dirs: State<'_, account::ClaudeDirs>,
     rate_store: State<'_, rates::RateStore>,
     utc_offset_minutes: i64,
 ) -> Vec<account::AccountSummary> {
+    // 계정 목록은 주기적으로 다시 만든다: WSL이 앱보다 늦게 켜져도, 홈이 늘어도 따라간다.
+    // wsl.exe를 부르는 일이라 잠금 밖에서 만들고 바꿔 끼운다.
+    let stale = registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_stale(ACCOUNT_REFRESH);
+    if stale {
+        let fresh = AccountRegistry::new();
+        claude_dirs.replace(fresh.claude_dir_list());
+        *registry.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = fresh;
+    }
     // 한도는 복사만 하고 바로 잠금을 푼다. 로그 집계는 잠금 밖에서 한다.
     let limits = rate_store
         .0
