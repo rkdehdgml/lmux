@@ -1,5 +1,28 @@
 # 다른 PC에서 이어서 작업하기
 
+## 최신 상태 (2026-12-05) — 먼저 읽을 것. 아래 날짜별 기록보다 이 절이 우선
+**한 일**(`e131bd0`, 결정 D96~D101): `lmuxctl` 전송 거절(unknown) 수정, 렉 개선, 분할선 드래그 깨짐 수정, 터미널 스크롤 막대 숨김, Claude 사용량이 튀거나 `—`로 남는 문제, WSL Codex 사용량 미집계 수정. 임시 진단 로그는 제거.
+**검증**: `tsc`, vitest 169, `cargo test --lib` 427 통과. Codex 검증 결과와 "수정 안 함" 이유는 `docs/reviews/maint-2026-12-05.md`.
+
+**다른 PC에서 시작**
+1. `git pull`(처음이면 `git clone https://github.com/rkdehdgml/lmux.git`)
+2. `npm ci` → `npm test` → `cargo test --manifest-path src-tauri/Cargo.toml --lib` → `npx tauri build`
+3. 설치 파일: `src-tauri/target/release/bundle/nsis/Lmux_0.1.0_x64-setup.exe`. 설치하면 실행 중인 세션이 모두 종료된다.
+- 빌드·프런트 시험은 **Windows에서** 돌린다(WSL의 `node_modules`에는 Linux 바인딩이 없다).
+- Lmux 세션 안에서 `cargo test`를 돌릴 때는 `LMUX_SESSION_ID`·`LMUX_CLI`를 지운다.
+- WSL 세션 분할에는 배포판에 `tmux`·`socat`이 필요하다. 준비물은 아래 "노트북 준비물", 도구는 `docs/tooling.md`.
+- `lmux-cli` 스킬은 `skills/lmux-cli/SKILL.md`를 `~/.claude/skills/lmux-cli/`에 복사해 쓴다(작업한 PC의 설치본은 저장소와 내용이 일부 다르다).
+- WSL git에는 사용자 설정·GitHub 인증이 없을 수 있다. 그 PC에서 확인한다.
+
+**남은 일(우선순위)**
+1. 휠로 올리면 지난 내용이 어긋나 보임(원인 추정만, 재현 안 함: WSL tmux 중계가 원본 출력을 그대로 쌓음).
+2. 설정의 계정 갱신 주기가 실제 주기(30초)에 연결되지 않음.
+3. 속도 개선 폭 미측정.
+- 설치본 확인 필요: 헤더 Codex 7d가 Codex 화면의 사용량과 맞는지, PC 재부팅 직후(WSL 꺼짐) Claude 사용량이 남는지.
+- Codex 미검증: 계정 재검색 대기 처리(`account.rs` `email_or_refresh`), 진단 로그 제거.
+
+**Claude에게 처음 할 말**: "CLAUDE.md, docs/handoff.md의 최신 상태, docs/reviews/maint-2026-12-05.md를 읽고 남은 일 1번부터 해줘. git 명령은 내가 지시할 때만."
+
 ## 지금 상태 (2026-11-30 갱신, 아래 "2026-12-01 저녁 갱신"이 최신)
 - **1~9단계 구현 완료**(4~9단계는 다른 세션에서 구현해 푸시). 2026-11-30 작업은 아래 커밋에 있다.
   - `60f70a3` Claude 구독 한도 표시(statusLine `rate_limits`), 훅 URL에 이벤트명, 사이드바 프로젝트→세션 트리, 아이콘 교체, ACL 누락 수정
