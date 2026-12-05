@@ -23,8 +23,9 @@ fn finish(mut lines: Vec<String>, last_lines: usize) -> String {
 pub fn render(bytes: &[u8], cols: u16, rows: u16, last_lines: usize) -> String {
     let mut parser = vt100::Parser::new(size(rows, 1), size(cols, 2), 0);
     parser.process(bytes);
-    let screen = parser.screen().contents();
-    finish(screen.lines().map(String::from).collect(), last_lines)
+    // `contents()`는 칸을 끝까지 채운 줄(가로 구분선 등) 다음 줄을 같은 줄로 이어 붙인다(자동 줄바꿈 표시가 남기 때문).
+    // 상태 판별이 줄 단위라서 줄마다 따로 읽는다(`render_history`와 같은 방식).
+    finish(parser.screen().rows(0, cols.max(2)).collect(), last_lines)
 }
 
 /// `render`와 같지만 화면 위로 밀려난 줄(스크롤 기록, 최대 `SCROLLBACK`줄)까지 포함한다.
@@ -58,6 +59,13 @@ mod tests {
     fn renders_plain_and_colored_text() {
         let text = render(b"\x1b[31mred\x1b[0m and \x1b[1mbold\x1b[0m\r\nnext", 80, 24, 40);
         assert_eq!(text, "red and bold\nnext");
+    }
+
+    #[test]
+    fn a_full_width_line_is_not_joined_with_the_next_positioned_line() {
+        // 폭 10칸을 꽉 채운 줄 바로 뒤에 글자가 이어진다(자동 줄바꿈). 화면에서는 별개의 줄이다.
+        let bytes = b"0123456789next\x1b[3;1Hlast";
+        assert_eq!(render(bytes, 10, 5, 40), "0123456789\nnext\nlast");
     }
 
     #[test]

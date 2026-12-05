@@ -396,7 +396,7 @@ fn start_session(
     let launch = lock(&workspace)?.launch(&id)?;
     hook_states.started.lock().unwrap().remove(&id);
     // 로그인 이메일은 잠금 밖에서 읽는다(WSL 경로는 느릴 수 있다).
-    let login = || app.state::<account::ClaudeDirs>().email(&rates::key_for_shell(&launch.shell));
+    let login = || login_email_now(&app, &rates::key_for_shell(&launch.shell));
     let email_before = login();
     // WSL 세션은 tmux pane에 붙는다. tmux·socat이 없으면 예전 방식으로 띄운다.
     let attached = match &launch.tmux {
@@ -627,6 +627,28 @@ fn codex_next_live(seen: control::state::AgentState, live: &Option<Live>, used: 
     }
 }
 
+/// 지난 확인 뒤 `elapsed_ms`가 지났는데 마지막 출력 뒤 시간이 그만큼(±오차) 늘었으면 그 사이 새 출력이 없던 것이다.
+/// 단순히 "줄지 않았다"만 보면, 직전 값이 작았을 때 확인 직전에 온 새 출력을 놓친다.
+fn no_new_output(now_idle: Option<u64>, prev_idle: Option<u64>, elapsed_ms: u64) -> bool {
+    const SLACK_MS: u64 = 50;
+    matches!((now_idle, prev_idle), (Some(now), Some(prev)) if now + SLACK_MS >= prev.saturating_add(elapsed_ms))
+}
+
+#[cfg(test)]
+mod no_new_output_tests {
+    use super::no_new_output;
+
+    #[test]
+    fn idle_must_have_grown_by_the_elapsed_time() {
+        assert!(no_new_output(Some(2000), Some(1000), 1000));
+        assert!(no_new_output(Some(1990), Some(1000), 1000), "타이머 오차");
+        assert!(!no_new_output(Some(500), Some(100), 1000), "직전 값이 작아도 새 출력을 놓치지 않는다");
+        assert!(!no_new_output(Some(50), Some(1000), 1000));
+        assert!(!no_new_output(Some(1000), None, 1000), "처음 확인");
+        assert!(!no_new_output(None, Some(1000), 1000), "활동을 알 수 없음");
+    }
+}
+
 /// Codex 세션의 화면을 1초마다 읽어 작업 중·승인 대기·완료를 세션 상태(`live`)로 반영한다.
 /// 승인 대기는 훅이 아니라 화면에서 알아낸 것이라 `request`가 비어 있고, 화면의 승인 단추는 보이지 않는다.
 /// 알 수 없는 화면(`Unknown`)은 이전 상태를 그대로 둔다. 세션이 끝나거나 다시 시작되면 멈춘다.
@@ -643,6 +665,9 @@ fn watch_codex_state(app: AppHandle, id: String, run: u64) {
                 .and_then(|ws| ws.store.state().sessions.iter().find(|s| s.id == id).and_then(|s| s.agent_session.clone()))
         };
         let mut used = has_conversation().is_some();
+        let mut last_idle: Option<u64> = None;
+        let mut last_checked: Option<std::time::Instant> = None;
+        let mut last_seen: Option<control::state::AgentState> = None;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
             tick = tick.wrapping_add(1);
@@ -651,13 +676,28 @@ fn watch_codex_state(app: AppHandle, id: String, run: u64) {
                 clear_codex_live(&app, &id, run);
                 return;
             }
-            let Ok(snap) = sessions.snapshot(&id) else { continue };
-            if snap.run != run {
-                clear_codex_live(&app, &id, run);
-                return;
-            }
-            let screen = control::screen::render(&snap.bytes, snap.cols, snap.rows, 60);
-            let seen = codex_screen_state(&screen);
+            // 출력이 없던 사이(마지막 출력 뒤 시간이 계속 늘기만 함)에는 8MB까지 되는 링을 복사·재생하지 않고 이전 판정을 쓴다.
+            let idle = sessions.activity(&id).ok().filter(|a| a.run == run).map(|a| a.idle_ms);
+            let checked = std::time::Instant::now();
+            let elapsed = last_checked.map_or(0, |t| u64::try_from(checked.duration_since(t).as_millis()).unwrap_or(u64::MAX));
+            // 5번에 한 번은 무조건 다시 읽어, 판정이 굳는 일이 있어도 곧 바로잡는다.
+            let quiet = !tick.is_multiple_of(5) && no_new_output(idle, last_idle, elapsed);
+            last_idle = idle;
+            last_checked = Some(checked);
+            let seen = match last_seen.clone().filter(|_| quiet) {
+                Some(seen) => seen,
+                None => {
+                    let Ok(snap) = sessions.snapshot(&id) else { continue };
+                    if snap.run != run {
+                        clear_codex_live(&app, &id, run);
+                        return;
+                    }
+                    let screen = control::screen::render(&snap.bytes, snap.cols, snap.rows, 60);
+                    let seen = codex_screen_state(&screen);
+                    last_seen = Some(seen);
+                    seen
+                }
+            };
             // 컨텍스트는 대화 기록 파일에서 5초마다 읽는다(Codex는 상태줄을 Lmux에 알리지 않는다). WSL 기록은 읽지 못해 표시가 없다.
             let read_ctx = if tick.is_multiple_of(5) {
                 let conversation = has_conversation();
@@ -963,6 +1003,16 @@ struct ChangeSummaryPayload {
     del_count: usize,
 }
 
+/// 블로킹 `svn`·`git` 실행을 비동기 런타임 작업 스레드가 아니라 전용 블로킹 스레드에서 돌린다
+/// (느린 작업 몇 개가 다른 모든 비동기 명령을 막지 않게). 인자는 `move`로 옮겨지므로 호출 전에 복제해 둔다.
+macro_rules! blocking {
+    ($fut:expr) => {{
+        tauri::async_runtime::spawn_blocking(move || tauri::async_runtime::block_on($fut))
+            .await
+            .map_err(|e| e.to_string())?
+    }};
+}
+
 #[tauri::command(async)]
 async fn get_changes(
     workspace: Shared<'_>,
@@ -982,16 +1032,15 @@ async fn get_changes(
 
     let (entries_svn, entries_git, branch, revision) = match kind {
         Kind::Svn => {
-            let entries = changes::svn_status(&project_path)
-                .await
-                .map_err(|e| e.to_string())?;
+            let pp = project_path.clone();
+            let entries = blocking!(changes::svn_status(&pp)).map_err(|e| e.to_string())?;
             (Some(entries), None, None, None)
         }
         Kind::Git => {
-            let entries = changes::git_status(&project_path)
-                .await
-                .map_err(|e| e.to_string())?;
-            let branch = get_git_branch(&project_path);
+            let pp = project_path.clone();
+            let entries = blocking!(changes::git_status(&pp)).map_err(|e| e.to_string())?;
+            let pp = project_path.clone();
+            let branch = blocking!(async move { Ok::<_, anyhow::Error>(get_git_branch(&pp)) }).unwrap_or(None);
             (None, Some(entries), branch, None)
         }
         Kind::Folder => (None, None, None, None),
@@ -1064,13 +1113,9 @@ fn get_git_branch(project_path: &str) -> Option<String> {
 #[tauri::command(async)]
 async fn get_diff(project_path: String, file_path: String, is_git: bool) -> Result<String, String> {
     if is_git {
-        changes::git_diff_file(&project_path, &file_path)
-            .await
-            .map_err(|e| e.to_string())
+        blocking!(changes::git_diff_file(&project_path, &file_path)).map_err(|e| e.to_string())
     } else {
-        changes::svn_diff_file(&project_path, &file_path)
-            .await
-            .map_err(|e| e.to_string())
+        blocking!(changes::svn_diff_file(&project_path, &file_path)).map_err(|e| e.to_string())
     }
 }
 
@@ -1080,23 +1125,17 @@ async fn svn_commit_cmd(
     files: Vec<String>,
     message: String,
 ) -> Result<String, String> {
-    changes::svn_commit(&project_path, &files, &message)
-        .await
-        .map_err(|e| e.to_string())
+    blocking!(changes::svn_commit(&project_path, &files, &message)).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
 async fn svn_revert_cmd(project_path: String, files: Vec<String>) -> Result<String, String> {
-    changes::svn_revert(&project_path, &files)
-        .await
-        .map_err(|e| e.to_string())
+    blocking!(changes::svn_revert(&project_path, &files)).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
 async fn svn_update_cmd(project_path: String) -> Result<String, String> {
-    changes::svn_update(&project_path)
-        .await
-        .map_err(|e| e.to_string())
+    blocking!(changes::svn_update(&project_path)).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -1105,16 +1144,12 @@ async fn git_commit_cmd(
     files: Vec<String>,
     message: String,
 ) -> Result<String, String> {
-    changes::git_commit(&project_path, &files, &message)
-        .await
-        .map_err(|e| e.to_string())
+    blocking!(changes::git_commit(&project_path, &files, &message)).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
 async fn git_worktree_list_cmd(project_path: String) -> Result<Vec<GitWorktreeInfo>, String> {
-    changes::git_worktree_list(&project_path)
-        .await
-        .map_err(|e| e.to_string())
+    blocking!(changes::git_worktree_list(&project_path)).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -1123,9 +1158,7 @@ async fn git_worktree_add_cmd(
     branch: String,
     worktree_path: String,
 ) -> Result<String, String> {
-    changes::git_worktree_add(&project_path, &branch, &worktree_path)
-        .await
-        .map_err(|e| e.to_string())
+    blocking!(changes::git_worktree_add(&project_path, &branch, &worktree_path)).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -1133,9 +1166,7 @@ async fn git_worktree_remove_cmd(
     project_path: String,
     worktree_path: String,
 ) -> Result<String, String> {
-    changes::git_worktree_remove(&project_path, &worktree_path)
-        .await
-        .map_err(|e| e.to_string())
+    blocking!(changes::git_worktree_remove(&project_path, &worktree_path)).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -1556,6 +1587,12 @@ fn any_session_working(states: &HookStates) -> bool {
 
 /// `claude`가 (다시) 시작됐다. 그 시점의 로그인을 이 세션의 시작 로그인으로 삼고(`rates::record`),
 /// 이전 프로세스의 상태·컨텍스트는 지운다.
+/// 지금 로그인한 Claude 이메일. 못 읽으면 계정 폴더 목록을 다시 만들어 본다.
+fn login_email_now(app: &AppHandle, account: &str) -> Option<String> {
+    app.state::<account::ClaudeDirs>()
+        .email_or_refresh(account, account::scan_claude_dirs)
+}
+
 fn handle_start(app: &AppHandle, states: &HookStates, ev: &SessionEvent) {
     if !events::is_process_start(&ev.body) {
         return;
@@ -1570,7 +1607,7 @@ fn handle_start(app: &AppHandle, states: &HookStates, ev: &SessionEvent) {
         Some(rates::key_for_shell(&session.shell))
     });
     let Some(account) = account else { return };
-    let email = app.state::<account::ClaudeDirs>().email(&account);
+    let email = login_email_now(app, &account);
     // 실행 번호 확인과 갱신은 같은 잠금 안에서 한다. 이메일을 읽는 동안 다시 시작됐으면 이전 실행의 이벤트다.
     let payload = {
         let mut guard = states.states.lock().unwrap();

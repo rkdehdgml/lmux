@@ -195,3 +195,21 @@
 - 바뀐 파일: `src-tauri/src/session_worktree.rs`(새), `workspace.rs`, `store.rs`, `lib.rs`, `control/app_api.rs`·`state.rs`, `codex_resume.rs`, 프런트 `NewProject.tsx`·`Sidebar.tsx`·`ChangesPanel.tsx`·`api.ts`·`App.tsx`, e2e `scripts/e2e/resume.sh`·`worktree.sh`·`send-long.sh`.
 - 검증: `cargo test --lib` 343건, vitest 102건, `tsc` 통과. 실제 앱(테스트용 앱 ID로 따로 빌드, 사용자 Lmux와 분리): 이어받기 Claude·Codex, worktree 추가·셸 위치·끄기·재시작·삭제 정리, `lmuxctl send` 긴 글 Enter 통과.
 - 남은 문제: 3차 Codex 검증, 설치본 재설치(사용자 확인 필요), 접힌 붙여넣기 표식은 실제 앱 재확인, tmux(WSL) 단계(요청: 현재 작업 검증 뒤).
+
+## 성능·전송 거절 수정 (2026-12-05)
+- 한 일: D96 참고(tmux 상태줄 판정, Codex 상태 감시 재생 생략, `info()`·`ring.mode()`·`svn/git` 블로킹·프런트 카운트다운 정리).
+- 바뀐 파일: `control/state.rs`, `control/app_api.rs`, `ring.rs`, `lib.rs`, `control/testdata/codex-0174-tmux-attach.bin`(새), 프런트 `AccountsPanel.tsx`·`App.tsx`·`AccountsPanel.test.tsx`, 문서.
+- 검증: `cargo test --lib` 419건, vitest 163건, `tsc`, `npm run build` 통과.
+- 남은 문제: 설치본 재빌드·재시작(사용자), 재시작 뒤 s62에 Codex 교차검증 전송, 실제 체감 측정, 커밋(사용자 지시 필요).
+
+## 2026-12-05 후속: unknown·사용량·경계선·교차검증
+- D96~D99. 실제 원인: s62 unknown = `contents()`가 가로줄을 이어 붙임(D98), 사용률 튐 = 쉬는 세션의 낮은 옛 값 덮어쓰기(D97), 경계선 깨짐 = 끄는 중 프레임마다 크기 전송(D99).
+- 검증: `cargo test --lib` 424건, vitest 165건, `tsc` 통과. Codex(s62) 교차검증 1라운드, 지적 7건 반영.
+- 남은 문제: 경계선 깨짐 실제 화면 확인(사용자), 재검증 2라운드 미실시, 커밋은 사용자 지시 대기.
+- (2026-12-05 15:55 이어받기용) 설치 파일 최신 빌드 직후 사용자가 재설치·**다른 Claude 계정으로 로그인**한다. 새 세션에서 확인할 것: ①헤더 사용량(5h·7d)이 보이고 오르내리지 않는지(`coalesced` 회귀 수정 확인; `diag\rate-reports.log` 참고), ②s62류 Codex가 `lmuxctl sessions`에서 idle이고 `send`가 통과하는지, ③경계선 드래그는 사용자가 개선 확인함. 미완: Codex 재검증 2라운드(마지막 수정: `coalesced`·`fitGate`는 재검증 안 함), 커밋(사용자 지시 대기). 계정 전환 뒤 이전 계정 한도는 이메일 키가 달라 새 계정에 섞이지 않아야 한다(`rates::identity_key`).
+
+## 2026-12-05 재검증 후속
+- coalesced 30초 제한, 터미널 fit 보류 통합, 창 blur 때 끌기 취소. tsc 통과, vitest 169 통과, 설치파일 16:50 빌드.
+- Codex 3회 검증: docs/reviews/maint-2026-12-05.md (중간 2건은 이유를 적고 수정 안 함). 설치본 확인과 커밋은 남음.
+- D101 사용량 수정(Claude 시작 이메일, WSL Codex). 검증: docs/reviews/maint-2026-12-05.md. 설치본 확인·커밋 남음.
+- 임시 사용량 진단 로그 제거. 설치본(17:26)에서 재시작 직후 start 누락 없음 확인. 사용자 지시로 커밋·푸시.

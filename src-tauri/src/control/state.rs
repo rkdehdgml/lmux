@@ -63,7 +63,8 @@ pub fn has_paste_marker(screen: &str) -> bool {
     screen.lines().any(|line| {
         line.trim_start().strip_prefix(CODEX_PROMPT_MARK).is_some_and(|rest| {
             let rest = rest.trim();
-            rest.starts_with("[Pasted Content ") && rest.ends_with("chars]")
+            // 좁은 화면에서는 표식이 여러 줄로 나뉘어 `chars]`가 다음 줄에 있을 수 있어 앞부분만 본다.
+            rest.starts_with("[Pasted Content ")
         })
     })
 }
@@ -110,6 +111,13 @@ fn line_starts_with(line: &str, marker: &str) -> bool {
     rest.starts_with(marker)
 }
 
+/// tmux 상태줄인지: `<창 번호>:<이름><표시 기호>`로 시작한다(예: `0:codex*`).
+fn is_tmux_status_line(line: &str) -> bool {
+    let t = line.trim_start();
+    let digits = t.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && t[digits..].starts_with(':') && t.split_whitespace().next().is_some_and(|w| w.ends_with(['*', '-', '#', 'Z', '!']))
+}
+
 fn classify_codex(screen: &str, idle_ms: u64) -> AgentState {
     match codex_screen_state(screen) {
         AgentState::Idle => quiet_or_busy(idle_ms),
@@ -134,10 +142,12 @@ pub fn codex_screen_state(screen: &str) -> AgentState {
         .lines()
         .any(|l| l.trim_start().starts_with(CODEX_PROMPT_MARK));
     // 입력줄이 있어도 마지막 줄이 Codex의 안내가 아니면(셸로 돌아갔거나 모르는 화면) 알 수 없다.
+    // tmux 상태줄(`0:codex*  main`)이 맨 아래에 붙는 WSL 세션이 있어 그 줄은 건너뛴다.
     let footer_is_last = screen
         .lines()
         .rev()
-        .find(|l| !l.trim().is_empty())
+        .filter(|l| !l.trim().is_empty())
+        .find(|l| !is_tmux_status_line(l))
         .is_some_and(|l| l.contains(CODEX_FOOTER));
     if !has_prompt || !footer_is_last {
         return AgentState::Unknown;
@@ -347,5 +357,38 @@ Press enter to confirm or esc to cancel";
         assert_eq!(codex_screen_state("• Working (5s • esc to interrupt)\n› x\n  ? for shortcuts\n"), AgentState::Working);
         assert_eq!(codex_screen_state("  Press enter to confirm or esc to cancel\n"), AgentState::Waiting);
         assert_eq!(codex_screen_state("› 1. Yes, proceed (y)\n  2. No\n"), AgentState::Waiting);
+    }
+}
+
+#[cfg(test)]
+mod tmux_tests {
+    use super::*;
+
+    /// 실제 Codex 0.174.0을 tmux(상태줄 켬)에 띄우고 `tmux attach` 출력 바이트를 캡처한 것(107x40).
+    #[test]
+    fn codex_0174_under_tmux_status_bar_is_idle() {
+        let bytes = include_bytes!("testdata/codex-0174-tmux-attach.bin");
+        let screen = crate::control::screen::render(bytes, 107, 40, 60);
+        assert!(screen.contains("0:codex*"), "상태줄이 화면에 있어야 이 시험이 의미 있음");
+        assert_eq!(codex_screen_state(&screen), AgentState::Idle);
+    }
+
+    #[test]
+    fn a_shell_after_codex_exit_is_still_unknown() {
+        let s = "› Ask Codex to do anything\n  ← for agents · ? for shortcuts\n$ ls";
+        assert_eq!(codex_screen_state(s), AgentState::Unknown);
+        assert!(!is_tmux_status_line("2024:x"));
+    }
+
+    /// 실제 앱의 s62 화면(107x38): 구분선이 칸을 꽉 채워 `contents()`가 줄을 이어 붙이던 때 Unknown이었다.
+    #[test]
+    fn full_width_rules_do_not_hide_the_prompt_line() {
+        let rule = "─".repeat(107);
+        // 구분선이 칸을 꽉 채우고, 바로 이어서 입력줄·구분선·상태줄이 자동 줄바꿈으로 그려진다.
+        let mut b = format!("\x1b[34;1H{rule}› Ask Codex to do anything").into_bytes();
+        b.extend_from_slice(format!("\x1b[36;1H{rule}GPT-6.2-Sol default · /mnt/d/dev/lmux").as_bytes());
+        b.extend_from_slice("\x1b[38;3H← for agents · ? for shortcuts".as_bytes());
+        let screen = crate::control::screen::render(&b, 107, 38, 60);
+        assert_eq!(codex_screen_state(&screen), AgentState::Idle, "{screen}");
     }
 }

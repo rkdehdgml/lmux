@@ -142,7 +142,8 @@ impl<H: Host> Control<H> {
         let snap = self.host.snapshot(&row.id);
         let (running, state, idle_sec) = match &snap {
             Some(s) if s.exit_code.is_none() => {
-                let screen = render(&s.bytes, s.cols, s.rows, 60);
+                // Claude는 훅 상태만 보므로 화면을 재생하지 않는다(재생은 링 전체를 읽어 비싸다).
+                let screen = if row.agent == Agent::Codex { render(&s.bytes, s.cols, s.rows, 60) } else { String::new() };
                 let hook = self.host.hook(&row.id);
                 (true, classify(row.agent, hook.as_ref(), &screen, s.idle_ms), s.idle_ms / 1000)
             }

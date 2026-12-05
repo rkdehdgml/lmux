@@ -58,6 +58,8 @@ pub struct Ring {
     /// 밀려난 구간에서 바뀐 DEC 개인 모드(대체 화면, 붙여넣기 괄호 등). 재생 앞에 다시 붙인다.
     // shortcut: 스크롤 영역·색상 같은 다른 터미널 상태는 복원하지 않는다. 문제가 되면 VT 상태 체크포인트로 바꾼다.
     modes: Modes,
+    /// `modes`에 링 안의 모든 줄까지 반영한 지금 상태. `push`가 새 데이터만 이어서 읽어 `mode()`가 줄 전체를 다시 훑지 않게 한다.
+    live: Modes,
 }
 
 impl Ring {
@@ -67,10 +69,12 @@ impl Ring {
             bytes: 0,
             max_lines: max_lines.max(1),
             modes: Modes::default(),
+            live: Modes::default(),
         }
     }
 
     pub fn push(&mut self, mut data: &[u8]) {
+        self.live.feed(data);
         while !data.is_empty() {
             let open = self
                 .lines
@@ -105,11 +109,7 @@ impl Ring {
 
     /// DEC 개인 모드 `n`의 지금 상태. 밀려난 구간과 링 안의 줄을 모두 반영한다.
     pub fn mode(&self, n: u16) -> bool {
-        let mut modes = self.modes.clone();
-        for line in &self.lines {
-            modes.feed(line);
-        }
-        modes.set.get(&n).copied().unwrap_or(false)
+        self.live.set.get(&n).copied().unwrap_or(false)
     }
 
     pub fn snapshot(&self) -> Vec<u8> {

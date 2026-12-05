@@ -4,6 +4,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
+import { fitHeld, onFitRelease } from "./fitGate";
 import { landFocus } from "./focus";
 import { terminalOptions } from "./fonts";
 import { clipboardAction, isImageOnlyPaste, isTerminalReply } from "./keys";
@@ -55,6 +56,7 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
     let onPaste: ((e: ClipboardEvent) => void) | undefined;
     let observer: ResizeObserver | undefined;
     let stopPrefs: (() => void) | undefined;
+    let stopRelease: (() => void) | undefined;
     let frame = 0;
     const report = (error: unknown) => {
       if (!disposed) setNotice(String(error));
@@ -83,13 +85,21 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    // 경계선을 끄는 중에는 맞추지 않는다. 놓을 때 한 번 맞춘다(fitGate).
+    const refit = () => {
+      if (!fitHeld()) fit.fit();
+    };
+    const scheduleFit = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(refit);
+    };
     stopPrefs = subscribeTerminalPrefs(() => {
       const mine = ++applySeq;
       const next = terminalOptions(getTerminalPrefs());
       void loadFont(next).then(() => {
         if (disposed || mine !== applySeq) return;
         Object.assign(term.options, next);
-        if (opened) fit.fit(); // 칸 수가 바뀌면 onResize가 셸에 알린다
+        if (opened) refit(); // 칸 수가 바뀌면 onResize가 셸에 알린다
       });
     });
     term.attachCustomKeyEventHandler((e) => {
@@ -118,7 +128,9 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
       } catch (error) {
         console.warn("WebGL을 쓸 수 없어 기본 렌더러를 씁니다", error);
       }
-      fit.fit();
+      fit.fit(); // 첫 크기는 끄는 중이어도 잰다
+      // 아래 await 사이에 경계선을 놓아도 놓치지 않도록 먼저 연결한다.
+      stopRelease = onFitRelease(scheduleFit);
       const sendSize = resizer(sessionId);
       const resize = (size: Size) =>
         sendSize(size).then(
@@ -191,12 +203,9 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
         return;
       }
       if (info.exit_code !== null) onExited?.(info.run, info.exit_code);
-      observer = new ResizeObserver(() => {
-        cancelAnimationFrame(frame);
-        frame = requestAnimationFrame(() => fit.fit());
-      });
+      observer = new ResizeObserver(scheduleFit);
       observer.observe(el);
-      fit.fit();
+      refit();
       const pane = el.closest<HTMLElement>("[data-pane]");
       if (focused.current && pane) landFocus(pane, true);
     };
@@ -207,6 +216,7 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
       stopPrefs?.();
       if (onPaste) el.removeEventListener("paste", onPaste, true);
       observer?.disconnect();
+      stopRelease?.();
       cancelAnimationFrame(frame);
       void invoke("session_detach", { id: sessionId, viewer });
       term.dispose();

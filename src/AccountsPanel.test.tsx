@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { render, screen, cleanup } from "@testing-library/react";
-import { describe, test, expect, afterEach } from "vitest";
+import { describe, test, it, expect, afterEach, vi } from "vitest";
 import AccountsPanel, { UsageCluster, formatTokens, windowTotal, rateBar, resetText, resetLeft, resetAtText, ageText } from "./AccountsPanel";
 import type { AccountSummary } from "./api";
 
@@ -205,5 +205,20 @@ describe("AccountsPanel Codex", () => {
     render(<AccountsPanel usages={[codex]} tickSecs={5} onClose={noop} onRefresh={noop} />);
     expect(screen.queryByText("5시간 사용량")).toBeNull();
     expect(screen.getByText("주간 사용량")).not.toBeNull();
+  });
+});
+
+describe("LiveUsageCluster", () => {
+  it("카운트다운을 스스로 센다(부모를 다시 그리지 않아도 줄어든다)", async () => {
+    vi.useFakeTimers();
+    const { LiveUsageCluster } = await import("./AccountsPanel");
+    const { act } = await import("@testing-library/react");
+    const { container } = render(<LiveUsageCluster usages={[]} tickAt={Date.now()} onOpen={() => {}} />);
+    expect(container.textContent).toContain("30초");
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(container.textContent).toContain("25초");
+    vi.useRealTimers();
   });
 });

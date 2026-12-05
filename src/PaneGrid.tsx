@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { holdFit, releaseFit } from "./fitGate";
 import { landFocus } from "./focus";
 import {
   type Divider,
@@ -109,6 +110,12 @@ export function PaneGrid({ view, maximized, focusTick, drag, ...props }: Props) 
   const [held, setHeld] = useState<string>();
   const [live, setLive] = useState<{ path: string; ratio: number }>();
   const holding = useRef<string>(undefined);
+  // 경계선을 끄는 동안 터미널 크기 맞추기를 멈추고 놓을 때 한 번만 맞춘다(fitGate).
+  useEffect(() => {
+    if (!held) return;
+    holdFit();
+    return releaseFit;
+  }, [held]);
   const moved = useRef<{ path: string; ratio: number }>(undefined);
   const tree = live ? resize(view.tree, live.path, live.ratio) : view.tree;
   const { panes, dividers } = geometry(tree);
@@ -139,7 +146,12 @@ export function PaneGrid({ view, maximized, focusTick, drag, ...props }: Props) 
       stop();
     };
     window.addEventListener("keydown", cancel, true);
-    return () => window.removeEventListener("keydown", cancel, true);
+    // 창 포커스를 잃으면 놓기 알림이 안 올 수 있다. 보류가 남지 않게 끌기를 취소한다.
+    window.addEventListener("blur", stop);
+    return () => {
+      window.removeEventListener("keydown", cancel, true);
+      window.removeEventListener("blur", stop);
+    };
   }, [held]);
   const size = (d: Divider) => {
     const outer = grid.current!.getBoundingClientRect();

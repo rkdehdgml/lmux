@@ -10,7 +10,7 @@ import {
   type Shell,
   type StoredState,
 } from "./api";
-import AccountsPanel, { UsageCluster } from "./AccountsPanel";
+import { LiveAccountsPanel, LiveUsageCluster } from "./AccountsPanel";
 import ChangesPanel from "./ChangesPanel";
 import SettingsPanel, { type Tab as SettingsTab } from "./SettingsPanel";
 import { Dialog } from "./Dialog";
@@ -40,7 +40,7 @@ import { NewSession } from "./NewSession";
 import { PaneGrid } from "./PaneGrid";
 import { SessionPanel } from "./SessionPanel";
 import { Sidebar, shellName } from "./Sidebar";
-import { latestOnly } from "./serial";
+import { coalesced, latestOnly } from "./serial";
 import { applyTheme } from "./theme";
 import { setTerminalPrefs } from "./terminalPrefs";
 import { useMinimized } from "./useMinimized";
@@ -101,7 +101,9 @@ export default function App() {
   const restoredRef = useRef(false);
   const minimized = useMinimized();
   const [usages, setUsages] = useState<AccountSummary[]>([]);
-  const [tickSecs, setTickSecs] = useState(30);
+  const [tickAt, setTickAt] = useState(() => Date.now());
+  // 한도 이벤트가 잦아도 조회는 한 번에 하나씩, 도는 동안의 요청은 하나로 합친다(응답 순서가 뒤바뀌지 않는다).
+  const loadUsages = useRef(coalesced((stale) => api.accountList().then((list) => stale() || setUsages(list)))).current;
   const [conflicts, setConflicts] = useState<Map<string, string[]>>(new Map());
   const [mobileActive, setMobileActive] = useState(false);
   const [pairRequest, setPairRequest] = useState<{ pairId: string; deviceName: string; code6: string } | null>(null);
@@ -220,20 +222,18 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    api.accountList().then(setUsages).catch(() => {});
+    loadUsages();
     const unlisten = listen<void>("usage-tick", () => {
-      setTickSecs(30);
-      api.accountList().then(setUsages).catch(() => {});
+      setTickAt(Date.now());
+      loadUsages();
     });
     // Claude가 새 한도를 알려 주면 바로 갱신한다.
     const unlistenRates = listen<void>("rate-limits", () => {
-      api.accountList().then(setUsages).catch(() => {});
+      loadUsages();
     });
-    const countdown = setInterval(() => setTickSecs((s) => Math.max(0, s - 1)), 1000);
     return () => {
       void unlisten.then((f) => f());
       void unlistenRates.then((f) => f());
-      clearInterval(countdown);
     };
   }, []);
 
@@ -559,7 +559,7 @@ export default function App() {
         </div>
         <div className="topbar-spacer" />
         {usages.length > 0 && (
-          <UsageCluster usages={usages} tickSecs={tickSecs} onOpen={() => setModal({ type: "accounts" })} />
+          <LiveUsageCluster usages={usages} tickAt={tickAt} onOpen={() => setModal({ type: "accounts" })} />
         )}
         <button
           className={`btn ghost icon-btn phone-btn${mobileActive ? " active" : ""}`}
@@ -706,13 +706,13 @@ export default function App() {
         />
       )}
       {modal?.type === "accounts" && (
-        <AccountsPanel
+        <LiveAccountsPanel
           usages={usages}
-          tickSecs={tickSecs}
+          tickAt={tickAt}
           onClose={close}
           onRefresh={() => {
-            setTickSecs(30);
-            api.accountList().then(setUsages).catch(() => {});
+            setTickAt(Date.now());
+            loadUsages();
           }}
         />
       )}

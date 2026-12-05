@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { AccountSummary, RateWindow, TokenCounts } from "./api";
 
 export function formatTokens(n: number): string {
@@ -265,4 +266,24 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
       </div>
     </div>
   );
+}
+
+/** 마지막 갱신 시각(`tickAt`)부터 30초 카운트다운. 초마다 다시 그리는 범위를 이 컴포넌트 안으로 가둔다(App 전체가 아니라). */
+function useTickSecs(tickAt: number): number {
+  const [, force] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => force((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, []);
+  return Math.min(30, Math.max(0, 30 - Math.floor((Date.now() - tickAt) / 1000)));
+}
+
+export function LiveUsageCluster(props: { usages: AccountSummary[]; tickAt: number; onOpen: () => void }) {
+  const { tickAt, ...rest } = props;
+  return <UsageCluster {...rest} tickSecs={useTickSecs(tickAt)} />;
+}
+
+export function LiveAccountsPanel(props: Omit<Props, "tickSecs"> & { tickAt: number }) {
+  const { tickAt, ...rest } = props;
+  return <AccountsPanel {...rest} tickSecs={useTickSecs(tickAt)} />;
 }

@@ -848,6 +848,8 @@ textarea.input {
   height: 100%;
   overflow: hidden;
 }
+/* 터미널 스크롤 막대는 숨긴다(휠 스크롤은 그대로). */
+.xterm .xterm-scrollable-element > .scrollbar { display: none }
 .term-error {
   flex: 1;
   background: var(--terminal);
