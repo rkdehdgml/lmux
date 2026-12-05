@@ -72,7 +72,7 @@ mod tests {
 - [ ] **Step 2: 테스트 실행 (실패 확인)**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo test usage -- --nocapture 2>&1
+cd C:\dev\lmux\src-tauri && cargo test usage -- --nocapture 2>&1
 ```
 Expected: FAIL (function not defined)
 
@@ -90,7 +90,7 @@ unix_ms = (days*86400 + hours*3600 + mins*60 + secs) * 1000 + frac_ms
 - [ ] **Step 4: 테스트 통과 확인**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo test usage::tests::parses -- --nocapture 2>&1
+cd C:\dev\lmux\src-tauri && cargo test usage::tests::parses -- --nocapture 2>&1
 ```
 Expected: PASS
 
@@ -140,7 +140,7 @@ fn excludes_old_entries_from_five_hour() {
 - [ ] **Step 6: 테스트 실행 (실패 확인)**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo test usage::tests::aggregates -- --nocapture 2>&1
+cd C:\dev\lmux\src-tauri && cargo test usage::tests::aggregates -- --nocapture 2>&1
 ```
 Expected: FAIL
 
@@ -158,14 +158,14 @@ usage 경로: `entry["message"]["usage"]` 우선, 없으면 `entry["usage"]`.
 - [ ] **Step 8: 테스트 통과 확인**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo test usage -- --nocapture 2>&1
+cd C:\dev\lmux\src-tauri && cargo test usage -- --nocapture 2>&1
 ```
 Expected: all PASS
 
 - [ ] **Step 9: `cargo fmt && cargo clippy -- -D warnings`**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo fmt && cargo clippy -- -D warnings 2>&1 | tail -5
+cd C:\dev\lmux\src-tauri && cargo fmt && cargo clippy -- -D warnings 2>&1 | tail -5
 ```
 Expected: no warnings
 
@@ -222,7 +222,7 @@ mod tests {
 - [ ] **Step 2: 테스트 실행 (실패 확인)**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo test account -- --nocapture 2>&1
+cd C:\dev\lmux\src-tauri && cargo test account -- --nocapture 2>&1
 ```
 Expected: FAIL
 
@@ -237,14 +237,14 @@ Expected: FAIL
 - [ ] **Step 4: 테스트 통과 확인**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo test account -- --nocapture 2>&1
+cd C:\dev\lmux\src-tauri && cargo test account -- --nocapture 2>&1
 ```
 Expected: PASS
 
 - [ ] **Step 5: `cargo fmt && cargo clippy -- -D warnings`**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo fmt && cargo clippy -- -D warnings 2>&1 | tail -5
+cd C:\dev\lmux\src-tauri && cargo fmt && cargo clippy -- -D warnings 2>&1 | tail -5
 ```
 Expected: no warnings
 
@@ -293,14 +293,14 @@ permissions 배열에 추가.
 - [ ] **Step 4: 빌드 통과 확인**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo build 2>&1 | tail -10
+cd C:\dev\lmux\src-tauri && cargo build 2>&1 | tail -10
 ```
 Expected: `Compiling lmux ...` → `Finished`
 
 - [ ] **Step 5: 전체 테스트**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo test 2>&1 | tail -10
+cd C:\dev\lmux\src-tauri && cargo test 2>&1 | tail -10
 ```
 Expected: all tests pass
 
@@ -387,7 +387,7 @@ Main.dc.html 기준:
 - [ ] **Step 5: vitest 빌드 + 타입 체크**
 
 ```
-cd C:\dev\dhkang\lmux && npm run typecheck 2>&1 | tail -10
+cd C:\dev\lmux && npm run typecheck 2>&1 | tail -10
 ```
 Expected: 오류 없음
 
@@ -431,7 +431,7 @@ test("formats small", () => expect(formatTokens(500)).toBe("500"));
 - [ ] **Step 2: 테스트 실행 (실패 확인)**
 
 ```
-cd C:\dev\dhkang\lmux && npx vitest run src/AccountsPanel.test.tsx 2>&1 | tail -10
+cd C:\dev\lmux && npx vitest run src/AccountsPanel.test.tsx 2>&1 | tail -10
 ```
 Expected: FAIL
 
@@ -442,7 +442,7 @@ export `formatTokens`, export default `AccountsPanel`.
 - [ ] **Step 4: 테스트 통과 확인**
 
 ```
-cd C:\dev\dhkang\lmux && npx vitest run src/AccountsPanel.test.tsx 2>&1 | tail -10
+cd C:\dev\lmux && npx vitest run src/AccountsPanel.test.tsx 2>&1 | tail -10
 ```
 Expected: PASS
 
@@ -453,7 +453,7 @@ Modal 타입에 `{ type: "accounts" }` 추가, 헤더 usage-cluster 클릭 시 �
 - [ ] **Step 6: 전체 vitest**
 
 ```
-cd C:\dev\dhkang\lmux && npx vitest run 2>&1 | tail -10
+cd C:\dev\lmux && npx vitest run 2>&1 | tail -10
 ```
 Expected: all pass
 
@@ -464,22 +464,22 @@ Expected: all pass
 - [ ] **Step 1: Rust 전체 빌드**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo build 2>&1 | tail -5
+cd C:\dev\lmux\src-tauri && cargo build 2>&1 | tail -5
 ```
 Expected: `Finished`
 
 - [ ] **Step 2: 전체 테스트 (Rust + TS)**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo test 2>&1 | tail -5
-cd C:\dev\dhkang\lmux && npx vitest run 2>&1 | tail -5
+cd C:\dev\lmux\src-tauri && cargo test 2>&1 | tail -5
+cd C:\dev\lmux && npx vitest run 2>&1 | tail -5
 ```
 Expected: all pass
 
 - [ ] **Step 3: dev 서버 빌드 확인**
 
 ```
-cd C:\dev\dhkang\lmux && npm run build 2>&1 | tail -5
+cd C:\dev\lmux && npm run build 2>&1 | tail -5
 ```
 Expected: build succeeded
 
@@ -502,12 +502,12 @@ Expected: build succeeded
 - [ ] **Step 3: 재검증 (빌드·테스트)**
 
 ```
-cd C:\dev\dhkang\lmux\src-tauri && cargo test 2>&1 | tail -5
-cd C:\dev\dhkang\lmux && npx vitest run 2>&1 | tail -5
+cd C:\dev\lmux\src-tauri && cargo test 2>&1 | tail -5
+cd C:\dev\lmux && npx vitest run 2>&1 | tail -5
 ```
 
 - [ ] **Step 4: 스냅샷 생성**
 
 ```powershell
-Compress-Archive -Path C:\dev\dhkang\lmux\* -DestinationPath C:\dev\dhkang\lmux\backups\stage-5.zip -Exclude @("*\node_modules\*","*\target\*","*\dist\*") -Force
+Compress-Archive -Path C:\dev\lmux\* -DestinationPath C:\dev\lmux\backups\stage-5.zip -Exclude @("*\node_modules\*","*\target\*","*\dist\*") -Force
 ```

@@ -49,7 +49,7 @@ pub(crate) fn detect_tailscale_ip() -> Option<IpAddr> {
         }
         if line.contains("IPv4")
             && let Some(raw) = line.split_once(':').map(|x| x.1) {
-            // "100.84.12.7(기본)" 형태 처리
+            // "100.100.1.2(기본)" 형태 처리
             let ip_str = raw.trim().split('(').next().unwrap_or("").trim();
             if let Ok(addr) = ip_str.parse::<IpAddr>()
                 && is_tailscale_ip(addr) {
@@ -68,7 +68,7 @@ pub(crate) fn tailscale_hostname() -> Option<String> {
         .ok()?;
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let name = json.get("Self")?.get("DNSName")?.as_str()?;
-    // "donghee-pc.tail3a9f.ts.net." — trailing dot 제거
+    // "my-pc.tail0000.ts.net." — trailing dot 제거
     Some(name.trim_end_matches('.').to_string())
 }
 

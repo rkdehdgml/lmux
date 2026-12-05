@@ -40,7 +40,7 @@
 
 - [ ] **Step 1: 기존 mobile.rs 테스트를 실행해 현재 통과 여부 확인**
 
-Run: `cd C:\dev\dhkang\lmux && cargo test -p lmux -- mobile --no-fail-fast 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && cargo test -p lmux -- mobile --no-fail-fast 2>&1 | tail -20`
 Expected: 모든 mobile 관련 테스트 PASS
 
 - [ ] **Step 2: `handle_pair_begin`에 emit 추가**
@@ -59,12 +59,12 @@ state.app_handle.emit("mobile-pair-request", serde_json::json!({
 
 - [ ] **Step 3: Rust 빌드 통과 확인**
 
-Run: `cd C:\dev\dhkang\lmux && cargo check -p lmux 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && cargo check -p lmux 2>&1 | tail -20`
 Expected: `Finished` (warning 허용, error 없음)
 
 - [ ] **Step 4: 테스트 재실행**
 
-Run: `cd C:\dev\dhkang\lmux && cargo test -p lmux -- mobile 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && cargo test -p lmux -- mobile 2>&1 | tail -20`
 Expected: PASS (새 코드는 테스트 없는 hot path라 기존 테스트 그린이면 충분)
 
 ---
@@ -110,7 +110,7 @@ test("MobileStatus serverRunning defaults false shape", () => {
 
 - [ ] **Step 2: 테스트 실행 — 실패 확인**
 
-Run: `cd C:\dev\dhkang\lmux && npx vitest run src/api.test.ts 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && npx vitest run src/api.test.ts 2>&1 | tail -20`
 Expected: FAIL (타입 없음)
 
 - [ ] **Step 3: api.ts에 타입 + invoke 래퍼 추가**
@@ -154,12 +154,12 @@ export type AccessEntry = {
 
 - [ ] **Step 4: 테스트 실행 — 통과 확인**
 
-Run: `cd C:\dev\dhkang\lmux && npx vitest run src/api.test.ts 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && npx vitest run src/api.test.ts 2>&1 | tail -20`
 Expected: PASS
 
 - [ ] **Step 5: TypeScript 타입 검사**
 
-Run: `cd C:\dev\dhkang\lmux && npx tsc --noEmit 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && npx tsc --noEmit 2>&1 | tail -20`
 Expected: 오류 없음
 
 ---
@@ -224,7 +224,7 @@ test("shows no devices message when device list empty", async () => {
 
 - [ ] **Step 2: 테스트 실행 — 실패 확인**
 
-Run: `cd C:\dev\dhkang\lmux && npx vitest run src/SetMobile.test.tsx 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && npx vitest run src/SetMobile.test.tsx 2>&1 | tail -20`
 Expected: FAIL (컴포넌트 없음)
 
 - [ ] **Step 3: SetMobile.tsx 구현**
@@ -243,12 +243,12 @@ Expected: FAIL (컴포넌트 없음)
 
 - [ ] **Step 4: 테스트 실행 — 통과 확인**
 
-Run: `cd C:\dev\dhkang\lmux && npx vitest run src/SetMobile.test.tsx 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && npx vitest run src/SetMobile.test.tsx 2>&1 | tail -20`
 Expected: PASS (3건)
 
 - [ ] **Step 5: TypeScript 검사**
 
-Run: `cd C:\dev\dhkang\lmux && npx tsc --noEmit 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && npx tsc --noEmit 2>&1 | tail -20`
 Expected: 오류 없음
 
 ---
@@ -277,7 +277,7 @@ test("mobile nav item is present", async () => {
 
 - [ ] **Step 2: 테스트 실행 — 실패 확인**
 
-Run: `cd C:\dev\dhkang\lmux && npx vitest run src/SettingsPanel.test.tsx 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && npx vitest run src/SettingsPanel.test.tsx 2>&1 | tail -20`
 Expected: FAIL
 
 - [ ] **Step 3: icons.tsx에 PhoneIcon 추가**
@@ -297,12 +297,12 @@ export function PhoneIcon() {
 
 - [ ] **Step 5: 테스트 실행 — 통과 확인**
 
-Run: `cd C:\dev\dhkang\lmux && npx vitest run src/SettingsPanel.test.tsx 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && npx vitest run src/SettingsPanel.test.tsx 2>&1 | tail -20`
 Expected: PASS
 
 - [ ] **Step 6: TypeScript 검사**
 
-Run: `cd C:\dev\dhkang\lmux && npx tsc --noEmit 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && npx tsc --noEmit 2>&1 | tail -20`
 Expected: 오류 없음
 
 ---
@@ -373,7 +373,7 @@ Dialog 컴포넌트가 `children`을 지원하는지 확인. 지원 안 하면 `
 
 - [ ] **Step 5: TypeScript 검사**
 
-Run: `cd C:\dev\dhkang\lmux && npx tsc --noEmit 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && npx tsc --noEmit 2>&1 | tail -20`
 Expected: 오류 없음
 
 ---
@@ -385,22 +385,22 @@ Expected: 오류 없음
 
 - [ ] **Step 1: 전체 단위 테스트 실행**
 
-Run: `cd C:\dev\dhkang\lmux && npx vitest run 2>&1 | tail -30`
+Run: `cd C:\dev\lmux && npx vitest run 2>&1 | tail -30`
 Expected: 모든 테스트 PASS, 실패 0건
 
 - [ ] **Step 2: Rust 빌드 (전체)**
 
-Run: `cd C:\dev\dhkang\lmux && cargo build -p lmux 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && cargo build -p lmux 2>&1 | tail -20`
 Expected: `Finished` (warning 허용, error 없음)
 
 - [ ] **Step 3: Rust 테스트 전체 실행**
 
-Run: `cd C:\dev\dhkang\lmux && cargo test -p lmux 2>&1 | tail -20`
+Run: `cd C:\dev\lmux && cargo test -p lmux 2>&1 | tail -20`
 Expected: 모든 테스트 PASS
 
 - [ ] **Step 4: Tauri 개발 빌드 확인**
 
-Run: `cd C:\dev\dhkang\lmux && npx tsc --noEmit 2>&1 | tail -10`
+Run: `cd C:\dev\lmux && npx tsc --noEmit 2>&1 | tail -10`
 Expected: 오류 없음
 
 ---

@@ -407,10 +407,10 @@ git commit -m "feat: expose SVN/Git/file-tracker commands to frontend"
 import { render, screen } from "@testing-library/react";
 import ChangesPanel from "./ChangesPanel";
 import type { Project } from "./api";
-const proj: Project = { id: "p1", name: "gov-portal", path: "C:/proj", kind: "svn", defaultShell: "pwsh", defaultAgent: "claude", identity: "" };
+const proj: Project = { id: "p1", name: "web-portal", path: "C:/proj", kind: "svn", defaultShell: "pwsh", defaultAgent: "claude", identity: "" };
 test("renders project name in header", () => {
   render(<ChangesPanel project={proj} sessions={[]} onClose={() => {}} />);
-  expect(screen.getByText("변경 사항 · gov-portal")).toBeTruthy();
+  expect(screen.getByText("변경 사항 · web-portal")).toBeTruthy();
 });
 test("shows loading state initially", () => {
   render(<ChangesPanel project={proj} sessions={[]} onClose={() => {}} />);

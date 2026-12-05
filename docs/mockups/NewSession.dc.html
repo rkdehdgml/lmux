@@ -36,19 +36,19 @@ a{color:#8DBAFF}a:hover{color:#B8D4FF}
 
 <div class="field">
 <label for="ns-proj" class="lbl">프로젝트</label>
-<select id="ns-proj" class="input"><option>gov-portal · SVN · D:\work\gov-portal</option><option>portfolio-cms · Git</option><option>batch-scripts · 폴더</option></select>
+<select id="ns-proj" class="input"><option>web-portal · SVN · D:\work\web-portal</option><option>portfolio-cms · Git</option><option>batch-scripts · 폴더</option></select>
 </div>
 
 <div class="field">
 <label for="ns-task" class="lbl">세션 이름 · 첫 지시</label>
-<input id="ns-task" class="input" value="급식 신청 화면 수정" aria-describedby="ns-task-h">
+<input id="ns-task" class="input" value="상품 주문 화면 수정" aria-describedby="ns-task-h">
 <textarea class="input" rows="2" style="resize:none" aria-label="첫 지시">신청 기간이 지나면 신청 버튼을 막고 안내 문구를 보여줘</textarea>
 <span id="ns-task-h" class="dim" style="font-size:12px">비워 두면 빈 세션으로 열려요</span>
 </div>
 
 <div class="field">
 <span class="lbl">어디서 작업할까요?</span>
-<label class="opt" style="box-shadow:inset 0 0 0 1.5px #2F6FE4;background:#172036"><input type="radio" name="where" checked style="accent-color:#6EA8FF;margin-top:3px"><span style="flex:1"><b style="font-weight:500">프로젝트 폴더에서 바로</b><br><span class="muted" style="font-size:12px">D:\work\gov-portal · 기본값</span></span></label>
+<label class="opt" style="box-shadow:inset 0 0 0 1.5px #2F6FE4;background:#172036"><input type="radio" name="where" checked style="accent-color:#6EA8FF;margin-top:3px"><span style="flex:1"><b style="font-weight:500">프로젝트 폴더에서 바로</b><br><span class="muted" style="font-size:12px">D:\work\web-portal · 기본값</span></span></label>
 <label class="opt" style="opacity:.6;cursor:not-allowed"><input type="radio" name="where" disabled style="margin-top:3px"><span style="flex:1"><b style="font-weight:500">Git 워크트리로 분리</b> <span class="badge" style="background:#1B2B22;color:#7FD8AE">Git 전용</span><br><span class="muted" style="font-size:12px">SVN 프로젝트라 쓸 수 없어요</span></span></label>
 </div>
 
@@ -75,12 +75,12 @@ a{color:#8DBAFF}a:hover{color:#B8D4FF}
 
 <div style="display:flex;align-items:flex-start;gap:10px;background:#221B0E;border-radius:10px;padding:12px 14px;font-size:12.5px;line-height:19px;color:#EBC277">
 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" style="margin-top:2px"><path d="M12 3l9 16H3z"></path><path d="M12 10v4M12 17h.01"></path></svg>
-<span>이 폴더에서 이미 "결석계 API 추가" 세션이 작업 중이에요. 같은 파일을 고치게 되면 바로 알려드려요.</span>
+<span>이 폴더에서 이미 "휴가 신청 API 추가" 세션이 작업 중이에요. 같은 파일을 고치게 되면 바로 알려드려요.</span>
 </div>
 
 </div>
 <div style="display:flex;align-items:center;gap:8px;padding:16px 24px 22px">
-<span class="dim mono" style="font-size:11.5px;flex:1">pwsh -wd D:\work\gov-portal -c claude</span>
+<span class="dim mono" style="font-size:11.5px;flex:1">pwsh -wd D:\work\web-portal -c claude</span>
 <button class="btn">취소</button>
 <button class="btn primary">세션 열기</button>
 </div>

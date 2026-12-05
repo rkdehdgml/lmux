@@ -338,7 +338,7 @@ mod tests {
         let reg = AccountRegistry {
             accounts: vec![
                 ("기본 계정".to_string(), vec![win.path().to_path_buf()], AccountKind::Claude),
-                ("WSL:Ubuntu/dhkang".to_string(), vec![wsl.path().to_path_buf()], AccountKind::Claude),
+                ("WSL:Ubuntu/user".to_string(), vec![wsl.path().to_path_buf()], AccountKind::Claude),
                 ("WSL:Ubuntu/other".to_string(), vec![other.path().to_path_buf()], AccountKind::Claude),
             ],
             built: std::time::Instant::now(),

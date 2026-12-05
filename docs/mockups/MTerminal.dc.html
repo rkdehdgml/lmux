@@ -30,8 +30,8 @@ a{color:#8DBAFF}a:hover{color:#B8D4FF}
 <header style="display:flex;align-items:center;gap:6px;padding:12px 12px 10px;background:#14171D">
 <a href="MSessions.dc.html" aria-label="세션 목록으로" style="display:flex;align-items:center;justify-content:center;width:44px;height:44px;color:#E8EAF0"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg></a>
 <div style="flex:1;min-width:0">
-<div style="font-size:15px;font-weight:500">급식 신청 화면 수정</div>
-<div style="font-size:11.5px;margin-top:2px"><span style="color:#F2B54A">● 입력 대기</span> <span class="dim">· gov-portal · PowerShell</span></div>
+<div style="font-size:15px;font-weight:500">상품 주문 화면 수정</div>
+<div style="font-size:11.5px;margin-top:2px"><span style="color:#F2B54A">● 입력 대기</span> <span class="dim">· web-portal · PowerShell</span></div>
 </div>
 <a href="MFiles.dc.html" aria-label="이 프로젝트 파일 보기" style="display:flex;align-items:center;justify-content:center;width:44px;height:44px;color:#E8EAF0"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg></a>
 </header>
@@ -43,21 +43,21 @@ a{color:#8DBAFF}a:hover{color:#B8D4FF}
 </div>
 
 <div class="tw">
-<div class="ln"><span class="tg">⏺</span> Read(.../milk/MilkApplyController.java)</div>
+<div class="ln"><span class="tg">⏺</span> Read(.../order/OrderApplyController.java)</div>
 <div class="ln td">  ⎿  Read 88 lines (ctrl+r to expand)</div>
-<div class="ln"><span class="tg">⏺</span> Update(.../jsp/milk/apply.jsp)</div>
+<div class="ln"><span class="tg">⏺</span> Update(.../jsp/order/apply.jsp)</div>
 <div class="ln td">  ⎿  Updated apply.jsp with 8 additions and 1 removal</div>
 <div class="ln"> </div>
 <div class="ln">⏺ 서버에서도 신청 기간을 확인하도록 컨트롤러를 고칠게요.</div>
 <div class="tperm">
 <div class="ln ty">Edit file</div>
 <div class="tbox">
-<div class="ln td" style="padding:0 8px">MilkApplyController.java</div>
+<div class="ln td" style="padding:0 8px">OrderApplyController.java</div>
 <div class="ln" style="padding:0 8px"><span class="td">45 </span> public ResponseEntity&lt;?&gt; apply(…) {</div>
 <div class="ln tadd" style="padding:0 8px">46 +  if (period.isClosed())</div>
 <div class="ln tadd" style="padding:0 8px">47 +    return badRequest("신청 기간이 아니에요");</div>
 </div>
-<div class="ln">Do you want to make this edit to <b style="font-weight:600">MilkApplyController.java</b>?</div>
+<div class="ln">Do you want to make this edit to <b style="font-weight:600">OrderApplyController.java</b>?</div>
 <div class="ln ty">❯ 1. Yes</div>
 <div class="ln">  2. Yes, and don't ask again this session</div>
 <div class="ln">  3. No, and tell Claude what to do differently</div>
@@ -65,7 +65,7 @@ a{color:#8DBAFF}a:hover{color:#B8D4FF}
 </div>
 
 <div style="padding:12px;background:#221B0E;display:flex;flex-direction:column;gap:8px">
-<div style="font-size:12px;color:#EBC277">⚠ 결석계 세션도 이 파일을 고쳤어요</div>
+<div style="font-size:12px;color:#EBC277">⚠ 휴가 신청 세션도 이 파일을 고쳤어요</div>
 <div style="display:flex;gap:8px">
 <button class="big" style="background:#2F6FE4;color:#fff;font-weight:500">예</button>
 <button class="big">세션 동안 허용</button>

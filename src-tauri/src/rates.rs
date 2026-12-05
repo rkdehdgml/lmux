@@ -164,7 +164,7 @@ mod tests {
         assert_eq!(key_for_shell("cmd"), "default");
         assert_eq!(key_for_shell("wsl:Ubuntu"), "wsl:Ubuntu");
         assert_eq!(key_for_account("기본 계정"), "default");
-        assert_eq!(key_for_account("WSL:Ubuntu/dhkang"), "wsl:Ubuntu");
+        assert_eq!(key_for_account("WSL:Ubuntu/user"), "wsl:Ubuntu");
     }
 
     #[test]

@@ -20,7 +20,7 @@ afterEach(() => cleanup());
 
 const proj: Project = {
   id: "p1",
-  name: "gov-portal",
+  name: "web-portal",
   path: "C:/proj",
   kind: "svn",
   defaultShell: "pwsh",
@@ -30,7 +30,7 @@ const proj: Project = {
 
 test("renders project name in header", () => {
   render(<ChangesPanel project={proj} sessions={[]} onClose={() => {}} />);
-  expect(screen.getByText("변경 사항 · gov-portal")).toBeTruthy();
+  expect(screen.getByText("변경 사항 · web-portal")).toBeTruthy();
 });
 
 test("shows loading state initially", () => {

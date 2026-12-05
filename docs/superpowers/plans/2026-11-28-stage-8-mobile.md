@@ -713,7 +713,7 @@ describe("SetMobile", () => {
   it("renders connection status section", async () => {
     const { invoke } = await import("@tauri-apps/api/core");
     (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
-      if (cmd === "mobile_status") return Promise.resolve({ ip: "100.84.12.7", port: 7420, tls_ok: true, server_running: true });
+      if (cmd === "mobile_status") return Promise.resolve({ ip: "100.100.1.2", port: 7420, tls_ok: true, server_running: true });
       if (cmd === "mobile_qr_info") return Promise.resolve({ svg: "<svg/>", url: "https://test", expires_in_secs: 272 });
       if (cmd === "mobile_get_devices") return Promise.resolve([]);
       if (cmd === "mobile_access_log") return Promise.resolve([]);

@@ -158,12 +158,12 @@ describe("UsageCluster", () => {
     });
     render(
       <UsageCluster
-        usages={[claude("기본 계정", "a@x.com"), claude("WSL:Ubuntu/dhkang", "b@x.com"), codex]}
+        usages={[claude("기본 계정", "a@x.com"), claude("WSL:Ubuntu/user", "b@x.com"), codex]}
         tickSecs={21}
         onOpen={() => {}}
       />,
     );
-    for (const s of ["기본 계정", "a@x.com", "WSL:Ubuntu/dhkang", "b@x.com", "Codex", "c@x.com"]) {
+    for (const s of ["기본 계정", "a@x.com", "WSL:Ubuntu/user", "b@x.com", "Codex", "c@x.com"]) {
       expect(screen.getByText(s)).toBeTruthy();
     }
     expect(screen.getAllByText("4시간 35분").length).toBe(2);
