@@ -15,7 +15,7 @@ const defaults: AppSettings = {
   theme: "dark", language: "ko", density: "normal",
   terminalFont: "JetBrains Mono", terminalFontSize: 13, terminalLineHeight: 1.6,
   cursorShape: "block", lineHeightMigrated: true, webgl: true, hideInactive: true, scrollbackLines: 10000,
-  preventSleep: true, minimizeToTray: true, restoreSessions: true,
+  preventSleep: true, minimizeToTray: true, restoreSessions: true, usageRefreshSecs: 30,
 };
 
 test("renders theme heading", () => {

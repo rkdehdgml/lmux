@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-claude-switch-request"
+description = "Enables the claude_switch_request command without any pre-configured scope."
+commands.allow = ["claude_switch_request"]
+
+[[permission]]
+identifier = "deny-claude-switch-request"
+description = "Denies the claude_switch_request command without any pre-configured scope."
+commands.deny = ["claude_switch_request"]

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>Lmux 시안: 화면에 띄운 세션 표시</title>
+<style>
+:root{--surface:#14171d;--surface-2:#161a21;--text:#e8eaf0;--muted:#a0a8b8;--dim:#8a93a5;--working:#6ea8ff;--done:#4cc79a}
+body{margin:0;padding:20px;background:#0e1014;color:var(--text);font:13px/1.4 "Noto Sans KR","Malgun Gothic",sans-serif}
+.cols{display:flex;gap:20px;flex-wrap:wrap}
+.side{width:270px;background:var(--surface);border-radius:12px;padding:12px}
+h3{margin:0 0 10px;font-size:13px}
+.proj{font-weight:700;margin:12px 0 6px}
+.group{border:1px solid color-mix(in srgb,var(--working) 45%,transparent);border-radius:11px;background:color-mix(in srgb,var(--working) 6%,var(--surface));padding:4px}
+.gh{padding:4px 8px;font-weight:600}.gh small{color:var(--working);margin-left:8px}
+.members{display:grid;grid-template-columns:1fr 1fr;gap:3px}
+.s{border-radius:9px;padding:7px 8px;background:var(--surface-2);display:flex;gap:6px}
+.s i{width:8px;height:8px;border-radius:50%;background:var(--done);margin-top:5px;flex:none}
+.s span{display:block;font-size:11px;color:var(--muted)}.s b{font-weight:600}
+/* 화면에 띄운 것: 테두리 + 옅은 배경. 상태 점 색은 바꾸지 않는다. */
+.shown{border:2px solid var(--c)!important;background:color-mix(in srgb,var(--c) 18%,var(--surface))!important}
+.shown .s{background:color-mix(in srgb,var(--c) 14%,var(--surface))}
+.shown .gh small{color:var(--c)}
+</style></head><body>
+<p>왼쪽은 <b>묶음</b>을 띄운 때, 오른쪽은 <b>단일 세션</b>을 띄운 때입니다. 색은 A·B·C 중에서 골라 주세요.</p>
+<div id="root"></div>
+<script>
+const s=(n,sub,cls='')=>`<div class="s ${cls}"><i></i><div><b>${n}</b><span>${sub}</span></div></div>`;
+const g=(name,shown,where)=>`<div class="group ${shown?'shown':''}"><div class="gh">${name}<small>2분할</small></div><div class="members">${s('claude','완료 · '+(where?'왼쪽':'숨김'))}${s('codex','완료 · '+(where?'오른쪽':'숨김'))}</div></div>`;
+const side=(title,grp)=>`<div class="side"><h3>${title}</h3><div class="proj">dev</div>${g('lmux 수정',grp,grp)}<div class="proj">광주학교통합</div>${g('학사정보',false,false)}<div style="margin-top:4px">${s('claude',grp?'실행 중 · 숨김':'실행 중',grp?'':'shown')}</div></div>`;
+document.getElementById('root').innerHTML=[['A. 보라','#a78bfa'],['B. 청록','#2dd4bf'],['C. 분홍','#f472b6']].map(([n,c])=>`<h2 style="font-size:15px">${n}</h2><div class="cols" style="--c:${c}">${side('묶음을 띄움',true)}${side('단일 세션을 띄움',false)}</div>`).join('');
+</script></body></html>

@@ -18,6 +18,18 @@ pub fn claude_email(config_dir: &Path) -> Option<String> {
     })
 }
 
+/// Claude에 로그인돼 있는지. `/logout`은 인증 파일에서 로그인 항목만 지우고 `.claude.json`의 이메일은 남길 수 있다.
+/// 인증 파일이 없거나 읽을 수 없으면 판단할 수 없으므로 로그인으로 본다(이메일로만 판단). 토큰 값은 읽지 않는다.
+pub fn claude_logged_in(config_dir: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Credentials {
+        #[serde(rename = "claudeAiOauth")]
+        oauth: Option<serde::de::IgnoredAny>,
+    }
+    let Ok(bytes) = std::fs::read(config_dir.join(".credentials.json")) else { return true };
+    serde_json::from_slice::<Credentials>(&bytes).map_or(true, |c| c.oauth.is_some())
+}
+
 /// Codex 로그인 이메일. `auth.json`의 `id_token`(JWT) 본문에서 `email`만 읽는다.
 pub fn codex_email(codex_dir: &Path) -> Option<String> {
     // 인증 파일에서 id_token 한 칸만 역직렬화한다(다른 토큰은 메모리에 올리지 않는다).

@@ -17,7 +17,14 @@ function pick(s: AppSettings): TerminalPrefs {
 
 export const getTerminalPrefs = () => prefs;
 
+/** 계정 사용량 갱신 주기(초). 저장한 설정을 따라 화면의 카운트다운과 선택값이 바뀐다. */
+let refreshSecs = DEFAULT_SETTINGS.usageRefreshSecs;
+
 export function setTerminalPrefs(settings: AppSettings): void {
+  if (settings.usageRefreshSecs !== refreshSecs) {
+    refreshSecs = settings.usageRefreshSecs;
+    listeners.forEach((l) => l());
+  }
   const next = pick(settings);
   if ((Object.keys(next) as (keyof TerminalPrefs)[]).every((k) => next[k] === prefs[k])) return;
   prefs = next;
@@ -28,5 +35,7 @@ export function subscribeTerminalPrefs(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
+
+export const useRefreshSecs = () => useSyncExternalStore(subscribeTerminalPrefs, () => refreshSecs);
 
 export const useTerminalPrefs = () => useSyncExternalStore(subscribeTerminalPrefs, getTerminalPrefs);

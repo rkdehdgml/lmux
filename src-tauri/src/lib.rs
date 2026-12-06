@@ -1,6 +1,8 @@
 mod account;
+mod acct_switch;
 mod agent;
 mod changes;
+mod claude_switch;
 mod codex_resume;
 mod context;
 mod control;
@@ -138,6 +140,26 @@ struct Detected {
 struct Created {
     id: String,
     state: StoredState,
+}
+
+/// 갱신할 때인지 본다. 주기가 바뀌면 바로 한 번 갱신해 화면과 타이머가 새 주기를 처음부터 센다.
+fn usage_tick_due(secs: &mut u32, now: u32, elapsed: std::time::Duration) -> bool {
+    let changed = std::mem::replace(secs, now) != now;
+    changed || elapsed >= std::time::Duration::from_secs(now.into())
+}
+
+#[cfg(test)]
+mod usage_tick_tests {
+    use std::time::Duration;
+
+    #[test]
+    fn a_changed_interval_ticks_at_once_then_counts_the_new_one() {
+        let mut secs = 30;
+        assert!(!super::usage_tick_due(&mut secs, 30, Duration::from_secs(2)));
+        assert!(super::usage_tick_due(&mut secs, 60, Duration::from_secs(2)));
+        assert!(!super::usage_tick_due(&mut secs, 60, Duration::from_secs(59)));
+        assert!(super::usage_tick_due(&mut secs, 60, Duration::from_secs(60)));
+    }
 }
 
 type Shared<'a> = State<'a, Mutex<Workspace>>;
@@ -374,6 +396,19 @@ fn start_session(
     if let Some(run) = sessions.running(&id) {
         return Ok(SessionStarted { run, os_build });
     }
+    // 계정을 바꾸는 사이에는 그 범위의 Claude 세션을 시작하지 않는다(옛·반쯤 바뀐 로그인으로 뜨는 것을 막는다).
+    let swapping_shell = lock(&workspace)?
+        .store
+        .state()
+        .sessions
+        .iter()
+        .find(|s| s.id == id && s.agent == agent::Agent::Claude)
+        .map(|s| s.shell.clone());
+    if let Some(shell) = swapping_shell
+        && app.state::<claude_switch::Pending>().is_swapping(&rates::key_for_shell(&shell))
+    {
+        return Err("Claude 계정을 바꾸는 중이에요. 잠시 뒤 다시 열어 주세요".into());
+    }
 
     // 훅 설정 파일을 만들고 토큰을 HookServer에 등록한다. 셸 세션에서도 손으로 claude를 켤 수 있어 모든 세션에 만든다.
     {
@@ -404,7 +439,7 @@ fn start_session(
         None => None,
     };
     let (mut command, typed) = match (&launch.tmux, &attached) {
-        (Some(plan), Some(_)) => (shell::wsl_socat_proxy(&plan.distro, &plan.sock)?, None),
+        (Some(plan), Some(pane)) => (shell::wsl_socat_proxy(&plan.distro, &plan.sock, Some(&pane.pane_id))?, None),
         _ => shell::command(&launch.shell, &launch.cwd, launch.startup.as_deref())?,
     };
     // 이 세션에서 lmuxctl을 부르면 누가 불렀는지 알 수 있게 한다(WSL 제외).
@@ -658,6 +693,11 @@ fn watch_codex_state(app: AppHandle, id: String, run: u64) {
         let home = std::env::var_os("CODEX_HOME")
             .map(std::path::PathBuf::from)
             .or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::Path::new(&p).join(".codex")));
+        // WSL 세션의 기록은 WSL 홈(`\\wsl$\<배포판>\home\<사용자>\.codex`)에 있다. 목록은 1분마다만 다시 만든다.
+        let distro = lock(&app.state::<Mutex<Workspace>>()).ok().and_then(|ws| {
+            ws.store.state().sessions.iter().find(|s| s.id == id).and_then(|s| s.shell.strip_prefix("wsl:").map(String::from))
+        });
+        let mut wsl_homes: (Vec<std::path::PathBuf>, Option<std::time::Instant>) = (Vec::new(), None);
         let mut tick = 0u32;
         let has_conversation = || {
             lock(&app.state::<Mutex<Workspace>>())
@@ -698,11 +738,20 @@ fn watch_codex_state(app: AppHandle, id: String, run: u64) {
                     seen
                 }
             };
-            // 컨텍스트는 대화 기록 파일에서 5초마다 읽는다(Codex는 상태줄을 Lmux에 알리지 않는다). WSL 기록은 읽지 못해 표시가 없다.
+            // 컨텍스트는 대화 기록 파일에서 5초마다 읽는다(Codex는 상태줄을 Lmux에 알리지 않는다).
             let read_ctx = if tick.is_multiple_of(5) {
                 let conversation = has_conversation();
                 used = conversation.is_some();
-                home.as_deref().zip(conversation).and_then(|(h, c)| codex_resume::context_of(h, &c))
+                if let Some(distro) = &distro
+                    && wsl_homes.1.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60))
+                {
+                    wsl_homes = (account::wsl_codex_homes(distro), Some(std::time::Instant::now()));
+                }
+                match (&distro, conversation) {
+                    (Some(_), Some(c)) => codex_resume::context_in(&wsl_homes.0, &c),
+                    (None, Some(c)) => home.as_deref().and_then(|h| codex_resume::context_of(h, &c)),
+                    _ => None,
+                }
             } else {
                 None
             };
@@ -974,11 +1023,10 @@ fn account_list(
     let reg = registry
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    reg.all_summaries(
-        usage::now_ms(),
-        utc_offset_minutes.clamp(-14 * 60, 14 * 60),
-        &limits,
-    )
+    // 지금 로그인한 계정만 보인다(로그아웃했거나 이메일을 못 읽는 계정은 뺀다).
+    let mut all = reg.all_summaries(usage::now_ms(), utc_offset_minutes.clamp(-14 * 60, 14 * 60), &limits);
+    all.retain(|a| a.email.is_some());
+    all
 }
 
 // ─────────────────────── 변경 사항 명령 ───────────────────────
@@ -1359,6 +1407,7 @@ pub fn run() {
         .manage(Arc::new(FileTracker::default()))
         .manage(AccountRegistry::new().claude_dirs())
         .manage(Mutex::new(AccountRegistry::new()))
+        .manage(claude_switch::Pending::default())
         .manage(Mutex::new(Option::<mobile::MobileServer>::None))
         .setup(|app| {
             // LMUX_DATA_DIR은 확인 스크립트가 실제 데이터와 분리할 때 쓴다.
@@ -1366,7 +1415,15 @@ pub fn run() {
                 Some(dir) => dir.into(),
                 None => app.path().app_data_dir()?,
             };
+            app.manage(claude_switch::VaultDir(dir.join("claude-accounts")));
             app.manage(Mutex::new(Workspace::open(&dir)));
+            // 예약된 계정 전환은 모든 대화가 끝나는 때를 기다려 실행한다.
+            let switch_app = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                // 한 번의 패닉으로 예약 확인이 영영 멈추지 않게 한다.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| claude_switch::tick(&switch_app)));
+            });
 
             // 절전 방지 전용 스레드: SetThreadExecutionState는 호출한 스레드에만 적용돼서
             // 임시 IPC 스레드에서 호출하면 스레드 종료 시 무효화된다.
@@ -1440,12 +1497,24 @@ pub fn run() {
                 }
             }
 
-            // 30초마다 "usage-tick" 이벤트 발송 (프론트가 account_list를 호출해 갱신)
+            // 설정한 주기마다 "usage-tick" 이벤트 발송 (프론트가 account_list를 호출해 갱신).
+            // 1초씩 자며 설정을 다시 읽어, 주기를 바꾸면 바로 반영한다.
             let tick_app = app.handle().clone();
             std::thread::spawn(move || {
+                let read = || {
+                    tick_app
+                        .try_state::<Mutex<Workspace>>()
+                        .and_then(|ws| ws.lock().ok().map(|ws| ws.store.state().settings.usage_refresh_secs))
+                };
+                let mut secs = read().unwrap_or(30);
+                let mut last = std::time::Instant::now();
                 loop {
-                    std::thread::sleep(std::time::Duration::from_secs(30));
-                    let _ = tick_app.emit("usage-tick", ());
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let now = read().unwrap_or(secs);
+                    if usage_tick_due(&mut secs, now, last.elapsed()) {
+                        last = std::time::Instant::now();
+                        let _ = tick_app.emit("usage-tick", ());
+                    }
                 }
             });
 
@@ -1514,6 +1583,10 @@ pub fn run() {
             layout_delete,
             session_approve,
             account_list,
+            claude_switch::claude_switch_list,
+            claude_switch::claude_switch_register,
+            claude_switch::claude_switch_request,
+            claude_switch::claude_switch_cancel,
             get_changes,
             get_diff,
             svn_commit_cmd,

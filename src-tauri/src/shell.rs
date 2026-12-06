@@ -305,15 +305,26 @@ pub fn command(
 }
 
 /// tmux pane 중계 소켓에 연결해 ConPTY와 이어 주는 셸 스크립트.
-pub(crate) fn socat_proxy_script(sock_path: &str) -> String {
-    format!("stty raw -echo; exec socat UNIX-CONNECT:'{sock_path}',retry=5,interval=0.2 -")
+/// `pane`(tmux pane 번호, 호출자가 검증)을 주면 연결 직전에 그 pane의 화면 모드(대체 화면·마우스 추적)를 읽어 터미널에 먼저 알린다.
+pub(crate) fn socat_proxy_script(sock_path: &str, pane: Option<&str>) -> String {
+    let modes = pane.map_or_else(String::new, |pane| {
+        format!(
+            "set -- $(tmux display-message -p -t '{pane}' '#{{alternate_on}} #{{mouse_standard_flag}} #{{mouse_button_flag}} #{{mouse_all_flag}} #{{mouse_sgr_flag}}' 2>/dev/null); \
+             [ \"$1\" = 1 ] && printf '\\033[?1049h'; [ \"$2\" = 1 ] && printf '\\033[?1000h'; [ \"$3\" = 1 ] && printf '\\033[?1002h'; \
+             [ \"$4\" = 1 ] && printf '\\033[?1003h'; [ \"$5\" = 1 ] && printf '\\033[?1006h'; "
+        )
+    });
+    format!("stty raw -echo; {modes}exec socat UNIX-CONNECT:'{sock_path}',retry=5,interval=0.2 -")
 }
 
 /// WSL tmux pane에 붙는 ConPTY 명령. 작업 폴더는 필요 없다(pane의 셸이 이미 그 폴더에 있다).
-pub fn wsl_socat_proxy(distro: &str, sock_path: &str) -> Result<CommandBuilder, String> {
+pub fn wsl_socat_proxy(distro: &str, sock_path: &str, pane: Option<&str>) -> Result<CommandBuilder, String> {
     kind(&format!("{WSL_PREFIX}{distro}"))?; // 배포판 이름 검증(`-`로 시작하는 이름 등 거절)
+    if let Some(pane) = pane {
+        crate::wsl_tmux::valid_pane_id(pane)?; // 셸 스크립트에 넣으므로 `%숫자` 꼴만 받는다
+    }
     let mut cmd = CommandBuilder::new(system32("wsl.exe"));
-    cmd.args(["-d", distro, "--exec", "sh", "-c", &socat_proxy_script(sock_path)]);
+    cmd.args(["-d", distro, "--exec", "sh", "-c", &socat_proxy_script(sock_path, pane)]);
     if let Some(home) = env_dir("USERPROFILE") {
         cmd.cwd(home);
     }
@@ -425,12 +436,30 @@ mod tests {
 
     #[test]
     fn the_relay_script_makes_the_terminal_raw_and_retries_the_connection() {
-        let script = socat_proxy_script("/tmp/lmux/p/s1.sock");
+        let script = socat_proxy_script("/tmp/lmux/p/s1.sock", None);
         // 에이전트 화면 제어 문자와 Ctrl+C가 ConPTY 쪽 줄 규율에 걸리지 않고 그대로 가야 한다.
         assert!(script.starts_with("stty raw -echo; "), "{script}");
         // listener가 막 열리는 중일 수 있어 다시 시도한다.
         assert!(script.contains("socat UNIX-CONNECT:'/tmp/lmux/p/s1.sock',retry=5,interval=0.2 -"), "{script}");
         assert!(script.contains("exec socat"), "소켓이 끊기면 ConPTY도 끝나야 한다");
+        // pane을 모르면 화면 모드를 알려 주지 않는다.
+        assert!(!script.contains("display-message"), "{script}");
+    }
+
+    #[test]
+    fn the_relay_script_tells_the_terminal_the_panes_screen_modes_before_the_stream() {
+        let script = socat_proxy_script("/tmp/lmux/p/s1.sock", Some("%7"));
+        // 중계는 새로 나오는 출력만 전달하므로, 이미 대체 화면에 들어간 TUI에 붙으면 xterm은 그 사실을 모른다.
+        // 그 상태로 TUI가 끝나면 화면이 되돌아가지 않고 TUI 잔해가 프롬프트 주변에 남는다.
+        assert!(script.contains("tmux display-message -p -t '%7'"), "{script}");
+        assert!(script.contains("#{alternate_on}"), "{script}");
+        assert!(script.contains(r"printf '\033[?1049h'"), "{script}");
+        for mode in ["1000", "1002", "1003", "1006"] {
+            assert!(script.contains(&format!(r"printf '\033[?{mode}h'")), "{mode}: {script}");
+        }
+        // 화면 모드를 알려 준 뒤에 중계를 잇는다.
+        assert!(script.find("?1049h").unwrap() < script.find("exec socat").unwrap(), "{script}");
+        assert!(script.starts_with("stty raw -echo; "), "{script}");
     }
 
     #[test]

@@ -124,6 +124,13 @@ pub struct Settings {
     pub prevent_sleep: bool,
     pub minimize_to_tray: bool,
     pub restore_sessions: bool,
+    /// 계정 사용량 갱신 주기(초). 30·60·300 중 하나.
+    #[serde(default = "default_usage_refresh_secs")]
+    pub usage_refresh_secs: u32,
+}
+
+fn default_usage_refresh_secs() -> u32 {
+    30
 }
 
 impl Settings {
@@ -147,6 +154,9 @@ impl Settings {
         } else {
             1.25
         };
+        if ![30, 60, 300].contains(&self.usage_refresh_secs) {
+            self.usage_refresh_secs = default_usage_refresh_secs();
+        }
         self
     }
 }
@@ -174,6 +184,7 @@ impl Default for Settings {
             prevent_sleep: true,
             minimize_to_tray: true,
             restore_sessions: true,
+            usage_refresh_secs: default_usage_refresh_secs(),
         }
     }
 }
@@ -965,6 +976,18 @@ mod tests {
         object.insert("usageLimitWeekly".into(), 0.into());
         let back: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(back.terminal_font_size, 13);
+    }
+
+    #[test]
+    fn usage_refresh_interval_defaults_and_only_accepts_the_offered_values() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("usageRefreshSecs");
+        let old: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(old.usage_refresh_secs, 30);
+        for (given, kept) in [(60, 60), (300, 300), (0, 30), (45, 30)] {
+            let s = Settings { usage_refresh_secs: given, ..Settings::default() };
+            assert_eq!(s.sanitized().usage_refresh_secs, kept);
+        }
     }
 
     #[test]

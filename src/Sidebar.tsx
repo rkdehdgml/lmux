@@ -175,7 +175,7 @@ export function Sidebar(props: Props) {
     const subText = hookStatusText(live) ?? statusText(runs[session.id]);
     if (editing === `s:${session.id}`) {
       return (
-        <div key={session.id} className="sess-wrap on">
+        <div key={session.id} className={`sess-wrap${shown ? " on" : ""}`}>
           <NameInput
             name={session.name}
             onSave={(name) => props.onRenameSession(session, name)}
@@ -346,7 +346,7 @@ export function Sidebar(props: Props) {
                 "group" in item ? (
                   <div
                     key={item.group.id}
-                    className={`sess-group${markClass("group", item.group.id, "drop-join")}`}
+                    className={`sess-group${item.members.some((m) => visible.includes(m.id)) ? " shown" : ""}${markClass("group", item.group.id, "drop-join")}`}
                     data-group={item.group.id}
                   >
                     <div className="sess-group-bar">

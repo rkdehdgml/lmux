@@ -57,6 +57,7 @@ function makeUsage(overrides: Partial<AccountSummary> = {}): AccountSummary {
   return {
     name: "기본 계정",
     kind: "claude" as const,
+    platforms: ["windows"],
     email: null,
     paths: ["C:\\Users\\test\\.claude"],
     rateLimits: {
@@ -163,9 +164,11 @@ describe("UsageCluster", () => {
         onOpen={() => {}}
       />,
     );
-    for (const s of ["기본 계정", "a@x.com", "WSL:Ubuntu/user", "b@x.com", "Codex", "c@x.com"]) {
+    for (const s of ["a@x.com", "b@x.com", "c@x.com"]) {
       expect(screen.getByText(s)).toBeTruthy();
     }
+    expect(screen.getAllByText("Claude").length).toBe(2);
+    expect(screen.getByText("Codex")).toBeTruthy();
     expect(screen.getAllByText("4시간 35분").length).toBe(2);
     expect(screen.getAllByText("4일 20시간").length).toBe(2);
     expect(screen.getAllByText("6일 21시간").length).toBe(1);
@@ -220,5 +223,34 @@ describe("LiveUsageCluster", () => {
     });
     expect(container.textContent).toContain("25초");
     vi.useRealTimers();
+  });
+});
+
+describe("갱신 주기", () => {
+  it("설정한 주기로 카운트다운과 선택값이 바뀐다", async () => {
+    const { LiveAccountsPanel } = await import("./AccountsPanel");
+    const { setTerminalPrefs } = await import("./terminalPrefs");
+    const { DEFAULT_SETTINGS } = await import("./api");
+    setTerminalPrefs({ ...DEFAULT_SETTINGS, usageRefreshSecs: 300 });
+    const { container } = render(<LiveAccountsPanel usages={[]} tickAt={Date.now()} onClose={() => {}} onRefresh={() => {}} />);
+    expect(container.textContent).toContain("300초 후 갱신");
+    expect((screen.getByLabelText("갱신 주기") as HTMLSelectElement).value).toBe("300");
+    setTerminalPrefs(DEFAULT_SETTINGS);
+    cleanup();
+  });
+});
+
+describe("usagesFor", () => {
+  const w = makeUsage({ name: "w", platforms: ["windows"] });
+  const l = makeUsage({ name: "l", platforms: ["wsl"] });
+  const both = makeUsage({ name: "b", platforms: ["windows", "wsl"] });
+  const names = (u: AccountSummary[]) => u.map((x) => x.name + ":" + x.platforms.join("+"));
+  test("세션이 없으면 전부, WSL만이면 WSL만, Windows만이면 Windows만, 둘 다면 둘 다", async () => {
+    const { usagesFor } = await import("./AccountsPanel");
+    const all = [w, l, both];
+    expect(usagesFor(all, []).length).toBe(3);
+    expect(names(usagesFor(all, [{ shell: "wsl:Ubuntu" }]))).toEqual(["l:wsl", "b:wsl"]);
+    expect(names(usagesFor(all, [{ shell: "powershell" }]))).toEqual(["w:windows", "b:windows"]);
+    expect(names(usagesFor(all, [{ shell: "powershell" }, { shell: "wsl:Ubuntu" }]))).toEqual(["w:windows", "l:wsl", "b:windows+wsl"]);
   });
 });

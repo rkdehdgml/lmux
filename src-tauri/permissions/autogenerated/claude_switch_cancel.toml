@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-claude-switch-cancel"
+description = "Enables the claude_switch_cancel command without any pre-configured scope."
+commands.allow = ["claude_switch_cancel"]
+
+[[permission]]
+identifier = "deny-claude-switch-cancel"
+description = "Denies the claude_switch_cancel command without any pre-configured scope."
+commands.deny = ["claude_switch_cancel"]

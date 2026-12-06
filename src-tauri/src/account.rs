@@ -13,6 +13,8 @@ pub struct AccountSummary {
     /// 로그인한 계정의 이메일. 알 수 없으면 `None`.
     pub email: Option<String>,
     pub paths: Vec<String>,
+    /// 이 계정을 쓰는 곳: `windows`·`wsl`(같은 이메일이면 합쳐 둘 다).
+    pub platforms: Vec<String>,
     pub usage: WindowUsage,
     /// 구독 한도. Claude는 statusLine으로 받은 값, Codex는 세션 기록의 마지막 값.
     #[serde(rename = "rateLimits")]
@@ -36,6 +38,24 @@ impl ClaudeDirs {
         let kept: Vec<_> = all.iter().filter(|(k, _)| !dirs.iter().any(|(n, _)| n == k)).cloned().collect();
         dirs.extend(kept);
         *all = dirs;
+    }
+
+    /// 이 계정 키의 설정 폴더(같은 키에 폴더가 여럿이면 어느 것인지 알 수 없으므로 None).
+    pub fn dir(&self, key: &str) -> Option<PathBuf> {
+        let all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut dirs = all.iter().filter(|(k, _)| k == key);
+        match (dirs.next(), dirs.next()) {
+            (Some((_, dir)), None) => Some(dir.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn keys(&self) -> Vec<String> {
+        let all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut keys: Vec<String> = all.iter().map(|(k, _)| k.clone()).collect();
+        keys.sort();
+        keys.dedup();
+        keys
     }
 
     /// 이 계정 키로 지금 로그인한 이메일.
@@ -96,7 +116,7 @@ impl AccountRegistry {
         if let Ok(profile) = std::env::var("USERPROFILE") {
             let claude_path = PathBuf::from(&profile).join(".claude");
             if claude_path.is_dir() {
-                accounts.push(("기본 계정".to_string(), vec![claude_path], AccountKind::Claude));
+                accounts.push(("Claude".to_string(), vec![claude_path], AccountKind::Claude));
             }
             let codex_path = PathBuf::from(&profile).join(".codex");
             if codex_path.is_dir() {
@@ -157,8 +177,9 @@ impl AccountRegistry {
                     AccountKind::Claude => "claude",
                     AccountKind::Codex => "codex",
                 };
+                // 로그아웃한 계정은 이메일이 남아 있어도 없는 것으로 본다(헤더에서 빠진다).
                 let email = paths.first().and_then(|p| match kind {
-                    AccountKind::Claude => identity::claude_email(p),
+                    AccountKind::Claude => identity::claude_logged_in(p).then(|| identity::claude_email(p)).flatten(),
                     AccountKind::Codex => identity::codex_email(p),
                 });
                 AccountSummary {
@@ -168,6 +189,7 @@ impl AccountRegistry {
                         .iter()
                         .map(|p| p.to_string_lossy().into_owned())
                         .collect(),
+                    platforms: vec![(if name.starts_with("WSL:") { "wsl" } else { "windows" }).to_string()],
                     usage: combined,
                     rate_limits: match kind {
                         AccountKind::Claude => rates.get(&identity_key(&key_for_account(name), email.as_deref())).cloned(),
@@ -188,6 +210,11 @@ impl AccountRegistry {
                     let first = &mut summaries[i];
                     merge_window(&mut first.usage, &summary.usage);
                     first.paths.extend(summary.paths);
+                    for p in summary.platforms {
+                        if !first.platforms.contains(&p) {
+                            first.platforms.push(p);
+                        }
+                    }
                     // 가장 최근에 받은 값(Codex는 홈마다 기록 시각이 다르다. Claude는 같은 저장값이다).
                     first.rate_limits = [first.rate_limits.take(), summary.rate_limits].into_iter().flatten().max_by_key(|r| r.updated_ms);
                 }
@@ -211,6 +238,16 @@ pub fn scan_claude_dirs() -> Vec<(String, PathBuf)> {
     let wsl = wsl_dot_dirs(&crate::shell::wsl_running_distros(), ".claude");
     dirs.extend(wsl.into_iter().map(|(name, path)| (key_for_account(&name), path)));
     dirs
+}
+
+/// 켜진 WSL 배포판의 모든 사용자 `.codex` 폴더(Windows에서 읽는 `\\wsl$` 경로).
+pub fn wsl_codex_homes(distro: &str) -> Vec<PathBuf> {
+    let mut homes: Vec<PathBuf> = wsl_dot_dirs(&[distro.to_string()], ".codex").into_iter().map(|(_, p)| p).collect();
+    let root = PathBuf::from(format!(r"\\wsl$\{distro}\root\.codex"));
+    if root.is_dir() {
+        homes.push(root);
+    }
+    homes
 }
 
 fn wsl_dot_dirs(distros: &[String], dir: &str) -> Vec<(String, PathBuf)> {
@@ -266,7 +303,7 @@ mod tests {
     fn one_account() -> (tempfile::TempDir, AccountRegistry) {
         let dir = tempfile::tempdir().unwrap();
         let reg = AccountRegistry {
-            accounts: vec![("기본 계정".to_string(), vec![dir.path().to_path_buf()], AccountKind::Claude)],
+            accounts: vec![("Claude".to_string(), vec![dir.path().to_path_buf()], AccountKind::Claude)],
             built: std::time::Instant::now(),
         };
         (dir, reg)
@@ -327,7 +364,7 @@ mod tests {
 
     #[test]
     fn the_same_login_in_two_homes_is_one_account() {
-        // PowerShell(기본 계정)과 WSL에 같은 이메일로 로그인했으면 한 계정이다: 사용량은 합치고 한도는 하나다.
+        // PowerShell(Claude)과 WSL에 같은 이메일로 로그인했으면 한 계정이다: 사용량은 합치고 한도는 하나다.
         let login = |dir: &std::path::Path, email: &str| {
             std::fs::write(dir.join(".claude.json"), format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#)).unwrap();
         };
@@ -337,7 +374,7 @@ mod tests {
         login(other.path(), "else@x.com");
         let reg = AccountRegistry {
             accounts: vec![
-                ("기본 계정".to_string(), vec![win.path().to_path_buf()], AccountKind::Claude),
+                ("Claude".to_string(), vec![win.path().to_path_buf()], AccountKind::Claude),
                 ("WSL:Ubuntu/user".to_string(), vec![wsl.path().to_path_buf()], AccountKind::Claude),
                 ("WSL:Ubuntu/other".to_string(), vec![other.path().to_path_buf()], AccountKind::Claude),
             ],
@@ -349,11 +386,25 @@ mod tests {
         let map = HashMap::from([(identity_key("default", Some("me@x.com")), limits)]);
         let shown = reg.all_summaries(now, 0, &map);
         assert_eq!(shown.len(), 2, "같은 이메일은 한 줄: {:?}", shown.iter().map(|a| &a.name).collect::<Vec<_>>());
-        assert_eq!(shown[0].name, "기본 계정");
+        assert_eq!(shown[0].name, "Claude");
         assert_eq!(shown[0].paths.len(), 2, "두 폴더의 사용량을 합친다");
+        assert_eq!(shown[0].platforms, ["windows", "wsl"], "합친 계정은 두 곳 모두");
+        assert_eq!(shown[1].platforms, ["wsl"]);
         assert_eq!(shown[0].rate_limits.as_ref().unwrap().five_hour.as_ref().unwrap().used_percentage, 32.0);
         assert_eq!(shown[1].email.as_deref(), Some("else@x.com"));
         assert!(shown[1].rate_limits.is_none(), "다른 계정에는 보이지 않는다");
+    }
+
+    #[test]
+    fn a_logged_out_claude_folder_has_no_email_even_if_the_old_one_is_left() {
+        let (dir, reg) = one_account();
+        std::fs::write(dir.path().join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"old@x.com"}}"#).unwrap();
+        let shown = |reg: &AccountRegistry| reg.all_summaries(crate::usage::now_ms(), 0, &HashMap::new())[0].email.clone();
+        assert_eq!(shown(&reg).as_deref(), Some("old@x.com"), "인증 파일이 없으면 이메일로만 판단한다");
+        std::fs::write(dir.path().join(".credentials.json"), r#"{"mcpOAuth":{}}"#).unwrap();
+        assert_eq!(shown(&reg), None, "로그인 항목이 없으면 로그아웃");
+        std::fs::write(dir.path().join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"x"}}"#).unwrap();
+        assert_eq!(shown(&reg).as_deref(), Some("old@x.com"));
     }
 
     #[test]

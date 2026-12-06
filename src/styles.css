@@ -13,6 +13,7 @@
   --waiting: #f2b54a;
   --done: #4cc79a;
   --error: #f27a82;
+  --shown: #a78bfa; /* 화면에 띄운 세션·묶음 */
   --ui: "Noto Sans KR Variable", sans-serif;
   --mono: "JetBrains Mono Variable", monospace;
   color-scheme: dark;
@@ -32,6 +33,7 @@
   --waiting: #b87200;
   --done: #1a7a4a;
   --error: #c41a2a;
+  --shown: #6d28d9;
   color-scheme: light;
 }
 
@@ -1226,6 +1228,15 @@ body.dragging * {
 .sess-wrap[data-axis="x"].drop-before::after { left: -3px; right: auto }
 .sess-wrap[data-axis="x"].drop-after::after { right: -3px; left: auto }
 .sess-no { flex: none; width: 12px; font-size: 11px; color: var(--dim); text-align: center }
+/* 화면에 띄운 단일 세션·묶음만 다른 색(docs/mockups/session-shown.dc.html). 놓을 자리 표시보다 앞에 둔다. */
+.sess-wrap.on:not(.in-group):not(.dragged):not(.drop-merge),
+.sess-group.shown {
+  box-shadow: inset 0 0 0 2px var(--shown);
+  background: color-mix(in srgb, var(--shown) 18%, var(--surface));
+}
+.sess-group.shown { border-color: transparent }
+.sess-group.shown .sess-wrap.on:not(.dragged) { background: color-mix(in srgb, var(--shown) 12%, var(--surface)) }
+.sess-group.shown .sess-group-count { color: var(--shown) }
 /* 끌어서 놓을 자리 표시 */
 /* 사이드바 빈 곳에 놓으면 묶음에서 빠진다는 표시 */
 .sidebar.drop-out { box-shadow: inset 0 0 0 2px var(--working); }
@@ -1267,6 +1278,7 @@ body.dragging * {
 .usage-acc { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: none; padding-right: 14px; border-right: 1px solid #2A303B }
 .usage-acc:nth-last-child(2) { border-right: none; padding-right: 0 }
 .usage-acc-top { display: flex; align-items: baseline; gap: 6px; font-size: 11px; white-space: nowrap }
+.usage-platform { color: var(--working); font-size: 10px; font-weight: 600 }
 .usage-email { color: #8A93A5; max-width: 170px; overflow: hidden; text-overflow: ellipsis }
 .usage-acc-rows { display: flex; align-items: center; gap: 10px; font-size: 11px; white-space: nowrap }
 .usage-win { display: inline-flex; align-items: center; gap: 4px }
@@ -1274,3 +1286,17 @@ body.dragging * {
 .usage-win .usage-mini { width: 34px }
 .usage-reset { color: #8A93A5 }
 [data-theme="light"] .usage-acc { border-right-color: #d8dae0 }
+.acc-switch { display:flex;flex-direction:column;gap:12px;border:1px solid #2A2F3A;border-radius:12px;padding:16px;margin-top:16px }
+[data-theme="light"] .acc-switch { border-color:#d8dae0 }
+.acc-switch-title { font-size:14px;margin:0 }
+.acc-switch-row { display:flex;flex-direction:column;gap:8px }
+.acc-switch-head { display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px }
+.acc-switch-actions, .acc-switch-pending { display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px }
+.acc-switch-progress { display:flex;flex-direction:column;gap:6px;font-size:12px }
+.acc-switch-bar { position:relative;height:6px;border-radius:3px;background:var(--border,#2a2f3a);overflow:hidden;flex-basis:100% }
+.acc-switch-bar.slim { height:3px }
+.acc-switch-bar i { position:absolute;top:0;bottom:0;width:35%;border-radius:3px;background:var(--shown,#8b7cf6);animation:acc-switch-slide 1.2s ease-in-out infinite }
+@keyframes acc-switch-slide { 0%{left:-35%} 100%{left:100%} }
+@media (prefers-reduced-motion: reduce) { .acc-switch-bar i { animation:none;left:0;width:100%;opacity:.6 } }
+.acc-switch-confirm { border:1px solid var(--shown);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;font-size:12px }
+.acc-switch-confirm ul { margin:0;padding-left:18px;display:flex;flex-direction:column;gap:3px }

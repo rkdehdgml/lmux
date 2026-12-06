@@ -206,10 +206,43 @@
 - D96~D99. 실제 원인: s62 unknown = `contents()`가 가로줄을 이어 붙임(D98), 사용률 튐 = 쉬는 세션의 낮은 옛 값 덮어쓰기(D97), 경계선 깨짐 = 끄는 중 프레임마다 크기 전송(D99).
 - 검증: `cargo test --lib` 424건, vitest 165건, `tsc` 통과. Codex(s62) 교차검증 1라운드, 지적 7건 반영.
 - 남은 문제: 경계선 깨짐 실제 화면 확인(사용자), 재검증 2라운드 미실시, 커밋은 사용자 지시 대기.
-- (2026-12-05 15:55 이어받기용) 설치 파일 최신 빌드 직후 사용자가 재설치·**다른 Claude 계정으로 로그인**한다. 새 세션에서 확인할 것: ①헤더 사용량(5h·7d)이 보이고 오르내리지 않는지(`coalesced` 회귀 수정 확인; `diag\rate-reports.log` 참고), ②s62류 Codex가 `lmuxctl sessions`에서 idle이고 `send`가 통과하는지, ③경계선 드래그는 사용자가 개선 확인함. 미완: Codex 재검증 2라운드(마지막 수정: `coalesced`·`fitGate`는 재검증 안 함), 커밋(사용자 지시 대기). 계정 전환 뒤 이전 계정 한도는 이메일 키가 달라 새 계정에 섞이지 않아야 한다(`rates::identity_key`).
+- (2026-12-05 15:55 이어받기용) 설치 파일 최신 빌드 직후 사용자가 재설치·**다른 Claude 계정으로 로그인**한다. 새 세션에서 확인할 것: ①헤더 사용량(5h·7d)이 보이고 오르내리지 않는지(`coalesced` 회귀 수정 확인; `diag\rate-reports.log` 참고 — 이 로그는 이후 제거됨), ②s62류 Codex가 `lmuxctl sessions`에서 idle이고 `send`가 통과하는지, ③경계선 드래그는 사용자가 개선 확인함. 미완: Codex 재검증 2라운드(마지막 수정: `coalesced`·`fitGate`는 재검증 안 함), 커밋(사용자 지시 대기). 계정 전환 뒤 이전 계정 한도는 이메일 키가 달라 새 계정에 섞이지 않아야 한다(`rates::identity_key`).
 
 ## 2026-12-05 재검증 후속
 - coalesced 30초 제한, 터미널 fit 보류 통합, 창 blur 때 끌기 취소. tsc 통과, vitest 169 통과, 설치파일 16:50 빌드.
 - Codex 3회 검증: docs/reviews/maint-2026-12-05.md (중간 2건은 이유를 적고 수정 안 함). 설치본 확인과 커밋은 남음.
 - D101 사용량 수정(Claude 시작 이메일, WSL Codex). 검증: docs/reviews/maint-2026-12-05.md. 설치본 확인·커밋 남음.
 - 임시 사용량 진단 로그 제거. 설치본(17:26)에서 재시작 직후 start 누락 없음 확인. 사용자 지시로 커밋·푸시.
+
+## 2026-12-06 남은 일 처리
+- 갱신 주기 설정 연결(D102). 바뀐 파일: `store.rs`, `lib.rs`, `api.ts`, `terminalPrefs.ts`, `AccountsPanel.tsx`(+시험), `SetPerf.tsx`, `App.tsx`, `SetLook.test.tsx`.
+- 검증: `tsc`, vitest 170, `cargo test --lib` 428(8 제외 표시) 통과. Codex(s62) 1회, `docs/reviews/maint-2026-12-05.md`.
+- 휠 어긋남은 재현을 시도하지 않았고 수정 안 함(D103). 속도 개선 폭은 측정하지 않음.
+- 안 한 것: 실제 앱 화면 확인, 설치 파일 빌드, 커밋.
+
+## 2026-12-06 계정 전환(Claude)·사용량 표시·Codex 컨텍스트
+- 한 일: D105(사용량 표시), D106(tmux 테두리), D107(Claude 계정 전환: `acct_switch.rs`, `claude_switch.rs`, `ClaudeSwitch.tsx`), D108(WSL Codex 컨텍스트).
+- 바뀐 파일: `src-tauri/src/{acct_switch,claude_switch,account,identity,wsl_tmux,codex_resume,lib}.rs`, `build.rs`, `capabilities/default.json`, `src/{ClaudeSwitch,AccountsPanel,App,api}.tsx/ts`, `styles.css`, 테스트.
+- 검증: `tsc` 오류 0, vitest 178, `cargo test --lib` 438(무시 8) 통과. 낮은 우선순위로 실행.
+- 미검증: 실제 화면, 실제 두 계정 전환, `/logout` 화면 깨짐 수정 효과, WSL Codex 컨텍스트 실표시.
+
+## 2026-12-06 오후 WSL 화면 깨짐 수정·계정 전환 재검토
+- 한 일: D109(`socat_proxy_script`가 pane 화면 모드를 먼저 알림, `shell.rs`·`wsl_tmux.rs`·`lib.rs`), D110(계정 전환 보강: `claude_switch.rs`·`acct_switch.rs`·`workspace.rs`·`ClaudeSwitch.tsx`), 사용량 카드 즉시 갱신(`App.tsx`).
+- 검증: `tsc` 0, vitest 178, `cargo test --lib` 442(무시 8) 통과. 원인은 임시 tmux+xterm 재현으로 확인(수정 전 잔해, 수정 후 정답과 동일). 참고: Lmux 세션 안에서 돌리면 `control::env` 테스트 1건이 `LMUX_SESSION_ID`를 상속받아 실패한다(환경 문제, 변수를 비우면 통과).
+- 교차검증: ecc:silent-failure-hunter 독립 검토 반영. **Codex(s62)에는 보냈으나 입력창에 걸려 제출되지 않아 이번 변경은 Codex 검토 못 함**.
+- 미검증: 실제 앱 화면(재설치 뒤), 실제 두 계정 전환.
+
+## 유지보수 · 계정 등록 결함 수정 (2026-12-06)
+- 한 일: 빈 토큰 로그인 등록·전환 거부(`acct_switch.rs usable`), 등록 알림에 이메일·범위 표시(`ClaudeSwitch.tsx`), 테스트 `an_empty_token_login_is_neither_registered_nor_switched_to` 추가. 결정 D111.
+- 검증: `cargo test --lib acct_switch` 10 통과, `ClaudeSwitch` vitest 6 통과, tsc 0. 설치본 재빌드는 위 변경 포함(설치는 사용자가 진행).
+- 남은 문제: WSL 두 계정 실제 전환·같은 대화 이어짐 미확인, Codex 계정 전환 미착수.
+
+## 유지보수 · 계정 전환 대기 해소 (2026-12-06)
+- 한 일: 훅 없는 세션의 쉬는 중 판정(`classify`, 30초), "지금 바로 전환" 추가(`claude_switch_request`의 `now`, `ClaudeSwitch.tsx`). 결정 D112.
+- 검증: `claude_switch` Rust 테스트 2 통과, `ClaudeSwitch` vitest 7 통과, tsc 0. 전체 테스트는 이번엔 돌리지 않음.
+- 남은 문제: WSL 실제 전환·같은 대화 이어짐 미확인, 사이드바 흰 점 판정 불일치, Codex 계정 전환 미착수.
+
+## 유지보수 · 계정 전환 진행 표시 (2026-12-06)
+- 한 일: 대기 막대·남은 대화 수·전환 중 막대(`ClaudeSwitch.tsx`, `styles.css`, `SwitchInfo.switching/waiting`). 결정 D113.
+- 검증: vitest ClaudeSwitch 9·AccountsPanel 26 통과, tsc 0, Rust claude_switch 2 통과. 실제 화면 확인은 재설치 뒤 사용자.
+

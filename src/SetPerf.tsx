@@ -104,7 +104,12 @@ export default function SetPerf({ settings, onChange, sessionCount = 0, runningC
         <div className="settings-card">
           <div className="settings-item">
             <span style={{ flex: 1 }}>계정 사용량</span>
-            <select className="settings-input" aria-label="사용량 주기" defaultValue="30">
+            <select
+              className="settings-input"
+              aria-label="사용량 주기"
+              value={settings.usageRefreshSecs}
+              onChange={(e) => onChange({ usageRefreshSecs: Number(e.target.value) })}
+            >
               <option value="30">30초</option>
               <option value="60">1분</option>
               <option value="300">5분</option>

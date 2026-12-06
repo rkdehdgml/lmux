@@ -53,7 +53,12 @@ pub struct TmuxCleanup {
 impl TmuxCleanup {
     /// pane을 닫고 중계 소켓을 지운다. 그 세션의 마지막 pane이면 tmux 세션도 함께 사라진다.
     pub fn run(self) {
-        let _ = wsl_tmux::remove_pane(&self.distro, &self.pane_id, &self.sock, &self.owner);
+        let _ = self.run_checked();
+    }
+
+    /// `run`과 같지만 실패를 알려 준다(계정 전환처럼 옛 프로세스가 남으면 안 되는 곳).
+    pub fn run_checked(self) -> Result<(), String> {
+        wsl_tmux::remove_pane(&self.distro, &self.pane_id, &self.sock, &self.owner)
     }
 }
 

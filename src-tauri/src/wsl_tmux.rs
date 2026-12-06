@@ -74,7 +74,7 @@ fn owned_by(output: &str, pane_id: &str, owner: &str) -> bool {
 }
 
 /// `%12` 꼴만 받는다. 명령 인수에 그대로 들어가므로 다른 글자는 거절한다.
-fn valid_pane_id(id: &str) -> Result<(), String> {
+pub(crate) fn valid_pane_id(id: &str) -> Result<(), String> {
     match id.strip_prefix('%') {
         Some(n) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => Ok(()),
         _ => Err(format!("tmux pane 번호가 올바르지 않아요: {id}")),
@@ -358,6 +358,7 @@ pub fn create_pane(distro: &str, name: &str, workdir: &str, split: SplitDir, own
             let _ = tmux(distro, &["kill-pane".into(), "-t".into(), id.clone()], None);
             return Err(e);
         }
+        let _ = tmux(distro, &border_off_args(&id), None);
         id
     };
     // 폴더로 옮기지 못하면 tmux는 오류 없이 홈이나 /에서 셸을 연다(확인한 뒤 폴더가 사라진 경우). 그 셸에는 명령을 보내지 않는다.
@@ -368,9 +369,16 @@ pub fn create_pane(distro: &str, name: &str, workdir: &str, split: SplitDir, own
     Ok(id)
 }
 
+/// 사용자의 tmux 설정(`pane-border-status top` 등)이 pane 높이를 1행 가져가면 에이전트는 창보다 한 줄 짧다고 믿고
+/// 그려서 줄 되돌리기가 어긋난다(로그아웃 뒤 화면이 겹쳐 보임). 이 창만 테두리 줄을 끈다. 실패해도 계속한다.
+fn border_off_args(pane_id: &str) -> Vec<String> {
+    ["set-option", "-w", "-t", pane_id, "pane-border-status", "off"].map(String::from).into()
+}
+
 /// pane의 입출력을 `sock`으로 중계하게 건다. 여러 번 불러도 된다(이전 중계는 교체된다).
 pub fn arm_relay(distro: &str, pane_id: &str, sock: &str) -> Result<(), String> {
     valid_pane_id(pane_id)?;
+    let _ = tmux(distro, &border_off_args(pane_id), None);
     let dir = sock.rsplit_once('/').map_or("/tmp", |(d, _)| d);
     // 이전 실행이 남긴 소켓 파일이 있으면 listener가 `Address already in use`로 실패한다.
     // fork한 listener는 pipe가 닫혀도 남는다. 이전 것을 끝낸다(`[U]`는 이 명령 줄 자신이 걸리지 않게 하는 꼴).
@@ -815,6 +823,11 @@ mod tests {
     }
 
     #[test]
+    fn the_pane_border_line_is_turned_off_for_that_window_only() {
+        assert_eq!(border_off_args("%4"), ["set-option", "-w", "-t", "%4", "pane-border-status", "off"]);
+    }
+
+    #[test]
     fn the_relay_listens_on_the_socket_and_survives_reconnects() {
         let a = pipe_args("%4", "/tmp/lmux/p/s1.sock");
         assert_eq!(&a[..4], ["pipe-pane", "-IO", "-t", "%4"]);
@@ -849,7 +862,7 @@ mod tests {
         assert_eq!(size_a, after, "다른 세션의 소유 표시로는 크기를 바꾸지 못한다");
         let size = |p: &str| tmux(distro, &["display-message", "-p", "-t", p, "#{pane_width}x#{pane_height}"].map(String::from), None).unwrap();
         assert_ne!(size(&a).trim(), size(&b).trim(), "pane마다 크기가 따로여야 한다");
-        assert!(size(&b).trim().ends_with("x19") || size(&b).trim().ends_with("x20"), "{}", size(&b));
+        assert!(size(&b).trim().ends_with("x20"), "테두리 줄이 높이를 가져가면 안 된다: {}", size(&b));
         refresh(distro, &a, &sock).unwrap();
         arm_relay(distro, &a, &sock).unwrap();
         let listeners = |sock: &str| -> usize {
@@ -893,7 +906,7 @@ mod tests {
             let pty = native_pty_system()
                 .openpty(PtySize { rows: 30, cols: 100, pixel_width: 0, pixel_height: 0 })
                 .unwrap();
-            let child = pty.slave.spawn_command(crate::shell::wsl_socat_proxy(distro, &sock).unwrap()).unwrap();
+            let child = pty.slave.spawn_command(crate::shell::wsl_socat_proxy(distro, &sock, None).unwrap()).unwrap();
             let out = std::sync::Arc::new(Mutex::new(String::new()));
             let writer = std::sync::Arc::new(Mutex::new(pty.master.take_writer().unwrap()));
             let mut reader = pty.master.try_clone_reader().unwrap();
@@ -945,6 +958,76 @@ mod tests {
         let _ = child2.kill();
         drop(pty2);
         remove_pane(distro, &pane, &sock, "s1").unwrap();
+    }
+
+    /// 이미 대체 화면에 들어간 pane에 나중에 붙어도 xterm이 그 모드를 먼저 알게 되는지(ConPTY를 거쳐 실제로 도착하는지)와,
+    /// 일반 pane에는 아무것도 덧붙이지 않는지 본다. 모드는 중계를 걸기 **전에** 켜서, 도착한 신호가 중계 출력이 아님을 보장한다.
+    #[test]
+    #[ignore = "실제 WSL Ubuntu 필요"]
+    fn real_conpty_relay_announces_the_panes_screen_modes_first() {
+        use portable_pty::{PtySize, native_pty_system};
+        let distro = "Ubuntu";
+        let id = std::process::id();
+        let name = format!("lmux-e2e-modes-{id}");
+        let attach = |pane: &str, owner: &str| {
+            let sock = format!("/tmp/lmux/e2e-modes-{id}/{owner}.sock");
+            arm_relay(distro, pane, &sock).unwrap();
+            let pty = native_pty_system().openpty(PtySize { rows: 30, cols: 100, pixel_width: 0, pixel_height: 0 }).unwrap();
+            let child = pty.slave.spawn_command(crate::shell::wsl_socat_proxy(distro, &sock, Some(pane)).unwrap()).unwrap();
+            let out = std::sync::Arc::new(Mutex::new(String::new()));
+            let writer = std::sync::Arc::new(Mutex::new(pty.master.take_writer().unwrap()));
+            let mut reader = pty.master.try_clone_reader().unwrap();
+            let (sink, reply) = (out.clone(), writer.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    if text.contains("\x1b[6n") {
+                        let _ = reply.lock().unwrap().write_all(b"\x1b[1;1R");
+                    }
+                    sink.lock().unwrap().push_str(&text);
+                }
+            });
+            (pty, child, out, sock)
+        };
+        let wait_for = |out: &std::sync::Arc<Mutex<String>>, needle: &str| {
+            for _ in 0..80 {
+                if out.lock().unwrap().contains(needle) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("{needle} 가 나타나지 않았어요: {:?}", out.lock().unwrap());
+        };
+
+        // 1) 대체 화면 + 마우스 추적을 켠 pane에 나중에 붙는다.
+        let alt = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "sa", &[]).unwrap();
+        type_command(distro, &alt, r"printf '\033[?1049h\033[?1002h\033[?1006h'").unwrap();
+        std::thread::sleep(Duration::from_millis(800)); // 중계를 걸기 전에 모드가 켜지게 한다
+        let (pty_a, mut child_a, out_a, sock_a) = attach(&alt, "sa");
+        type_command(distro, &alt, "echo MODES-$((6*7))").unwrap();
+        wait_for(&out_a, "MODES-42"); // socat이 실제로 이어졌다
+        let text = out_a.lock().unwrap().clone();
+        let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} 없음: {text:?}"));
+        assert!(at("\x1b[?1049h") < at("MODES-42"), "대체 화면 신호는 중계 출력보다 먼저 와야 한다: {text:?}");
+        assert!(text.contains("\x1b[?1002h") && text.contains("\x1b[?1006h"), "{text:?}");
+        let _ = child_a.kill();
+        drop(pty_a);
+
+        // 2) 일반 pane에는 모드 신호를 덧붙이지 않는다.
+        let plain = create_pane(distro, &name, "/tmp", SplitDir::Vertical, "sp", &[]).unwrap();
+        let (pty_p, mut child_p, out_p, sock_p) = attach(&plain, "sp");
+        type_command(distro, &plain, "echo PLAIN-$((5*5))").unwrap();
+        wait_for(&out_p, "PLAIN-25");
+        let text = out_p.lock().unwrap().clone();
+        assert!(!text.contains("\x1b[?1049h") && !text.contains("\x1b[?1002h"), "{text:?}");
+        let _ = child_p.kill();
+        drop(pty_p);
+        remove_pane(distro, &alt, &sock_a, "sa").unwrap();
+        remove_pane(distro, &plain, &sock_p, "sp").unwrap();
     }
 
     #[test]

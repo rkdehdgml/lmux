@@ -176,3 +176,11 @@ test("접힌 프로젝트는 승인 대기를 작업 중보다 먼저 점으로 
   expect(screen.getByRole("img", { name: "승인 대기 세션 있음" }).className).toContain("waiting");
   expect(container.querySelectorAll(".project-toggle .dot").length).toBe(1); // 베타는 완료뿐이라 점 없음
 });
+
+test("화면에 띄운 세션이 든 묶음 카드만 shown 표시를 받는다", () => {
+  const { container } = show({ visible: ["s1"] });
+  expect(container.querySelector('.sess-group[data-group="g1"]')!.classList.contains("shown")).toBe(true);
+  cleanup();
+  const other = show({ visible: ["s2"] });
+  expect(other.container.querySelector('.sess-group[data-group="g1"]')!.classList.contains("shown")).toBe(false);
+});

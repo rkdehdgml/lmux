@@ -10,7 +10,8 @@ import {
   type Shell,
   type StoredState,
 } from "./api";
-import { LiveAccountsPanel, LiveUsageCluster } from "./AccountsPanel";
+import { LiveAccountsPanel, LiveUsageCluster, usagesFor } from "./AccountsPanel";
+import ClaudeSwitch from "./ClaudeSwitch";
 import ChangesPanel from "./ChangesPanel";
 import SettingsPanel, { type Tab as SettingsTab } from "./SettingsPanel";
 import { Dialog } from "./Dialog";
@@ -49,7 +50,7 @@ import { useSessionDrag } from "./useSessionDrag";
 type Exit = { id: string; run: number; code: number };
 type Modal =
   | { type: "project" }
-  | { type: "session"; projectId?: string }
+  | { type: "session"; projectId?: string; inPane?: boolean }
   | { type: "delete-session"; session: SessionRecord }
   | { type: "remove-project"; project: Project }
   | { type: "layouts" }
@@ -189,6 +190,8 @@ export default function App() {
     const unlistenState = listen<void>("state-changed", () => {
       api.appState().then(({ state }) => setState(state), failed);
     });
+    // 예약한 계정 전환이 끝나거나 실패하면 결과를 알린다.
+    const unlistenSwitch = listen<string>("claude-switch-done", ({ payload }) => setNotice(payload));
     // 백엔드가 시작한 세션도 실행 중으로 보이게 실행 번호를 받는다.
     const unlistenSpawned = listen<{ id: string; run: number; os_build: number }>(
       "session-spawned",
@@ -208,6 +211,7 @@ export default function App() {
       void unlisten.then((off) => off());
       void unlistenState.then((off) => off());
       void unlistenSpawned.then((off) => off());
+      void unlistenSwitch.then((off) => off());
     };
   }, [onExited, patch]);
 
@@ -231,9 +235,14 @@ export default function App() {
     const unlistenRates = listen<void>("rate-limits", () => {
       loadUsages();
     });
+    // 계정 전환·등록 직후 사용량 카드의 계정 이름도 바로 갱신한다.
+    const unlistenSwitch = ["claude-switch-changed", "claude-switch-done"].map((ev) =>
+      listen<void>(ev, () => loadUsages()),
+    );
     return () => {
       void unlisten.then((f) => f());
       void unlistenRates.then((f) => f());
+      unlistenSwitch.forEach((p) => void p.then((f) => f()));
     };
   }, []);
 
@@ -475,6 +484,8 @@ export default function App() {
     side && drag && sideOutcome
       ? { text: describeDrop(state.groups ?? [], state.sessions, drag.session, side) ?? "", bad: "error" in sideOutcome }
       : undefined;
+  // 지금 세션이 있는 곳(Windows·WSL)의 계정만 헤더에 보인다.
+  const shownUsages = usagesFor(usages, state.sessions);
   const visible = leaves(view.tree).filter((s) => s !== null);
   const selected = leaves(view.tree)[view.focus] ?? undefined;
   // 두 칸일 때는 사이드바에 어느 쪽에 보이는지 적는다.
@@ -513,7 +524,7 @@ export default function App() {
           </p>
           <button
             className="btn primary"
-            onClick={() => setModal(none ? { type: "project" } : { type: "session" })}
+            onClick={() => setModal(none ? { type: "project" } : { type: "session", inPane: true })}
           >
             {none ? "프로젝트 추가" : "새 세션"}
           </button>
@@ -558,8 +569,8 @@ export default function App() {
           Lmux
         </div>
         <div className="topbar-spacer" />
-        {usages.length > 0 && (
-          <LiveUsageCluster usages={usages} tickAt={tickAt} onOpen={() => setModal({ type: "accounts" })} />
+        {shownUsages.length > 0 && (
+          <LiveUsageCluster usages={shownUsages} tickAt={tickAt} onOpen={() => setModal({ type: "accounts" })} />
         )}
         <button
           className={`btn ghost icon-btn phone-btn${mobileActive ? " active" : ""}`}
@@ -671,7 +682,9 @@ export default function App() {
           onCreated={({ id, state }) => {
             setState(state);
             close();
-            open(id);
+            // 분할 화면의 빈 칸에서 만들면 그 칸에, 그 밖에는 1칸 화면으로 연다.
+            if (modal.inPane) open(id);
+            else openSingle(id);
           }}
         />
       )}
@@ -707,14 +720,16 @@ export default function App() {
       )}
       {modal?.type === "accounts" && (
         <LiveAccountsPanel
-          usages={usages}
+          usages={shownUsages}
           tickAt={tickAt}
           onClose={close}
+          // 자동 갱신 주기는 백엔드가 센다. 수동 갱신은 카운트다운 기준을 바꾸지 않는다.
           onRefresh={() => {
-            setTickAt(Date.now());
             loadUsages();
           }}
-        />
+        >
+          <ClaudeSwitch onNotice={setNotice} />
+        </LiveAccountsPanel>
       )}
       {modal?.type === "changes" && (
         <ChangesPanel

@@ -98,6 +98,10 @@ pub fn context_of(codex_home: &Path, id: &str) -> Option<crate::events::Context>
         Some(crate::events::Context { used: used.min(size), size, estimated: false })
     })
 }
+/// 여러 `.codex` 폴더(같은 배포판의 사용자 여럿) 중 이 대화의 기록이 있는 곳에서 컨텍스트를 읽는다.
+pub fn context_in(homes: &[std::path::PathBuf], id: &str) -> Option<crate::events::Context> {
+    homes.iter().find_map(|h| context_of(h, id))
+}
 /// Codex 시작과 그 대화의 잠금 파일이 만들어진 시각이 이만큼 가까우면 같은 시작으로 본다.
 const BEFORE: Duration = Duration::from_secs(2);
 const AFTER: Duration = Duration::from_secs(15);
@@ -478,6 +482,19 @@ mod tests {
         bytes.extend_from_slice(&"가나다".as_bytes()[..4]);
         fs::write(&path, bytes).unwrap();
         assert_eq!(context_of(dir.path(), id).unwrap().used, 25029);
+    }
+    #[test]
+    fn context_is_found_in_whichever_home_holds_the_rollout() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let id = "0198a1b2-1111-2222-3333-444455556666";
+        let day = b.path().join("sessions/2026/12/03");
+        fs::create_dir_all(&day).unwrap();
+        let line = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":50},"model_context_window":100}}}"#;
+        fs::write(day.join(format!("rollout-2026-12-03T00-00-00-{id}.jsonl")), format!("{line}\n")).unwrap();
+        let homes = [a.path().to_path_buf(), b.path().to_path_buf()];
+        assert_eq!(context_in(&homes, id).unwrap().used, 50);
+        assert!(context_in(&homes[..1], id).is_none());
+        assert!(context_in(&[], id).is_none());
     }
     #[test]
     fn a_conversation_without_a_rollout_cannot_be_resumed() {

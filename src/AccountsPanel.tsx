@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { api } from "./api";
+import { setTerminalPrefs, useRefreshSecs } from "./terminalPrefs";
 import type { AccountSummary, RateWindow, TokenCounts } from "./api";
 
 export function formatTokens(n: number): string {
@@ -57,6 +59,23 @@ export function resetAtText(resetsAtSec: number, nowMs: number = Date.now()): st
   return `${day}${ampm} ${h12}:${String(d.getMinutes()).padStart(2, "0")}에 초기화`;
 }
 
+/** 계정 이름: 종류 이름만 쓴다(WSL 배포판·사용자 같은 위치 정보는 `platformLabel`·툴팁이 맡는다). */
+export const accountTitle = (acc: AccountSummary) => (acc.kind === "codex" ? "Codex" : "Claude");
+
+export function platformLabel(platforms: AccountSummary["platforms"]): string {
+  return platforms.map((p) => (p === "wsl" ? "WSL" : "Windows")).join(" · ");
+}
+
+/** 지금 세션이 있는 곳(Windows·WSL)의 계정만, 그 곳만 표시해서 돌려준다. 세션이 하나도 없으면 전부 보인다. */
+export function usagesFor(usages: AccountSummary[], sessions: { shell: string }[]): AccountSummary[] {
+  if (sessions.length === 0) return usages;
+  const here = new Set(sessions.map((s) => (s.shell.startsWith("wsl:") ? "wsl" : "windows")));
+  return usages.flatMap((acc) => {
+    const platforms = acc.platforms.filter((p) => here.has(p));
+    return platforms.length ? [{ ...acc, platforms }] : [];
+  });
+}
+
 /** 값을 받은 지 얼마나 됐는지. */
 export function ageText(updatedMs: number, nowMs: number): string {
   const minutes = Math.floor((nowMs - updatedMs) / 60_000);
@@ -95,7 +114,8 @@ export function UsageCluster({
         return (
           <div className="usage-acc" key={acc.name} title={acc.email ? `${acc.name} · ${acc.email}` : acc.name}>
             <div className="usage-acc-top">
-              <span className="usage-label">{acc.name}</span>
+              <span className="usage-label">{accountTitle(acc)}</span>
+              <span className="usage-platform">{platformLabel(acc.platforms)}</span>
               {acc.email && <span className="usage-email">{acc.email}</span>}
             </div>
             <div className="usage-acc-rows">
@@ -127,13 +147,27 @@ export function UsageCluster({
 }
 
 type Props = {
+  /** 카드 아래에 붙는 영역(Claude 계정 전환). */
+  children?: React.ReactNode;
   usages: AccountSummary[];
   tickSecs: number;
   onClose: () => void;
   onRefresh: () => void;
 };
 
-export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: Props) {
+/** 저장에 실패하면 선택값과 실제 주기는 이전 그대로다. */
+async function saveRefreshSecs(usageRefreshSecs: number) {
+  try {
+    const next = { ...(await api.getSettings()), usageRefreshSecs };
+    await api.saveSettings(next);
+    setTerminalPrefs(next);
+  } catch (error) {
+    console.warn("갱신 주기를 저장하지 못했어요", error);
+  }
+}
+
+export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh, children }: Props) {
+  const refreshSecs = useRefreshSecs();
   const now = new Date();
   const hh = String(now.getHours()).padStart(2, "0");
   const mm = String(now.getMinutes()).padStart(2, "0");
@@ -176,17 +210,17 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
             // Codex는 요금제에 따라 주간 한도만 준다(5시간 창 없음): 받은 창만 보이고, 받은 적이 없으면 주간만 자리 표시한다.
             const shownWindows =
               acc.kind === "codex" ? windows.filter(([label, w]) => w || (!rates && label === "주간")) : windows;
-            const avatarChar = acc.name.charAt(0);
+            const avatarChar = accountTitle(acc).charAt(0);
 
             return (
               <section className="acc-card" key={acc.name}>
                 <div className="acc-card-top">
                   <div className="acc-avatar">{avatarChar}</div>
                   <div className="acc-name-block">
-                    <h2 className="acc-name">{acc.name}</h2>
+                    <h2 className="acc-name">{accountTitle(acc)}</h2>
                     <div className="acc-sub muted">
                       {acc.email ? `${acc.email} · ` : ""}
-                      {acc.kind === "codex" ? "Codex" : "Claude Code"}
+                      {platformLabel(acc.platforms)}
                       {rates ? ` · ${ageText(rates.updatedMs, Date.now())}` : ""}
                     </div>
                   </div>
@@ -255,9 +289,16 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
           )}
         </div>
 
+        {children}
+
         <div className="accounts-footer muted">
           <span>갱신 주기</span>
-          <select className="btn accounts-interval" aria-label="갱신 주기" defaultValue="30">
+          <select
+            className="btn accounts-interval"
+            aria-label="갱신 주기"
+            value={refreshSecs}
+            onChange={(e) => void saveRefreshSecs(Number(e.target.value))}
+          >
             <option value="30">30초</option>
             <option value="60">1분</option>
             <option value="300">5분</option>
@@ -268,14 +309,15 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh }: 
   );
 }
 
-/** 마지막 갱신 시각(`tickAt`)부터 30초 카운트다운. 초마다 다시 그리는 범위를 이 컴포넌트 안으로 가둔다(App 전체가 아니라). */
+/** 마지막 갱신 시각(`tickAt`)부터 갱신 주기만큼의 카운트다운. 초마다 다시 그리는 범위를 이 컴포넌트 안으로 가둔다(App 전체가 아니라). */
 function useTickSecs(tickAt: number): number {
   const [, force] = useState(0);
+  const total = useRefreshSecs();
   useEffect(() => {
     const id = setInterval(() => force((n) => n + 1), 1000);
     return () => clearInterval(id);
   }, []);
-  return Math.min(30, Math.max(0, 30 - Math.floor((Date.now() - tickAt) / 1000)));
+  return Math.min(total, Math.max(0, total - Math.floor((Date.now() - tickAt) / 1000)));
 }
 
 export function LiveUsageCluster(props: { usages: AccountSummary[]; tickAt: number; onOpen: () => void }) {

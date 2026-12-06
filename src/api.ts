@@ -71,12 +71,25 @@ export type RateLimits = {
   /** 값을 받은 시각(ms) */
   updatedMs: number;
 };
+/** Claude 계정 전환 상태. `scope`는 "default"(Windows) 또는 "wsl:<배포판>". */
+export interface ClaudeSwitchInfo {
+  scope: string;
+  current: string | null;
+  saved: string[];
+  pending: string | null;
+  sessions: number;
+  switching: boolean;
+  waiting: number;
+}
+
 export type AccountSummary = {
   name: string;
   kind: "claude" | "codex";
   /** 로그인한 계정의 이메일(알 수 없으면 null) */
   email: string | null;
   paths: string[];
+  /** 이 계정을 쓰는 곳(같은 이메일이면 둘 다) */
+  platforms: ("windows" | "wsl")[];
   usage: WindowUsage;
   /** 이 계정으로 띄운 Claude 세션이 응답하기 전에는 null */
   rateLimits: RateLimits | null;
@@ -157,6 +170,7 @@ export interface AppSettings {
   preventSleep: boolean;
   minimizeToTray: boolean;
   restoreSessions: boolean;
+  usageRefreshSecs: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -180,6 +194,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   preventSleep: true,
   minimizeToTray: true,
   restoreSessions: true,
+  usageRefreshSecs: 30,
 };
 
 export const api = {
@@ -207,6 +222,11 @@ export const api = {
     invoke<AccountSummary[]>("account_list", {
       utcOffsetMinutes: -new Date().getTimezoneOffset(),
     }),
+  claudeSwitchList: () => invoke<ClaudeSwitchInfo[]>("claude_switch_list"),
+  claudeSwitchRegister: (scope: string) => invoke<string>("claude_switch_register", { scope }),
+  claudeSwitchRequest: (scope: string, email: string, now?: boolean) =>
+    invoke<void>("claude_switch_request", { scope, email, now }),
+  claudeSwitchCancel: (scope: string) => invoke<void>("claude_switch_cancel", { scope }),
   getChanges: (projectPath: string) =>
     invoke<ChangeSummary>("get_changes", { projectPath }),
   getDiff: (projectPath: string, filePath: string, isGit: boolean) =>
