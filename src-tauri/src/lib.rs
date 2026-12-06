@@ -14,11 +14,14 @@ mod layout;
 mod mobile;
 mod mobile_pwa;
 mod notifications;
+mod profiles;
 mod rates;
 mod ring;
 mod session;
+mod session_profile;
 mod session_worktree;
 mod shell;
+mod skills;
 mod store;
 mod usage;
 mod windows;
@@ -265,11 +268,21 @@ fn session_create(
     agent: Agent,
     custom_command: String,
     prompt: String,
+    account: Option<String>,
 ) -> Result<Created, String> {
     // 느린 git(worktree 만들기)은 작업 공간 잠금 밖에서 한다. 잠금 안에서 하면 그동안 다른 명령이 모두 멈춘다.
     let (session, repo) = {
         let mut ws = lock(&workspace)?;
-        ws.begin_session(&project_id, &name, &shell, agent, &custom_command, &prompt)?
+        let made = ws.begin_session(&project_id, &name, &shell, agent, &custom_command, &prompt)?;
+        // 개별 계정은 Claude 세션에만 지정한다. 형식이 틀리면 방금 만든 세션을 되돌린다.
+        if let Some(email) = account.as_deref().filter(|_| agent == Agent::Claude)
+            && let Err(e) = ws.store.set_session_account(&made.0.id, Some(email))
+        {
+            let _ = ws.store.remove_session(&made.0.id);
+            ws.forget(&made.0.id);
+            return Err(e);
+        }
+        made
     };
     let session = match repo {
         None => session,
@@ -431,19 +444,52 @@ fn start_session(
     let launch = lock(&workspace)?.launch(&id)?;
     hook_states.started.lock().unwrap().remove(&id);
     // 로그인 이메일은 잠금 밖에서 읽는다(WSL 경로는 느릴 수 있다).
-    let login = || login_email_now(&app, &rates::key_for_shell(&launch.shell));
+    // 개별 계정(Claude)이면 프로필을 준비하고 보관함의 로그인을 옮긴다(잠금 밖: WSL 경로는 느리다).
+    let account = lock(&workspace)?
+        .store
+        .state()
+        .sessions
+        .iter()
+        .find(|s| s.id == id && s.agent == agent::Agent::Claude)
+        .and_then(|s| s.account.clone());
+    // 프로필 준비부터 실행 등록까지 로그인 회수(`release`)와 겹치지 않게 이 잠금을 끝까지 쥔다.
+    let profile_guard = account.as_ref().map(|_| session_profile::guard());
+    // 잠금을 기다리는 사이 계정 전환이 시작됐을 수 있다: 전환 중에는 개별 계정 세션도 열지 않는다(`release`가 회수한 로그인을 다시 가져가는 것을 막는다).
+    if profile_guard.is_some() && app.state::<claude_switch::Pending>().is_swapping(&rates::key_for_shell(&launch.shell)) {
+        return Err("Claude 계정을 바꾸는 중이에요. 잠시 뒤 다시 열어 주세요".into());
+    }
+    let profile = {
+        match account {
+            Some(account) => session_profile::prepare(&app, &launch.shell, &account)?,
+            None => None,
+        }
+    };
+    if let Some(plan) = &profile
+        && !plan.warnings.is_empty()
+    {
+        let _ = app.emit("session-profile-warning", serde_json::json!({ "id": id, "warnings": plan.warnings }));
+    }
+    let account_key = profile.as_ref().map_or_else(|| rates::key_for_shell(&launch.shell), |p| p.key.clone());
+    let login = || login_email_now(&app, &account_key);
     let email_before = login();
     // WSL 세션은 tmux pane에 붙는다. tmux·socat이 없으면 예전 방식으로 띄운다.
     let attached = match &launch.tmux {
-        Some(plan) => attach_tmux(&workspace, plan)?,
+        Some(plan) => attach_tmux(&workspace, plan, profile.as_ref().map(|p| p.config_dir.as_str()))?,
         None => None,
     };
+    // tmux 없이 예전 방식으로 뜨는 WSL 세션은 환경 변수를 넣을 수 없어 개별 계정을 쓸 수 없다(다른 계정 세션이 기본 로그인으로 뜨는 사고 방지).
+    if profile.is_some() && launch.shell.starts_with("wsl:") && attached.is_none() {
+        return Err("이 WSL에는 tmux(또는 socat)가 없어 개별 계정으로 열 수 없어요. 기본 계정으로 바꿔 주세요".into());
+    }
     let (mut command, typed) = match (&launch.tmux, &attached) {
         (Some(plan), Some(pane)) => (shell::wsl_socat_proxy(&plan.distro, &plan.sock, Some(&pane.pane_id))?, None),
         _ => shell::command(&launch.shell, &launch.cwd, launch.startup.as_deref())?,
     };
     // 이 세션에서 lmuxctl을 부르면 누가 불렀는지 알 수 있게 한다(WSL 제외).
     control::env::apply(&mut command, &id, launch.shell.starts_with("wsl:"));
+    if let Some(plan) = profile.as_ref().filter(|_| !launch.shell.starts_with("wsl:")) {
+        command.env("CLAUDE_CONFIG_DIR", &plan.config_dir);
+    }
     if let Some(settings) = lock(&workspace)?.hook_settings(&id) {
         control::env::claude_hooks(&mut command, &launch.shell, &settings);
     }
@@ -484,7 +530,7 @@ fn start_session(
             run,
             name: session_name,
             email: hook_states.started.lock().unwrap().get(&id).cloned().unwrap_or(login_email),
-            account: rates::key_for_shell(&launch.shell),
+            account: account_key,
             live: None,
             context: None,
         },
@@ -547,7 +593,7 @@ fn start_lock_for(session_id: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
 /// WSL 세션을 tmux pane에 붙인다(작업 공간 잠금 밖). 저장한 pane이 살아 있으면 중계만 다시 걸고,
 /// 없으면 새로 만들어 에이전트 명령을 입력한 뒤 기록한다. tmux·socat이 없으면 `None`(예전 방식).
 /// 새 pane을 만든 뒤 어느 단계든 실패하면 이번에 만든 pane만 닫는다(재시도에서 에이전트 명령을 건너뛰지 않게).
-fn attach_tmux(workspace: &Shared<'_>, plan: &workspace::TmuxPlan) -> Result<Option<TmuxPane>, String> {
+fn attach_tmux(workspace: &Shared<'_>, plan: &workspace::TmuxPlan, config_dir: Option<&str>) -> Result<Option<TmuxPane>, String> {
     if wsl_tmux::check_tools(&plan.distro).is_err() {
         return Ok(None);
     }
@@ -573,6 +619,13 @@ fn attach_tmux(workspace: &Shared<'_>, plan: &workspace::TmuxPlan) -> Result<Opt
     if let Some(path) = settings.filter(|_| wsl_tmux::can_set_env(&plan.distro)) {
         env.push(format!("LMUX_CLAUDE_SETTINGS={}", workspace::windows_to_wsl_path(&path.to_string_lossy())));
         env.push(format!("BASH_FUNC_claude%%={}", control::env::BASH_CLAUDE));
+    }
+    if let Some(dir) = config_dir {
+        // 개별 계정: 이 pane의 claude가 프로필 폴더를 쓰게 한다. 환경 변수를 못 넣으면 기본 로그인으로 뜨므로 시작하지 않는다.
+        if !wsl_tmux::can_set_env(&plan.distro) {
+            return Err("이 WSL의 tmux가 오래돼 개별 계정으로 열 수 없어요. 기본 계정으로 바꿔 주세요".into());
+        }
+        env.push(format!("CLAUDE_CONFIG_DIR={dir}"));
     }
     wsl_tmux::forget_sizes(&plan.session_id); // 새 pane이므로 이전 pane의 크기 기록은 쓰지 않는다
     let pane = wsl_tmux::create_pane(&plan.distro, &plan.session_name, &plan.workdir, wsl_tmux::SplitDir::Vertical, &plan.owner, &env)?;
@@ -974,6 +1027,62 @@ fn session_kill(sessions: State<'_, Sessions>, id: String) {
     sessions.kill(&id);
 }
 
+/// 세션이 쓸 Claude 계정을 바꾼다(`None`은 그 위치의 기본 로그인). 도는 세션은 멈추고(WSL은 pane도 닫는다) 같은 대화의
+/// 기록을 새 계정의 설정 폴더로 복사해 `--resume`으로 이어지게 한다. 다시 여는 것은 화면이 한다.
+#[tauri::command(async)]
+fn session_set_account(app: AppHandle, id: String, account: Option<String>) -> Result<StoredState, String> {
+    let workspace: Shared<'_> = app.state();
+    let sessions: State<'_, Sessions> = app.state();
+    // 이 세션의 시작·다른 계정 변경과 겹치지 않게 **읽기 전에** 잠근다(기다린 뒤의 최신 값으로 판단한다).
+    let start_lock = start_lock_for(&id);
+    let _starting = start_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (shell, old, conversation) = {
+        let ws = lock(&workspace)?;
+        let s = ws.store.state().sessions.iter().find(|s| s.id == id).ok_or("세션이 없어요")?;
+        if s.agent != agent::Agent::Claude {
+            return Err("Claude 세션만 계정을 바꿀 수 있어요".into());
+        }
+        (s.shell.clone(), s.account.clone(), s.agent_session.clone())
+    };
+    let scope = rates::key_for_shell(&shell);
+    if app.state::<claude_switch::Pending>().is_swapping(&scope) {
+        return Err("Claude 계정을 바꾸는 중이에요. 잠시 뒤 다시 시도해 주세요".into());
+    }
+    // 현재 로그인과 같은 계정은 기본(없음)으로 본다: 프로필을 만들지 않고 지금 방식 그대로 열린다.
+    let current = app.state::<account::ClaudeDirs>().email(&scope).map(|e| e.to_lowercase());
+    let effective = |a: Option<String>| a.map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty() && Some(a) != current.as_ref());
+    let (new, old) = (effective(account), effective(old));
+    if new == old {
+        return Ok(lock(&workspace)?.store.state().clone());
+    }
+    if let Some(email) = &new {
+        let vault_dir: State<'_, claude_switch::VaultDir> = app.state();
+        if acct_switch::Vault(vault_dir.0.clone()).holder(&scope, email).is_none() {
+            return Err(format!("{email} 계정이 이 위치에 등록돼 있지 않아요. 계정·사용량에서 먼저 등록해 주세요"));
+        }
+    }
+    let (from, to) = (
+        session_profile::config_dir_of(&app, &shell, old.as_deref())?,
+        session_profile::config_dir_of(&app, &shell, new.as_deref())?,
+    );
+    // 옛 계정으로 도는 프로세스를 먼저 멈춘다(WSL은 pane까지 닫아야 새 환경으로 다시 만들어진다).
+    let pane = lock(&workspace)?.tmux_cleanup(&id);
+    sessions.kill(&id);
+    if let Some(pane) = pane {
+        pane.run_checked().map_err(|e| format!("tmux pane을 닫지 못했어요: {e}"))?;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300)); // 대화 기록의 마지막 줄이 디스크에 쓰일 시간
+    if let Some(conversation) = conversation
+        && !session_profile::copy_transcript(&from, &to, &conversation)?
+    {
+        // 원본 기록이 없으면 이어받을 수 없다: 새 대화로 시작한다.
+        let _ = lock(&workspace)?.store.clear_agent_session(&id);
+    }
+    let mut ws = lock(&workspace)?;
+    ws.store.set_session_account(&id, new.as_deref())?;
+    Ok(ws.store.state().clone())
+}
+
 #[tauri::command(async)]
 fn layout_set(workspace: Shared<'_>, tree: Node) -> Result<(), String> {
     lock(&workspace)?.store.set_layout(tree)
@@ -996,6 +1105,30 @@ fn layout_delete(workspace: Shared<'_>, id: String) -> Result<StoredState, Strin
 /// 계정 목록(WSL 홈 포함)을 다시 만드는 간격.
 const ACCOUNT_REFRESH: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// wsl.exe를 부르는 일이라 잠금 밖에서 만들고 바꿔 끼운다.
+fn rebuild_registry(registry: &Mutex<AccountRegistry>, claude_dirs: &account::ClaudeDirs) {
+    let fresh = AccountRegistry::new();
+    claude_dirs.replace(fresh.claude_dir_list());
+    *registry.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = fresh;
+}
+
+/// "지금 갱신" 단추가 자동 갱신 카운트다운을 처음부터 다시 세게 하는 신호.
+struct UsageTickReset(Arc<std::sync::atomic::AtomicBool>);
+
+/// 계정 목록을 기다리지 않고 다시 만들고, 갱신 시각과 카운트다운을 지금부터로 맞춘다.
+/// 프런트는 `usage-tick`을 받아 목록을 다시 읽는다.
+#[tauri::command(async)]
+fn account_refresh(
+    app: AppHandle,
+    registry: State<'_, Mutex<AccountRegistry>>,
+    claude_dirs: State<'_, account::ClaudeDirs>,
+    reset: State<'_, UsageTickReset>,
+) {
+    rebuild_registry(&registry, &claude_dirs);
+    reset.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = app.emit("usage-tick", ());
+}
+
 #[tauri::command(async)]
 fn account_list(
     registry: State<'_, Mutex<AccountRegistry>>,
@@ -1004,15 +1137,12 @@ fn account_list(
     utc_offset_minutes: i64,
 ) -> Vec<account::AccountSummary> {
     // 계정 목록은 주기적으로 다시 만든다: WSL이 앱보다 늦게 켜져도, 홈이 늘어도 따라간다.
-    // wsl.exe를 부르는 일이라 잠금 밖에서 만들고 바꿔 끼운다.
     let stale = registry
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .is_stale(ACCOUNT_REFRESH);
     if stale {
-        let fresh = AccountRegistry::new();
-        claude_dirs.replace(fresh.claude_dir_list());
-        *registry.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = fresh;
+        rebuild_registry(&registry, &claude_dirs);
     }
     // 한도는 복사만 하고 바로 잠금을 푼다. 로그 집계는 잠금 밖에서 한다.
     let limits = rate_store
@@ -1416,6 +1546,7 @@ pub fn run() {
                 None => app.path().app_data_dir()?,
             };
             app.manage(claude_switch::VaultDir(dir.join("claude-accounts")));
+            app.manage(skills::PromptMarker(dir.join("skill-prompt-done")));
             app.manage(Mutex::new(Workspace::open(&dir)));
             // 예약된 계정 전환은 모든 대화가 끝나는 때를 기다려 실행한다.
             let switch_app = app.handle().clone();
@@ -1500,6 +1631,8 @@ pub fn run() {
             // 설정한 주기마다 "usage-tick" 이벤트 발송 (프론트가 account_list를 호출해 갱신).
             // 1초씩 자며 설정을 다시 읽어, 주기를 바꾸면 바로 반영한다.
             let tick_app = app.handle().clone();
+            let tick_reset = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            app.manage(UsageTickReset(tick_reset.clone()));
             std::thread::spawn(move || {
                 let read = || {
                     tick_app
@@ -1511,6 +1644,11 @@ pub fn run() {
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                     let now = read().unwrap_or(secs);
+                    // 수동 갱신이 방금 신호를 보냈으면 그 시각부터 다시 센다.
+                    if tick_reset.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        last = std::time::Instant::now();
+                        continue;
+                    }
                     if usage_tick_due(&mut secs, now, last.elapsed()) {
                         last = std::time::Instant::now();
                         let _ = tick_app.emit("usage-tick", ());
@@ -1578,15 +1716,22 @@ pub fn run() {
             session_write,
             session_resize,
             session_kill,
+            session_set_account,
             layout_set,
             layout_save,
             layout_delete,
             session_approve,
             account_list,
+            account_refresh,
             claude_switch::claude_switch_list,
             claude_switch::claude_switch_register,
             claude_switch::claude_switch_request,
             claude_switch::claude_switch_cancel,
+            skills::skill_status,
+            skills::skill_install,
+            skills::skill_uninstall,
+            skills::skill_prompt_pending,
+            skills::skill_prompt_done,
             get_changes,
             get_diff,
             svn_commit_cmd,
@@ -1677,7 +1822,7 @@ fn handle_start(app: &AppHandle, states: &HookStates, ev: &SessionEvent) {
         let workspace: Shared<'_> = app.state();
         let ws = lock(&workspace).ok()?;
         let session = ws.store.state().sessions.iter().find(|s| s.id == ev.session)?;
-        Some(rates::key_for_shell(&session.shell))
+        Some(session_profile::effective_key(app, &session.shell, session.account.as_deref()))
     });
     let Some(account) = account else { return };
     let email = login_email_now(app, &account);

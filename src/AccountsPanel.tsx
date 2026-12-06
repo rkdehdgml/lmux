@@ -152,7 +152,10 @@ type Props = {
   usages: AccountSummary[];
   tickSecs: number;
   onClose: () => void;
-  onRefresh: () => void;
+  /** 끝날 때까지 단추에 "갱신 중…"을 보인다. */
+  onRefresh: () => void | Promise<void>;
+  /** 마지막 갱신 시각(ms). 없으면 지금. */
+  tickAt?: number;
 };
 
 /** 저장에 실패하면 선택값과 실제 주기는 이전 그대로다. */
@@ -166,9 +169,18 @@ async function saveRefreshSecs(usageRefreshSecs: number) {
   }
 }
 
-export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh, children }: Props) {
+export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh, tickAt, children }: Props) {
   const refreshSecs = useRefreshSecs();
-  const now = new Date();
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+  const now = new Date(tickAt ?? Date.now());
   const hh = String(now.getHours()).padStart(2, "0");
   const mm = String(now.getMinutes()).padStart(2, "0");
   const ss = String(now.getSeconds()).padStart(2, "0");
@@ -186,12 +198,12 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh, ch
           <span className="accounts-tick mono muted">
             마지막 갱신 {hh}:{mm}:{ss} · {tickSecs}초 후 갱신
           </span>
-          <button className="btn" onClick={onRefresh} aria-label="지금 갱신">
+          <button className="btn" onClick={refresh} disabled={refreshing} aria-label="지금 갱신">
             <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M20 11a8 8 0 1 0-2.3 5.7" />
               <path d="M20 4v7h-7" />
             </svg>
-            지금 갱신
+            {refreshing ? "갱신 중…" : "지금 갱신"}
           </button>
           <button className="btn accounts-close" onClick={onClose} aria-label="닫기">
             <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -327,5 +339,5 @@ export function LiveUsageCluster(props: { usages: AccountSummary[]; tickAt: numb
 
 export function LiveAccountsPanel(props: Omit<Props, "tickSecs"> & { tickAt: number }) {
   const { tickAt, ...rest } = props;
-  return <AccountsPanel {...rest} tickSecs={useTickSecs(tickAt)} />;
+  return <AccountsPanel {...rest} tickAt={tickAt} tickSecs={useTickSecs(tickAt)} />;
 }

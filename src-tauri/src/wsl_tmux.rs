@@ -247,7 +247,7 @@ fn paste_buffer_args(buffer: &str, pane_id: &str) -> Vec<String> {
 }
 
 /// `wsl.exe -d <배포판> --exec <program> <args…>`를 창 없이 실행하고 표준 출력을 돌려준다.
-fn exec(distro: &str, program: &str, args: &[String], input: Option<&[u8]>) -> Result<String, String> {
+pub(crate) fn exec(distro: &str, program: &str, args: &[String], input: Option<&[u8]>) -> Result<String, String> {
     let mut command = Command::new(crate::shell::system32("wsl.exe"));
     command
         .args(["-d", distro, "--exec", program])
@@ -471,6 +471,20 @@ pub fn pane_alive(distro: &str, pane_id: &str, owner: &str) -> bool {
             None,
         )
         .is_ok_and(|out| owned_by(&out, pane_id, owner))
+}
+
+/// `pane_alive`와 같지만 tmux가 답하지 못한 경우(시간 초과 등)를 "없음"으로 단정하지 않고 오류로 알린다.
+/// 안전이 걸린 판단(살아 있는 Claude의 로그인을 회수해도 되는가)에 쓴다.
+pub fn pane_state(distro: &str, pane_id: &str, owner: &str) -> Result<bool, String> {
+    if valid_pane_id(pane_id).is_err() || !valid_owner(owner) {
+        return Ok(false);
+    }
+    let args = ["display-message", "-p", "-t", pane_id, "#{pane_id} #{pane_dead} #{@lmux}"].map(String::from);
+    match tmux(distro, &args, None) {
+        Ok(out) => Ok(owned_by(&out, pane_id, owner)),
+        Err(e) if e.contains("can't find") || e.contains("no server running") || e.contains("no current") => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// pane을 닫고 중계 소켓을 지운다. 그 세션의 마지막 pane이면 tmux 세션도 사라진다.

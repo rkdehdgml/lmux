@@ -26,6 +26,8 @@ export type SessionRecord = {
   worktreePath?: string | null;
   /** WSL 세션이 매달린 tmux pane. 없으면 tmux 없이 도는 세션이다. */
   tmuxPaneId?: string | null;
+  /** 이 세션만 쓰는 Claude 계정(로그인 이메일, 소문자). 없으면 그 위치의 기본 로그인. */
+  account?: string | null;
 };
 
 /** 사이드바에서 묶은 세션들. 묶음을 열면 묶인 개수만큼 화면이 나뉜다. */
@@ -52,6 +54,7 @@ export type NewSession = {
   agent: Agent;
   customCommand: string;
   prompt: string;
+  account?: string;
 };
 
 export const AGENTS: { id: Agent; name: string }[] = [
@@ -80,6 +83,14 @@ export interface ClaudeSwitchInfo {
   sessions: number;
   switching: boolean;
   waiting: number;
+}
+
+export interface SkillInfo {
+  scope: string;
+  /** missing 없음 · same 설치됨 · different 같은 이름의 다른 내용. 읽지 못하면 null */
+  state: "missing" | "same" | "different" | null;
+  path: string;
+  error: string | null;
 }
 
 export type AccountSummary = {
@@ -204,6 +215,8 @@ export const api = {
   addProject: (project: NewProject) => invoke<Created>("project_add", project),
   removeProject: (id: string) => invoke<StoredState>("project_remove", { id }),
   createSession: (session: NewSession) => invoke<Created>("session_create", session),
+  sessionSetAccount: (id: string, account: string | null) =>
+    invoke<StoredState>("session_set_account", { id, account }),
   deleteSession: (id: string) => invoke<StoredState>("session_delete", { id }),
   renameProject: (id: string, name: string) => invoke<StoredState>("project_rename", { id, name }),
   setProjectWorktree: (id: string, enabled: boolean) =>
@@ -222,11 +235,17 @@ export const api = {
     invoke<AccountSummary[]>("account_list", {
       utcOffsetMinutes: -new Date().getTimezoneOffset(),
     }),
+  accountRefresh: () => invoke<void>("account_refresh"),
   claudeSwitchList: () => invoke<ClaudeSwitchInfo[]>("claude_switch_list"),
   claudeSwitchRegister: (scope: string) => invoke<string>("claude_switch_register", { scope }),
   claudeSwitchRequest: (scope: string, email: string, now?: boolean) =>
     invoke<void>("claude_switch_request", { scope, email, now }),
   claudeSwitchCancel: (scope: string) => invoke<void>("claude_switch_cancel", { scope }),
+  skillStatus: () => invoke<SkillInfo[]>("skill_status"),
+  skillInstall: (scope: string, overwrite?: boolean) => invoke<void>("skill_install", { scope, overwrite }),
+  skillUninstall: (scope: string) => invoke<void>("skill_uninstall", { scope }),
+  skillPromptPending: () => invoke<boolean>("skill_prompt_pending"),
+  skillPromptDone: () => invoke<void>("skill_prompt_done"),
   getChanges: (projectPath: string) =>
     invoke<ChangeSummary>("get_changes", { projectPath }),
   getDiff: (projectPath: string, filePath: string, isGit: boolean) =>

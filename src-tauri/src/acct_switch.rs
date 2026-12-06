@@ -32,11 +32,11 @@ pub fn all_idle(states: &[Idle]) -> bool {
 }
 
 /// 파일·폴더 이름: 바이트를 16진수로 쓴다(서로 다른 이메일·범위가 같은 이름이 되거나 `..`가 통과하는 일이 없다).
-fn sanitize(s: &str) -> String {
+pub(crate) fn sanitize(s: &str) -> String {
     s.to_lowercase().bytes().map(|b| format!("{b:02x}")).collect()
 }
 
-fn read_json(path: &Path) -> Result<Value, String> {
+pub(crate) fn read_json(path: &Path) -> Result<Value, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{} 읽기 실패: {e}", file_name(path)))?;
     serde_json::from_slice(&bytes).map_err(|_| format!("{} 형식 오류", file_name(path)))
 }
@@ -46,7 +46,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// 임시 파일에 쓴 뒤 바꿔 끼운다(쓰다 끊겨도 원본이 깨지지 않게).
-fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+pub(crate) fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("lmux-tmp-{}-{seq}", std::process::id()));
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
@@ -95,6 +95,15 @@ fn current_login(config_dir: &Path) -> Result<Login, String> {
     Ok(Login { email, oauth, account })
 }
 
+/// 계정 로그인을 최신으로 쥔 곳.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Holder {
+    Vault,
+    Profile,
+}
+
+pub const IN_USE: &str = "이 계정은 개별 세션이 쓰고 있어요. 그 세션을 닫거나 기본 계정으로 옮긴 뒤 다시 시도해 주세요";
+
 /// 계정 보관소(`<데이터 폴더>/claude-accounts`).
 pub struct Vault(pub PathBuf);
 
@@ -114,13 +123,125 @@ impl Vault {
         m.insert("email".into(), login.email.clone().into());
         m.insert("oauth".into(), login.oauth.clone());
         m.insert("account".into(), login.account.clone());
+        m.insert("holder".into(), "vault".into());
         write_json(&self.file(scope, &login.email), &Value::Object(m))
+    }
+
+    /// 보관함 항목의 보관 위치(항목이 없으면 None, `holder`가 없으면 보관함).
+    pub fn holder(&self, scope: &str, email: &str) -> Option<Holder> {
+        let e = read_json(&self.file(scope, &email.to_lowercase())).ok()?;
+        Some(if e["holder"].as_str() == Some("profile") { Holder::Profile } else { Holder::Vault })
+    }
+
+    /// 이 범위에서 프로필이 로그인을 쥐고 있는 계정 이메일(정렬).
+    pub fn profile_holds(&self, scope: &str) -> Vec<String> {
+        self.list(scope).into_iter().filter(|e| self.holder(scope, e) == Some(Holder::Profile)).collect()
+    }
+
+    fn set_holder(&self, scope: &str, email: &str, h: &str) -> Result<(), String> {
+        let path = self.file(scope, email);
+        let mut e = read_json(&path)?;
+        e.as_object_mut().ok_or("보관 항목 형식 오류")?.insert("holder".into(), h.into());
+        write_json(&path, &e)
+    }
+
+    /// 보관함 로그인을 프로필 폴더로 옮기고 `holder = profile`로 표시한다(이미 profile이면 그대로 둔다).
+    /// 실패하면 프로필 쪽을 이전 상태로 되돌린다.
+    pub fn move_to_profile(&self, scope: &str, email: &str, profile_dir: &Path) -> Result<(), String> {
+        let _one_at_a_time = exclusive();
+        let email = email.to_lowercase();
+        let entry = read_json(&self.file(scope, &email)).map_err(|_| "보관된 계정이 아니에요".to_string())?;
+        let was_profile = entry["holder"].as_str() == Some("profile");
+        let (oauth, account) = (entry["oauth"].clone(), entry["account"].clone());
+        std::fs::create_dir_all(profile_dir).map_err(|e| format!("프로필 폴더를 만들지 못했어요: {e}"))?;
+        let (cp, jp) = (profile_dir.join(".credentials.json"), profile_dir.join(".claude.json"));
+        // 쓰기 전에 읽어 둔다: 원본 바이트(되돌리기용)와 파싱 결과(없으면 새로 만듦, 깨졌으면 멈춤).
+        let load = |p: &Path| -> Result<(Option<Vec<u8>>, Value), String> {
+            if !p.try_exists().map_err(|e| format!("{} 확인 실패: {e}", file_name(p)))? {
+                return Ok((None, Value::Object(Map::new())));
+            }
+            let raw = std::fs::read(p).map_err(|e| format!("{} 읽기 실패: {e}", file_name(p)))?;
+            let v = serde_json::from_slice(&raw).map_err(|_| format!("{} 형식 오류", file_name(p)))?;
+            Ok((Some(raw), v))
+        };
+        let ((craw, mut creds), (jraw, mut cj)) = (load(&cp)?, load(&jp)?);
+        // 이미 프로필이 쥐고 있으면 그 로그인이 최신이다(방금 읽은 값으로 한 번만 판단한다). 읽기·해석이 실패했으면 위 `load`가 이미 멈췄다.
+        // 프로필에 쓸 수 있는 로그인이 없을 때만(회수 도중 멈춤 등) 보관함 사본으로 다시 채운다.
+        if was_profile && usable(&creds["claudeAiOauth"]) {
+            return Ok(());
+        }
+        if !usable(&oauth) || !account.is_object() {
+            return Err("보관된 계정 정보가 손상됐어요. 다시 등록해 주세요".into());
+        }
+        creds.as_object_mut().ok_or("프로필 인증 파일 형식 오류")?.insert("claudeAiOauth".into(), oauth);
+        cj.as_object_mut().ok_or("프로필 .claude.json 형식 오류")?.insert("oauthAccount".into(), account);
+        let restore = |p: &Path, raw: &Option<Vec<u8>>| match raw {
+            Some(b) => { let _ = std::fs::write(p, b); }
+            None => { let _ = std::fs::remove_file(p); }
+        };
+        let r = write_json(&cp, &creds)
+            .and_then(|()| write_json(&jp, &cj))
+            .and_then(|()| self.set_holder(scope, &email, "profile"));
+        if r.is_err() {
+            restore(&cp, &craw);
+            restore(&jp, &jraw);
+        }
+        r
+    }
+
+    /// 프로필의 로그인을 보관함으로 되돌리고 프로필에서 지운다(같은 로그인이 두 곳에 남지 않게).
+    /// 프로필 로그인이 없거나 다른 계정이면 보관함 복사본을 그대로 쓰고 `holder`만 vault로 한다(성공).
+    pub fn reclaim_from_profile(&self, scope: &str, email: &str, profile_dir: &Path) -> Result<(), String> {
+        let _one_at_a_time = exclusive();
+        let email = email.to_lowercase();
+        let path = self.file(scope, &email);
+        let mut entry = read_json(&path).map_err(|_| "보관된 계정이 아니에요".to_string())?;
+        let was_profile = entry["holder"].as_str() == Some("profile");
+        let (cp, jp) = (profile_dir.join(".credentials.json"), profile_dir.join(".claude.json"));
+        // 파일이 없을 때만 "로그인 없음". 읽기가 실패하거나 JSON이 온전하지 않으면(UNC 일시 오류·쓰는 도중 등) 보관함의 낡은 사본으로
+        // 덮지 않도록 멈춘다.
+        let load = |p: &Path| -> Result<Value, String> {
+            match std::fs::read(p) {
+                Ok(raw) => serde_json::from_slice(&raw).map_err(|_| format!("프로필의 로그인 파일({})을 해석하지 못했어요. 잠시 뒤 다시 시도해 주세요", file_name(p))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+                Err(e) => Err(format!("프로필의 로그인을 읽지 못했어요({}): {e}. 잠시 뒤 다시 시도해 주세요", file_name(p))),
+            }
+        };
+        let oauth = load(&cp)?["claudeAiOauth"].clone();
+        let account = load(&jp)?["oauthAccount"].clone();
+        let same = account["emailAddress"].as_str().is_some_and(|e| e.to_lowercase() == email);
+        if !(oauth.is_object() && usable(&oauth) && same) {
+            return if was_profile { self.set_holder(scope, &email, "vault") } else { Ok(()) };
+        }
+        // 보관함 사본을 최신으로 만들되 소유권(`holder`)은 프로필에서 지운 **뒤에** 넘긴다: 중간에 멈춰도 "프로필이 쥠"으로 남아
+        // 재시도가 이어서 되고, 같은 로그인이 두 곳에서 서로 다른 소유로 보이는 일이 없다.
+        let o = entry.as_object_mut().ok_or("보관 항목 형식 오류")?;
+        o.insert("oauth".into(), oauth);
+        o.insert("account".into(), account);
+        write_json(&path, &entry)?;
+        let cleared = (|| -> Result<(), String> {
+            let mut creds = read_json(&cp)?;
+            creds.as_object_mut().ok_or("프로필 인증 파일 형식 오류")?.remove("claudeAiOauth");
+            if creds.as_object().is_some_and(Map::is_empty) {
+                std::fs::remove_file(&cp).map_err(|e| format!("프로필 인증 파일 삭제 실패: {e}"))?;
+            } else {
+                write_json(&cp, &creds)?;
+            }
+            let mut cj = read_json(&jp)?;
+            cj.as_object_mut().ok_or("프로필 .claude.json 형식 오류")?.remove("oauthAccount");
+            write_json(&jp, &cj)
+        })();
+        cleared?;
+        if was_profile { self.set_holder(scope, &email, "vault") } else { Ok(()) }
     }
 
     /// 지금 로그인한 계정을 보관한다. 돌려주는 값은 이메일.
     pub fn register_current(&self, scope: &str, config_dir: &Path) -> Result<String, String> {
         let _one_at_a_time = exclusive();
         let login = current_login(config_dir)?;
+        if self.holder(scope, &login.email) == Some(Holder::Profile) {
+            return Err(IN_USE.into());
+        }
         self.save(scope, &login)?;
         Ok(login.email)
     }
@@ -162,6 +283,9 @@ impl Vault {
     pub fn switch_to(&self, scope: &str, config_dir: &Path, target: &str) -> Result<(), String> {
         let _one_at_a_time = exclusive();
         let target = target.to_lowercase();
+        if self.holder(scope, &target) == Some(Holder::Profile) {
+            return Err(IN_USE.into());
+        }
         let saved = read_json(&self.file(scope, &target)).map_err(|_| "보관된 계정이 아니에요. 먼저 그 계정으로 로그인해 '현재 계정 등록'을 해 주세요".to_string())?;
         let (oauth, account) = (saved["oauth"].clone(), saved["account"].clone());
         if !usable(&oauth) || !account.is_object() {
@@ -184,8 +308,8 @@ impl Vault {
             read_json(&creds_path)?;
         }
         let backup = self.backup(scope, config_dir, &json_path)?;
-        if let Some(cur) = &cur {
-            self.save(scope, cur)?;
+        if let Some(cur) = cur.as_ref().filter(|c| self.holder(scope, &c.email) != Some(Holder::Profile)) {
+            self.save(scope, cur)?; // profile이 쥔 계정은 프로필이 더 최신이라 덮어쓰지 않는다
         }
         let apply = || -> Result<(), String> {
             let mut creds = if creds_exist { read_json(&creds_path)? } else { Value::Object(Map::new()) };
@@ -387,5 +511,194 @@ mod tests {
         assert_eq!(read_json(&cfg.join(".credentials.json")).unwrap()["claudeAiOauth"]["accessToken"], "t1");
         assert!(vault.list("..").is_empty());
         assert!(vault.scope_dir("..").starts_with(&vault.0));
+    }
+
+    const TOK: &str = "SECRET-TOK-xyz";
+
+    fn vault_with(email: &str) -> (tempfile::TempDir, Vault, PathBuf) {
+        let (tmp, cfg) = setup(email, TOK);
+        let v = Vault(tmp.path().join("vault"));
+        v.register_current("win", &cfg).unwrap();
+        let prof = tmp.path().join("프로 필");
+        (tmp, v, prof)
+    }
+
+    fn hold_profile(v: &Vault, email: &str) {
+        let p = v.file("win", email);
+        let mut e = read_json(&p).unwrap();
+        e["holder"] = "profile".into();
+        write_json(&p, &e).unwrap();
+    }
+
+    #[test]
+    fn move_then_reclaim_round_trip_keeps_other_keys() {
+        let (_t, v, prof) = vault_with("a@x.com");
+        std::fs::create_dir_all(&prof).unwrap();
+        std::fs::write(prof.join(".credentials.json"), json!({"mcpOAuth": {"s": 1}}).to_string()).unwrap();
+        std::fs::write(prof.join(".claude.json"), json!({"theme": "dark"}).to_string()).unwrap();
+        assert_eq!(v.holder("win", "A@x.com"), Some(Holder::Vault));
+        v.move_to_profile("win", "a@x.com", &prof).unwrap();
+        assert_eq!(v.holder("win", "a@x.com"), Some(Holder::Profile));
+        assert_eq!(v.profile_holds("win"), vec!["a@x.com"]);
+        assert_eq!(v.list("win"), vec!["a@x.com"]);
+        let c = read_json(&prof.join(".credentials.json")).unwrap();
+        assert_eq!(c["claudeAiOauth"]["accessToken"], TOK);
+        assert_eq!(c["mcpOAuth"]["s"], 1);
+        let j = read_json(&prof.join(".claude.json")).unwrap();
+        assert_eq!(j["oauthAccount"]["emailAddress"], "a@x.com");
+        assert_eq!(j["theme"], "dark");
+        // 프로필에서 토큰이 갱신됐다고 가정
+        let mut c = c;
+        c["claudeAiOauth"]["accessToken"] = "NEW".into();
+        write_json(&prof.join(".credentials.json"), &c).unwrap();
+        v.reclaim_from_profile("win", "a@x.com", &prof).unwrap();
+        assert_eq!(v.holder("win", "a@x.com"), Some(Holder::Vault));
+        assert_eq!(read_json(&v.file("win", "a@x.com")).unwrap()["oauth"]["accessToken"], "NEW");
+        let c = read_json(&prof.join(".credentials.json")).unwrap();
+        assert!(c.get("claudeAiOauth").is_none());
+        assert_eq!(c["mcpOAuth"]["s"], 1);
+        let j = read_json(&prof.join(".claude.json")).unwrap();
+        assert!(j.get("oauthAccount").is_none());
+        assert_eq!(j["theme"], "dark");
+    }
+
+    #[test]
+    fn reclaim_deletes_credentials_file_when_nothing_else_is_in_it() {
+        let (_t, v, prof) = vault_with("a@x.com");
+        v.move_to_profile("win", "a@x.com", &prof).unwrap();
+        v.reclaim_from_profile("win", "a@x.com", &prof).unwrap();
+        assert!(!prof.join(".credentials.json").exists());
+    }
+
+    #[test]
+    fn move_is_idempotent_when_profile_already_holds() {
+        let (_t, v, prof) = vault_with("a@x.com");
+        v.move_to_profile("win", "a@x.com", &prof).unwrap();
+        let mut c = read_json(&prof.join(".credentials.json")).unwrap();
+        c["claudeAiOauth"]["accessToken"] = "NEWER".into();
+        write_json(&prof.join(".credentials.json"), &c).unwrap();
+        v.move_to_profile("win", "a@x.com", &prof).unwrap();
+        assert_eq!(read_json(&prof.join(".credentials.json")).unwrap()["claudeAiOauth"]["accessToken"], "NEWER");
+    }
+
+    #[test]
+    fn move_refuses_empty_vault_oauth_and_unknown_account() {
+        let (_t, v, prof) = vault_with("a@x.com");
+        let p = v.file("win", "a@x.com");
+        let mut e = read_json(&p).unwrap();
+        e["oauth"] = json!({"accessToken": "", "refreshToken": ""});
+        write_json(&p, &e).unwrap();
+        assert!(v.move_to_profile("win", "a@x.com", &prof).is_err());
+        assert!(!prof.join(".credentials.json").exists());
+        assert!(v.move_to_profile("win", "none@x.com", &prof).is_err());
+        assert_eq!(v.holder("win", "none@x.com"), None);
+    }
+
+    #[test]
+    fn failed_move_leaves_profile_and_holder_untouched_and_hides_token() {
+        let (_t, v, prof) = vault_with("a@x.com");
+        std::fs::create_dir_all(&prof).unwrap();
+        std::fs::write(prof.join(".claude.json"), "{not json").unwrap();
+        let err = v.move_to_profile("win", "a@x.com", &prof).unwrap_err();
+        assert!(!err.contains(TOK));
+        assert!(!prof.join(".credentials.json").exists());
+        assert_eq!(std::fs::read_to_string(prof.join(".claude.json")).unwrap(), "{not json");
+        assert_eq!(v.holder("win", "a@x.com"), Some(Holder::Vault));
+    }
+
+    #[test]
+    fn switch_and_register_refuse_accounts_held_by_a_profile() {
+        let (_t, v, _prof) = vault_with("a@x.com");
+        let (_t2, cfg2) = setup("b@x.com", "tb");
+        v.register_current("win", &cfg2).unwrap();
+        hold_profile(&v, "a@x.com");
+        let err = v.switch_to("win", &cfg2, "a@x.com").unwrap_err();
+        assert!(err.starts_with("이 계정은 개별 세션이 쓰고 있어요."));
+        assert_eq!(read_json(&cfg2.join(".credentials.json")).unwrap()["claudeAiOauth"]["accessToken"], "tb");
+        let (_t3, cfg3) = setup("a@x.com", "other");
+        let err = v.register_current("win", &cfg3).unwrap_err();
+        assert!(err.contains("개별 세션이 쓰고 있어요"));
+        assert_eq!(read_json(&v.file("win", "a@x.com")).unwrap()["oauth"]["accessToken"], TOK);
+        assert_eq!(v.holder("win", "a@x.com"), Some(Holder::Profile));
+    }
+
+    #[test]
+    fn leaving_account_held_by_a_profile_is_not_overwritten_on_switch() {
+        let (_t, v, _p) = vault_with("a@x.com");
+        let (_t2, cfg2) = setup("b@x.com", "tb");
+        v.register_current("win", &cfg2).unwrap();
+        // 방어: 기본 로그인(b)이 profile로 표시된 비정상 상태에서 a로 전환해도 b 항목은 그대로
+        hold_profile(&v, "b@x.com");
+        set(&cfg2, "b@x.com", "tb-newer");
+        v.switch_to("win", &cfg2, "a@x.com").unwrap();
+        let e = read_json(&v.file("win", "b@x.com")).unwrap();
+        assert_eq!(e["oauth"]["accessToken"], "tb");
+        assert_eq!(e["holder"], "profile");
+    }
+
+    #[test]
+    fn reclaim_keeps_vault_copy_when_profile_login_is_missing_or_other_account() {
+        let (_t, v, prof) = vault_with("a@x.com");
+        // 프로필 비어 있음, vault 상태: 변화 없음
+        assert!(v.reclaim_from_profile("win", "a@x.com", &prof).is_ok());
+        assert_eq!(v.holder("win", "a@x.com"), Some(Holder::Vault));
+        // profile 상태인데 프로필 로그인이 로그아웃(빈 토큰)
+        hold_profile(&v, "a@x.com");
+        std::fs::create_dir_all(&prof).unwrap();
+        std::fs::write(prof.join(".credentials.json"), json!({"claudeAiOauth": {"accessToken": "", "refreshToken": ""}}).to_string()).unwrap();
+        std::fs::write(prof.join(".claude.json"), json!({"oauthAccount": {"emailAddress": "a@x.com"}}).to_string()).unwrap();
+        v.reclaim_from_profile("win", "a@x.com", &prof).unwrap();
+        assert_eq!(v.holder("win", "a@x.com"), Some(Holder::Vault));
+        assert_eq!(read_json(&v.file("win", "a@x.com")).unwrap()["oauth"]["accessToken"], TOK);
+        assert!(read_json(&prof.join(".credentials.json")).unwrap().get("claudeAiOauth").is_some());
+        // 다른 이메일의 로그인
+        hold_profile(&v, "a@x.com");
+        std::fs::write(prof.join(".credentials.json"), json!({"claudeAiOauth": {"accessToken": "o", "refreshToken": "o"}}).to_string()).unwrap();
+        std::fs::write(prof.join(".claude.json"), json!({"oauthAccount": {"emailAddress": "z@x.com"}}).to_string()).unwrap();
+        v.reclaim_from_profile("win", "a@x.com", &prof).unwrap();
+        assert_eq!(v.holder("win", "a@x.com"), Some(Holder::Vault));
+        assert_eq!(read_json(&v.file("win", "a@x.com")).unwrap()["oauth"]["accessToken"], TOK);
+        assert_eq!(read_json(&prof.join(".claude.json")).unwrap()["oauthAccount"]["emailAddress"], "z@x.com");
+    }
+
+    /// 프로필 파일을 일시적으로 읽지 못하면(여기서는 파일 자리에 폴더) 보관함의 낡은 사본으로 돌아가지 않고 멈춘다.
+    #[test]
+    fn reclaim_stops_and_keeps_the_profile_as_holder_when_the_profile_cannot_be_read() {
+        let (_t, v, prof) = vault_with("a@x.com");
+        hold_profile(&v, "a@x.com");
+        std::fs::create_dir_all(prof.join(".credentials.json")).unwrap();
+        let err = v.reclaim_from_profile("win", "a@x.com", &prof).unwrap_err();
+        assert!(err.contains("읽지 못했어요") && !err.contains(TOK), "{err}");
+        assert_eq!(v.holder("win", "a@x.com"), Some(Holder::Profile));
+    }
+
+    /// 파일은 읽혔지만 JSON이 온전하지 않으면(쓰는 도중 등) "로그인 없음"으로 보지 않고 멈춘다.
+    #[test]
+    fn reclaim_stops_on_an_unparsable_profile_login_file() {
+        let (_t, v, prof) = vault_with("a@x.com");
+        hold_profile(&v, "a@x.com");
+        std::fs::create_dir_all(&prof).unwrap();
+        std::fs::write(prof.join(".credentials.json"), "{\"claudeAiOauth\": {").unwrap();
+        let err = v.reclaim_from_profile("win", "a@x.com", &prof).unwrap_err();
+        assert!(err.contains("해석하지 못했어요") && !err.contains(TOK), "{err}");
+        assert_eq!(v.holder("win", "a@x.com"), Some(Holder::Profile));
+    }
+
+    /// 회수 도중 멈춰 프로필에 로그인이 없는데 holder가 profile이면, 다음 시작은 보관함 사본으로 프로필을 다시 채운다.
+    #[test]
+    fn move_refills_a_profile_that_lost_its_login_even_when_marked_as_holder() {
+        let (_t, v, prof) = vault_with("a@x.com");
+        v.move_to_profile("win", "a@x.com", &prof).unwrap();
+        // 로그인만 지워진 상태(회수 중 중단)를 흉내 낸다.
+        std::fs::remove_file(prof.join(".credentials.json")).unwrap();
+        assert_eq!(v.holder("win", "a@x.com"), Some(Holder::Profile));
+        v.move_to_profile("win", "a@x.com", &prof).unwrap();
+        assert_eq!(read_json(&prof.join(".credentials.json")).unwrap()["claudeAiOauth"]["accessToken"], TOK);
+        // 로그인이 있으면 프로필의 것을 그대로 둔다(최신 토큰 보호).
+        let mut c = read_json(&prof.join(".credentials.json")).unwrap();
+        c["claudeAiOauth"]["accessToken"] = "NEWER".into();
+        write_json(&prof.join(".credentials.json"), &c).unwrap();
+        v.move_to_profile("win", "a@x.com", &prof).unwrap();
+        assert_eq!(read_json(&prof.join(".credentials.json")).unwrap()["claudeAiOauth"]["accessToken"], "NEWER");
     }
 }

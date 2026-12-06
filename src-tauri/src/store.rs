@@ -71,6 +71,9 @@ pub struct SessionRecord {
     pub tmux_pane_id: Option<String>,
     #[serde(default)]
     pub tmux_session_name: Option<String>,
+    /// 이 세션만 쓰는 Claude 계정(로그인 이메일, 소문자). 없으면 그 위치(Windows·WSL)의 기본 로그인.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// 모바일 기기 접근 권한.
@@ -659,6 +662,7 @@ impl Store {
                 worktree_path: None,
                 tmux_pane_id: None,
                 tmux_session_name: None,
+                account: None,
             };
             state.sessions.push(session.clone());
             Ok(session)
@@ -749,6 +753,26 @@ impl Store {
             let session = state.sessions.iter_mut().find(|s| s.id == id).ok_or("세션이 없어요")?;
             session.tmux_pane_id = Some(pane_id.into());
             session.tmux_session_name = Some(session_name.into());
+            Ok(())
+        })
+    }
+
+    /// 세션이 쓸 Claude 계정을 기록한다(`None`은 기본 로그인). 같은 값이면 디스크에 다시 쓰지 않는다.
+    pub fn set_session_account(&mut self, id: &str, account: Option<&str>) -> Result<(), String> {
+        let account = account.map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty());
+        if let Some(a) = &account
+            && (!a.contains('@') || a.len() > 254 || a.chars().any(char::is_control))
+        {
+            return Err("계정 이메일 형식이 아니에요".into());
+        }
+        match self.state().sessions.iter().find(|s| s.id == id) {
+            None => return Err("세션이 없어요".into()),
+            Some(s) if s.account == account => return Ok(()),
+            Some(_) => {}
+        }
+        self.change(|state| {
+            let session = state.sessions.iter_mut().find(|s| s.id == id).ok_or("세션이 없어요")?;
+            session.account = account;
             Ok(())
         })
     }
@@ -1617,6 +1641,34 @@ mod tests {
         let (mut store, _) = Store::open(&data);
         assert!(add(&mut store, &temp.sub("w")).is_err());
         assert!(store.state().projects.is_empty());
+    }
+
+    #[test]
+    fn a_session_account_is_saved_normalized_cleared_and_old_files_read_as_none() {
+        let temp = Temp::new("account");
+        let data = temp.0.join("data");
+        let id = {
+            let (mut store, _) = Store::open(&data);
+            let project = add(&mut store, &temp.sub("w")).unwrap();
+            let s = store.add_session(&project.id, "a", "cmd", Agent::Claude, "").unwrap();
+            assert_eq!(s.account, None);
+            store.set_session_account(&s.id, Some("  A@X.com ")).unwrap();
+            assert_eq!(store.state().sessions[0].account.as_deref(), Some("a@x.com"));
+            // 잘못된 값은 저장하지 않는다.
+            for bad in ["nope", "a\u{7}b@x.com", &format!("{}@x.com", "a".repeat(260))] {
+                assert!(store.set_session_account(&s.id, Some(bad)).is_err(), "{bad}");
+            }
+            assert_eq!(store.state().sessions[0].account.as_deref(), Some("a@x.com"));
+            assert!(store.set_session_account("none", None).is_err());
+            s.id
+        };
+        let (mut store, _) = Store::open(&data);
+        assert_eq!(store.state().sessions[0].account.as_deref(), Some("a@x.com"));
+        store.set_session_account(&id, None).unwrap();
+        assert_eq!(store.state().sessions[0].account, None);
+        // 계정이 없으면 파일에 필드를 쓰지 않는다(옛 버전도 읽을 수 있다).
+        let raw = fs::read_to_string(data.join("state.json")).unwrap_or_default();
+        assert!(!raw.contains("\"account\""), "{raw}");
     }
 
     #[test]

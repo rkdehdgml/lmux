@@ -11,6 +11,8 @@ use super::state::{AgentState, classify, draft_is_in_input_checked, has_paste_ma
 /// 붙여넣은 글이 입력창에 보이는지 확인하는 최대 횟수. 간격은 붙여넣기 뒤 대기 시간(300ms)이라 약 3초다.
 /// 1000자가 넘는 글은 Codex가 입력창에 다 그리기까지 걸려, 한 번만 보면 Enter를 잘못 거부한다.
 const INTACT_TRIES: u32 = 10;
+/// Enter를 보낸 뒤에도 글이 입력창에 그대로면(Enter가 줄바꿈 등으로 씹힌 것) Enter를 다시 보내는 최대 횟수.
+const SUBMIT_RETRIES: u32 = 2;
 use crate::agent::Agent;
 use crate::events::Live;
 use crate::session::{Activity, Snapshot};
@@ -247,6 +249,25 @@ impl<H: Host> Control<H> {
     /// - 방금 지시를 보냈으면 바쁨.
     /// - Claude는 훅 상태만 본다.
     /// - Codex는 출력이 계속 나오는 동안은 바쁨이고, 조용해진 뒤에야 화면을 해석한다.
+    /// Codex는 붙여넣은 직후의 Enter를 줄바꿈으로 받아 제출하지 않을 때가 있다. Enter 뒤에 글이 입력창에 그대로 있고
+    /// 일하는 중도 아니고 승인 질문도 아니면 Enter를 다시 보낸다(빈 입력창의 Enter는 아무 일도 하지 않는다).
+    fn resend_enter_if_unsubmitted(&self, target: &SessionRow, run: u64, text: &str, allow_marker: bool) -> Result<(), ApiError> {
+        for _ in 0..SUBMIT_RETRIES {
+            std::thread::sleep(self.enter_delay * 4);
+            let Some(snap) = self.same_run_snapshot(&target.id, run) else { return Ok(()) };
+            let screen = render(&snap.bytes, snap.cols, snap.rows, 60);
+            if screen.contains(CODEX_WORKING)
+                || looks_waiting(target.agent, &screen)
+                || matches!(self.host.hook(&target.id), Some(Live::Waiting { .. }))
+                || !draft_is_in_input_checked(&screen, text, allow_marker)
+            {
+                return Ok(());
+            }
+            self.host.write(&target.id, run, b"\r".to_vec()).map_err(|m| ApiError::new(500, m))?;
+        }
+        Ok(())
+    }
+
     fn send_state(&self, row: &SessionRow, act: &Activity) -> AgentState {
         if self.sent_recently(&row.id) {
             return AgentState::Working;
@@ -414,6 +435,9 @@ impl<H: Host> ControlApi for Control<H> {
                 self.host
                     .write(&target.id, act.run, b"\r".to_vec())
                     .map_err(|m| ApiError::new(500, m))?;
+                if target.agent == Agent::Codex {
+                    self.resend_enter_if_unsubmitted(&target, act.run, &text, !marker_before)?;
+                }
                 self.host.log_send(caller, &target.id, &text);
                 return Ok(());
             }
@@ -560,11 +584,13 @@ mod tests {
         pending: Option<(usize, String)>,
         /// 묶음 id(같은 묶음의 세션끼리는 종류 이름을 먼저 서로에게 푼다).
         group: Option<String>,
+        /// 앞의 Enter 몇 번은 제출되지 않고 씹힌다(Codex가 줄바꿈으로 받는 경우).
+        enter_swallowed: usize,
     }
 
     impl Fake {
         fn codex(screen: &str) -> Self {
-            Fake { project: "p1".into(), agent: Agent::Codex, screen: screen.into(), idle_ms: 60_000, running: true, exit_code: None, bracketed: true, hook: None, run: 3, after_write_screen: None, slow_snapshot: false, after_write_hook: None, draft_after_snapshots: 0, pending: None, group: None }
+            Fake { project: "p1".into(), agent: Agent::Codex, screen: screen.into(), idle_ms: 60_000, running: true, exit_code: None, bracketed: true, hook: None, run: 3, after_write_screen: None, slow_snapshot: false, after_write_hook: None, draft_after_snapshots: 0, pending: None, group: None, enter_swallowed: 0 }
         }
     }
 
@@ -662,6 +688,13 @@ mod tests {
             let mut inner = self.0.lock().unwrap();
             let first = inner.writes.is_empty();
             inner.writes.push((id.into(), data.clone()));
+            if data == b"\r" && let Some(f) = inner.sessions.get_mut(id) {
+                if f.agent == Agent::Codex && f.enter_swallowed > 0 {
+                    f.enter_swallowed -= 1; // 이 Enter는 씹힌다(글이 입력창에 그대로)
+                } else if f.agent == Agent::Codex && f.after_write_screen.is_none() {
+                    f.screen = WORKING_SCREEN.into(); // 제출되어 일하기 시작한다
+                }
+            }
             if first && let Some(f) = inner.sessions.get_mut(id) {
                 if let Some(screen) = f.after_write_screen.take() {
                     f.screen = screen;
@@ -829,6 +862,21 @@ mod tests {
         want.extend_from_slice(b"\x1b[201~");
         assert_eq!(writes, vec![("s2".to_string(), want), ("s2".to_string(), b"\r".to_vec())]);
         assert_eq!(host.0.lock().unwrap().logs, vec!["Some(\"s1\")->s2:검증해 줘\n두 번째 줄".to_string()]);
+    }
+
+    #[test]
+    fn enter_is_sent_again_when_codex_swallowed_it_and_the_draft_is_still_in_the_input() {
+        let host = FakeHost::with(&[("s2", Fake { enter_swallowed: 1, ..Fake::codex(IDLE_SCREEN) })]);
+        control(&host).send(Some("s1"), "s2", "검증해 줘", None).unwrap();
+        let enters = host.writes().iter().filter(|(_, d)| d == b"\r").count();
+        assert_eq!(enters, 2, "첫 Enter가 씹혔으니 한 번 더");
+    }
+
+    #[test]
+    fn enter_is_not_repeated_once_codex_is_working() {
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
+        control(&host).send(Some("s1"), "s2", "검증해 줘", None).unwrap();
+        assert_eq!(host.writes().iter().filter(|(_, d)| d == b"\r").count(), 1);
     }
 
     #[test]

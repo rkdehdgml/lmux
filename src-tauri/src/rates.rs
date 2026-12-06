@@ -32,6 +32,17 @@ pub fn key_for_shell(shell: &str) -> String {
         .map_or_else(|| "default".into(), |d| format!("wsl:{d}"))
 }
 
+/// 세션이 쓰는 계정 키. 개별 계정(프로필)을 쓰는 세션은 `<위치>/<이메일>`, 아니면 `key_for_shell`과 같다.
+/// 프로필 키는 슬래시를 품는다(`is_profile_key`): 위치 목록·계정 전환 화면에는 나오지 않는다.
+pub fn key_for_session(shell: &str, profile: Option<&str>) -> String {
+    let scope = key_for_shell(shell);
+    profile.map_or(scope.clone(), |email| format!("{scope}/{}", email.to_lowercase()))
+}
+
+pub fn is_profile_key(key: &str) -> bool {
+    key.contains('/')
+}
+
 /// 계정 목록의 이름(`기본 계정`, `WSL:<배포판>/<사용자>`)에서 계정 키를 만든다.
 pub fn key_for_account(name: &str) -> String {
     name.strip_prefix("WSL:")
@@ -165,6 +176,11 @@ mod tests {
         assert_eq!(key_for_shell("wsl:Ubuntu"), "wsl:Ubuntu");
         assert_eq!(key_for_account("기본 계정"), "default");
         assert_eq!(key_for_account("WSL:Ubuntu/user"), "wsl:Ubuntu");
+        assert_eq!(key_for_session("cmd", None), "default");
+        assert_eq!(key_for_session("wsl:Ubuntu", None), "wsl:Ubuntu");
+        assert_eq!(key_for_session("powershell", Some("A@X.com")), "default/a@x.com");
+        assert_eq!(key_for_session("wsl:Ubuntu", Some("a@x.com")), "wsl:Ubuntu/a@x.com");
+        assert!(is_profile_key("wsl:Ubuntu/a@x.com") && !is_profile_key("wsl:Ubuntu") && !is_profile_key("default"));
     }
 
     #[test]

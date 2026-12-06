@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-skill-prompt-done"
+description = "Enables the skill_prompt_done command without any pre-configured scope."
+commands.allow = ["skill_prompt_done"]
+
+[[permission]]
+identifier = "deny-skill-prompt-done"
+description = "Denies the skill_prompt_done command without any pre-configured scope."
+commands.deny = ["skill_prompt_done"]

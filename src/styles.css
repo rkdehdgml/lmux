@@ -1223,6 +1223,8 @@ body.dragging * {
 /* 이름 바꾸기·삭제 단추는 마우스를 올렸을 때만 칸 오른쪽 위에 겹쳐 나온다(제목 줄을 가리지 않게 제목은 줄 아래로 밀지 않고 단추 배경을 둔다). */
 .sess-members .sess-del { position: absolute; top: 2px; right: 2px; margin: 0; padding: 2px 4px; background: var(--surface-2); z-index: 1 }
 .sess-members .sess-del:nth-of-type(2) { right: 26px }
+.sess-members .sess-del:nth-of-type(4) { right: 50px }
+.acct-chip { margin-left: 6px; padding: 0 5px; border-radius: 4px; background: var(--control); color: var(--text); font-size: 10px }
 .sess-wrap[data-axis="x"].drop-before::after,
 .sess-wrap[data-axis="x"].drop-after::after { top: 6px; bottom: 6px; height: auto; width: 3px }
 .sess-wrap[data-axis="x"].drop-before::after { left: -3px; right: auto }
@@ -1300,3 +1302,17 @@ body.dragging * {
 @media (prefers-reduced-motion: reduce) { .acc-switch-bar i { animation:none;left:0;width:100%;opacity:.6 } }
 .acc-switch-confirm { border:1px solid var(--shown);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;font-size:12px }
 .acc-switch-confirm ul { margin:0;padding-left:18px;display:flex;flex-direction:column;gap:3px }
+.set-skills { display:flex;flex-direction:column;gap:12px }
+.skill-card { border:1px solid var(--border,#2a2f3a);border-radius:10px;padding:12px 14px;font-size:13px }
+.skill-card h4 { margin:0 0 6px }
+.skill-card p { margin:4px 0 }
+.skill-card ul { margin:2px 0 6px;padding-left:18px;display:flex;flex-direction:column;gap:2px }
+.skill-label { font-weight:600;margin-top:8px !important }
+.skill-row { display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid var(--border,#2a2f3a);border-radius:10px;padding:10px 14px }
+.skill-row-main { display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;min-width:0 }
+.skill-path { font-size:11px;word-break:break-all }
+.skill-state { font-size:12px;padding:1px 8px;border-radius:10px;border:1px solid var(--border,#2a2f3a) }
+.skill-state.same { color:#4cc38a;border-color:#4cc38a }
+.skill-state.different { color:#e0a030;border-color:#e0a030 }
+.skill-prompt-list { list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px }
+.link-btn { background:none;border:0;padding:0;color:var(--shown,#8b7cf6);cursor:pointer;font:inherit;text-decoration:underline }

@@ -35,6 +35,11 @@ impl<'a> Flag<'a> {
         g(set).insert(key.to_string());
         Self(set, key.to_string())
     }
+
+    /// 이미 들어 있으면 None(확인과 넣기가 한 잠금 안이라 두 곳이 동시에 통과하지 못한다).
+    fn try_set(set: &'a Mutex<HashSet<String>>, key: &str) -> Option<Self> {
+        g(set).insert(key.to_string()).then(|| Self(set, key.to_string()))
+    }
 }
 
 impl Drop for Flag<'_> {
@@ -67,6 +72,7 @@ fn vault(dir: &VaultDir) -> Vault {
 /// 범위의 Claude 세션 ID(돌고 있지 않은 것도 포함).
 fn scope_sessions(app: &AppHandle, scope: &str) -> Vec<String> {
     let workspace: Shared<'_> = app.state();
+    let current = app.state::<ClaudeDirs>().email(scope);
     match lock(&workspace) {
         Ok(ws) => ws
             .store
@@ -74,6 +80,8 @@ fn scope_sessions(app: &AppHandle, scope: &str) -> Vec<String> {
             .sessions
             .iter()
             .filter(|s| s.agent == Agent::Claude && rates::key_for_shell(&s.shell) == scope)
+            // 개별 계정(프로필)으로 도는 세션은 기본 로그인과 무관하다: 현재 로그인과 같은 계정이거나 지정이 없는 세션만 센다.
+            .filter(|s| s.account.as_deref().is_none_or(|a| current.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(a))))
             .map(|s| s.id.clone())
             .collect(),
         Err(_) => Vec::new(),
@@ -81,7 +89,7 @@ fn scope_sessions(app: &AppHandle, scope: &str) -> Vec<String> {
 }
 
 /// 출력이 이만큼(ms) 멈춰 있으면 훅 신호가 없어도 쉬는 중으로 본다(일하는 Claude는 진행 표시를 계속 그린다).
-const QUIET_MS: u64 = 30_000;
+const QUIET_MS: u64 = 10_000;
 
 /// 훅 상태로 판단하되, 훅 신호가 없는 세션(앱을 다시 켜기 전에 시작돼 `SessionStart`를 못 받은 것 등)은 출력이 오래 멈춰 있으면 쉬는 중으로 본다.
 fn classify(live: Option<Option<Live>>, started: bool, quiet_ms: Option<u64>) -> Idle {
@@ -138,12 +146,20 @@ pub fn claude_switch_list(
 /// 지금 로그인한 계정을 이 PC에 보관한다.
 #[tauri::command(async)]
 pub fn claude_switch_register(
+    app: AppHandle,
     scope: String,
     dirs: State<'_, ClaudeDirs>,
     vault_dir: State<'_, VaultDir>,
 ) -> Result<String, String> {
     let dir = dirs.dir(&scope).ok_or("이 위치의 Claude 설정 폴더를 하나로 정할 수 없어요")?;
-    vault(&vault_dir).register_current(&scope, &dir)
+    // Lmux 밖에서 같은 계정으로 기본 폴더에 직접 로그인했고 그 계정의 개별 세션이 닫혀 있으면, 남은 프로필의 소유를 정리한 뒤 등록한다
+    // (정리하지 않으면 보관 항목이 영원히 "프로필이 쥠"으로 남아 등록·전환이 모두 막힌다). 개별 세션이 돌고 있으면 거절된다.
+    if let Some(email) = dirs.email(&scope) {
+        crate::session_profile::release(&app, &scope, &email.to_lowercase())?;
+    }
+    let email = vault(&vault_dir).register_current(&scope, &dir)?;
+    let _ = app.emit("claude-switch-changed", ());
+    Ok(email)
 }
 
 /// 전환을 예약한다. 모든 대화가 끝나면 자동으로 바뀐다.
@@ -170,9 +186,17 @@ pub fn claude_switch_request(
     if g(&pending.running).contains(&scope) {
         return Err("지금 계정을 바꾸는 중이에요".into());
     }
+    // 그 계정을 개별 세션이 쓰는 중이면 미리 알린다(실제 전환 때는 `release`가 다시 확인한다).
+    if vault(&vault_dir).holder(&scope, &email) == Some(acct_switch::Holder::Profile)
+        && crate::session_profile::running_profile_sessions(&app, &scope, &email) > 0
+    {
+        return Err(acct_switch::IN_USE.into());
+    }
     if now == Some(true) {
         // 기다리지 않고 지금 바꾼다. 이 범위의 Claude는(숨김 포함) 상태와 관계없이 멈췄다가 같은 대화로 다시 열린다.
-        let running = Flag::set(&pending.running, &scope);
+        let Some(running) = Flag::try_set(&pending.running, &scope) else {
+            return Err("지금 계정을 바꾸는 중이에요".into());
+        };
         g(&pending.plans).remove(&scope);
         let _ = app.emit("claude-switch-changed", ());
         let message = run(&app, &scope, &email, true);
@@ -295,7 +319,7 @@ pub fn tick(app: &AppHandle) {
             continue;
         }
         // 실행 표시를 먼저 하고 예약이 그대로인지 다시 본다(그 사이 취소·변경됐으면 하지 않는다).
-        let _running = Flag::set(&pending.running, &scope);
+        let Some(_running) = Flag::try_set(&pending.running, &scope) else { continue };
         if g(&pending.plans).get(&scope) != Some(&email) {
             continue;
         }
@@ -324,6 +348,10 @@ fn run(app: &AppHandle, scope: &str, email: &str, force: bool) -> Option<String>
     let Some(dir) = dirs.dir(scope) else { return Some("Claude 설정 폴더를 찾지 못해 계정을 바꾸지 못했어요".into()) };
     // 목록을 잡기 전에 그 범위의 Claude 세션 시작을 막는다(잡은 뒤에 막으면 그 사이 시작된 세션이 빠진다).
     let swap_flag = Flag::set(&pending.swapping, scope);
+    // 이 계정의 로그인이 개별 세션(프로필)에 있으면 보관함으로 되돌린다. 그 세션이 돌고 있으면 아무것도 멈추지 않고 알린다.
+    if let Err(e) = crate::session_profile::release(app, scope, email) {
+        return Some(format!("계정을 바꾸지 못했어요: {e}"));
+    }
     // 멈추기 직전에 한 번 더 확인하고, 그때의 목록을 대상으로 삼는다.
     let now = targets(app, scope);
     if !force && !acct_switch::all_idle(&now.iter().map(|(_, s)| *s).collect::<Vec<_>>()) {

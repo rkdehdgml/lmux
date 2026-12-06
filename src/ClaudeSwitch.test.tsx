@@ -75,7 +75,17 @@ describe("ClaudeSwitch", () => {
     vi.mocked(api.claudeSwitchList).mockResolvedValue([info({ saved: ["a@x.com"] })]);
     render(<ClaudeSwitch onNotice={() => {}} />);
     expect(await screen.findByText(/이 PC에만 저장돼요/)).toBeTruthy();
-    fireEvent.click(screen.getByText("현재 계정 등록"));
+  });
+
+  test("현재 계정이 이미 등록돼 있으면 등록 버튼 대신 등록됨을 보이고, 아니면 버튼을 보인다", async () => {
+    vi.mocked(api.claudeSwitchList).mockResolvedValue([info()]);
+    render(<ClaudeSwitch onNotice={() => {}} />);
+    expect(await screen.findByText("현재 계정 등록됨")).toBeTruthy();
+    expect(screen.queryByText("현재 계정 등록")).toBeNull();
+    cleanup();
+    vi.mocked(api.claudeSwitchList).mockResolvedValue([info({ saved: ["b@x.com"] })]);
+    render(<ClaudeSwitch onNotice={() => {}} />);
+    fireEvent.click(await screen.findByText("현재 계정 등록"));
     await waitFor(() => expect(api.claudeSwitchRegister).toHaveBeenCalledWith("default"));
   });
 

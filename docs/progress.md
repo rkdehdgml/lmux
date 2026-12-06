@@ -238,7 +238,7 @@
 - 남은 문제: WSL 두 계정 실제 전환·같은 대화 이어짐 미확인, Codex 계정 전환 미착수.
 
 ## 유지보수 · 계정 전환 대기 해소 (2026-12-06)
-- 한 일: 훅 없는 세션의 쉬는 중 판정(`classify`, 30초), "지금 바로 전환" 추가(`claude_switch_request`의 `now`, `ClaudeSwitch.tsx`). 결정 D112.
+- 한 일: 훅 없는 세션의 쉬는 중 판정(`classify`, 10초), "지금 바로 전환" 추가(`claude_switch_request`의 `now`, `ClaudeSwitch.tsx`). 결정 D112.
 - 검증: `claude_switch` Rust 테스트 2 통과, `ClaudeSwitch` vitest 7 통과, tsc 0. 전체 테스트는 이번엔 돌리지 않음.
 - 남은 문제: WSL 실제 전환·같은 대화 이어짐 미확인, 사이드바 흰 점 판정 불일치, Codex 계정 전환 미착수.
 
@@ -246,3 +246,16 @@
 - 한 일: 대기 막대·남은 대화 수·전환 중 막대(`ClaudeSwitch.tsx`, `styles.css`, `SwitchInfo.switching/waiting`). 결정 D113.
 - 검증: vitest ClaudeSwitch 9·AccountsPanel 26 통과, tsc 0, Rust claude_switch 2 통과. 실제 화면 확인은 재설치 뒤 사용자.
 
+## 유지보수 · lmux-cli 스킬 설치 기능, Codex Enter 재전송 (2026-12-06)
+- 한 일: `skills.rs`(상태·설치·제거·첫 실행 안내 판단), 설정 "스킬" 탭(`SetSkills.tsx`), 첫 실행 모달(`SkillPrompt.tsx`), 배포용 스킬 원본, `app_api.rs`의 Enter 재전송. 결정 D114·D115.
+- 검증: `cargo test --lib` 452 통과(9 무시), vitest 187 통과, tsc 0. 설치기·실제 Codex에서의 동작은 재설치 뒤 확인 필요.
+
+## 유지보수 · 등록 단추 숨김, "지금 갱신" 수정 (2026-12-06)
+- 한 일: 현재 계정이 등록돼 있으면 "현재 계정 등록됨" 표시, `account_refresh` 명령 추가(목록 강제 재생성·카운트다운 리셋·`usage-tick`), 마지막 갱신 시각이 현재 시각이던 결함 수정, 갱신 중 표시.
+- 바뀐 파일: `src-tauri/src/lib.rs`, `build.rs`, `capabilities/default.json`, `src/AccountsPanel.tsx`, `src/App.tsx`, `src/api.ts`, `src/ClaudeSwitch.tsx`, 시험 2개.
+- 검증: vitest 190, tsc, `cargo test --lib` 452 통과(Lmux 세션 변수 비우고). 실제 화면은 재설치 확인 전.
+- 남은 문제: 실제 앱에서 누를 때 카운트다운이 30초로 돌아가는지 확인 필요.
+
+## 세션별 Claude 계정 지정 (2026-12-06, 구현 중)
+- 한 일: `profiles.rs`(프로필 폴더 준비·정션/심볼릭 링크), `session_profile.rs`(앱 상태 연결·대화 기록 복사·release), `acct_switch.rs` holder 규칙, `session_set_account`·`session_create(account)`, `store.rs` `account` 필드, 화면(새 세션 선택·"계정 바꿔 다시 시작"·칩). 결정 D117.
+- 검증: `cargo test --lib` 476 통과(9 무시, Lmux 세션 변수 비움), vitest 197 통과, tsc 0. 실제 앱 실행·두 번째 실제 계정 로그인은 재설치 후 사용자 확인 필요. Codex 교차검증 결과는 `docs/reviews/session-accounts.md`.

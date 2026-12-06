@@ -1,9 +1,10 @@
 import { type CSSProperties, type PointerEvent, type ReactNode, useRef, useState } from "react";
-import type { Project, SessionGroup, SessionRecord, Shell, StoredState } from "./api";
+import type { ClaudeSwitchInfo, Project, SessionGroup, SessionRecord, Shell, StoredState } from "./api";
 import { Dialog } from "./Dialog";
 import { FULL_MESSAGE, type Hit } from "./groups";
-import { CloseIcon, FolderIcon, PencilIcon, PlusIcon, TrashIcon } from "./icons";
+import { CloseIcon, FolderIcon, PencilIcon, PlusIcon, SwapIcon, TrashIcon } from "./icons";
 import { KindBadge } from "./KindBadge";
+import { accountChoices, chipText } from "./sessionAccounts";
 import {
   contextColor,
   contextPercent,
@@ -47,6 +48,9 @@ type Props = {
   onRenameProject: (project: Project, name: string) => void;
   onRenameGroup?: (group: SessionGroup, name: string) => void;
   onRenameSession: (session: SessionRecord, name: string) => void;
+  /** Claude 계정 목록(위치별). 없으면 "계정 바꿔 다시 시작" 항목을 보이지 않는다. */
+  accountInfos?: ClaudeSwitchInfo[];
+  onChangeAccount?: (session: SessionRecord) => void;
   /** Git 프로젝트의 worktree 방식을 켜고 끈다. */
   onToggleWorktree: (project: Project, enabled: boolean) => void;
 };
@@ -163,6 +167,12 @@ export function Sidebar(props: Props) {
     return ` ${base}`;
   };
 
+  // Claude 세션이고 고를 계정이 있거나 이미 개별 계정이면 보인다.
+  const canChange = (s: SessionRecord) => {
+    if (s.agent !== "claude" || !props.onChangeAccount) return false;
+    return !!s.account || accountChoices(props.accountInfos ?? [], s.shell).options.length > 0;
+  };
+
   // 묶음 카드는 화면 분할 모양대로 놓인다(2개: 좌우, 3개: 왼쪽 1·오른쪽 2, 4개: 2×2). 좌우로 나란한 칸은 앞·뒤를 x로 가른다.
   const renderRow = (session: SessionRecord, member?: { group: SessionGroup; index: number; count: number }): ReactNode => {
     const status = sessionStatus(runs[session.id]);
@@ -207,7 +217,14 @@ export function Sidebar(props: Props) {
           <span className={`dot ${dotClass}`} />
           <span className="sess-text">
             <span className="sess-name">{session.name}</span>
-            <span className="sess-kind">{kindLabel(session, shells)}</span>
+            <span className="sess-kind">
+              {kindLabel(session, shells)}
+              {session.account && (
+                <span className="acct-chip" title={session.account}>
+                  {chipText(session.account)}
+                </span>
+              )}
+            </span>
             <span className="sess-sub muted">
               {props.dragging === session.id ? (
                 "끌어서 놓기"
@@ -252,6 +269,19 @@ export function Sidebar(props: Props) {
         >
           <TrashIcon />
         </button>
+        {canChange(session) && (
+          <button
+            className="btn ghost icon-btn quiet sess-del"
+            aria-label={`${session.name} 계정 바꿔 다시 시작…`}
+            title="계정 바꿔 다시 시작…"
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onChangeAccount?.(session);
+            }}
+          >
+            <SwapIcon />
+          </button>
+        )}
       </div>
     );
   };

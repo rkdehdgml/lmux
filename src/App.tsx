@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   type AccountSummary,
+  type ClaudeSwitchInfo,
   type Project,
   type SessionGroup,
   type SessionRecord,
@@ -15,6 +16,7 @@ import ClaudeSwitch from "./ClaudeSwitch";
 import ChangesPanel from "./ChangesPanel";
 import SettingsPanel, { type Tab as SettingsTab } from "./SettingsPanel";
 import { Dialog } from "./Dialog";
+import SkillPrompt from "./SkillPrompt";
 import { GearIcon, Logo, PhoneIcon } from "./icons";
 import { layoutShortcut } from "./keys";
 import { LayoutBar, LayoutDialog } from "./LayoutBar";
@@ -37,6 +39,7 @@ import {
 } from "./layout";
 import { type RunState, recordExit, sessionStatus, type SessionHookState } from "./model";
 import { NewProject } from "./NewProject";
+import { AccountRestart } from "./AccountRestart";
 import { NewSession } from "./NewSession";
 import { PaneGrid } from "./PaneGrid";
 import { SessionPanel } from "./SessionPanel";
@@ -54,6 +57,7 @@ type Modal =
   | { type: "delete-session"; session: SessionRecord }
   | { type: "remove-project"; project: Project }
   | { type: "layouts" }
+  | { type: "account-restart"; session: SessionRecord }
   | { type: "accounts" }
   | { type: "changes"; project: Project }
   | { type: "settings"; tab?: SettingsTab };
@@ -96,6 +100,18 @@ export default function App() {
   // 저장 파일에 있는 배치. 읽은 직후에는 다시 저장하지 않는다.
   const savedTree = useRef<Node>(EMPTY.tree);
   const [modal, setModal] = useState<Modal>();
+  const [switchInfos, setSwitchInfos] = useState<ClaudeSwitchInfo[]>([]);
+  useEffect(() => {
+    // 응답이 뒤바뀌어 도착해도 가장 나중에 요청한 것만 반영한다.
+    let latest = 0;
+    const load = () => {
+      const mine = ++latest;
+      void api.claudeSwitchList().then((list) => mine === latest && setSwitchInfos(list), () => {});
+    };
+    load();
+    const off = listen<void>("claude-switch-changed", load);
+    return () => void off.then((f) => f());
+  }, []);
   const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const starting = useRef(new Set<string>());
@@ -192,6 +208,10 @@ export default function App() {
     });
     // 예약한 계정 전환이 끝나거나 실패하면 결과를 알린다.
     const unlistenSwitch = listen<string>("claude-switch-done", ({ payload }) => setNotice(payload));
+    // 개별 계정 세션의 공유 폴더(스킬 등)를 링크하지 못했을 때 이유를 알린다(세션은 열린다).
+    const unlistenProfile = listen<{ id: string; warnings: string[] }>("session-profile-warning", ({ payload }) =>
+      setNotice((now) => now ?? `개별 계정 세션: ${payload.warnings.join(" · ")}`),
+    );
     // 백엔드가 시작한 세션도 실행 중으로 보이게 실행 번호를 받는다.
     const unlistenSpawned = listen<{ id: string; run: number; os_build: number }>(
       "session-spawned",
@@ -212,6 +232,7 @@ export default function App() {
       void unlistenState.then((off) => off());
       void unlistenSpawned.then((off) => off());
       void unlistenSwitch.then((off) => off());
+      void unlistenProfile.then((off) => off());
     };
   }, [onExited, patch]);
 
@@ -616,6 +637,8 @@ export default function App() {
           onNewSession={(projectId) => setModal({ type: "session", projectId })}
           onRemoveProject={(project) => setModal({ type: "remove-project", project })}
           onDeleteSession={(session) => setModal({ type: "delete-session", session })}
+          accountInfos={switchInfos}
+          onChangeAccount={(session) => setModal({ type: "account-restart", session })}
           onRenameProject={(project, name) =>
             api.renameProject(project.id, name).then(setState, (error) => setNotice(String(error)))
           }
@@ -705,6 +728,15 @@ export default function App() {
           onDelete={async (id) => void setState(await api.deleteLayout(id))}
         />
       )}
+      {modal?.type === "account-restart" && (
+        <AccountRestart
+          session={modal.session}
+          infos={switchInfos}
+          onSave={async (account) => void setState(await api.sessionSetAccount(modal.session.id, account))}
+          onRestart={() => restart(modal.session.id).catch((error) => setNotice(String(error)))}
+          onClose={close}
+        />
+      )}
       {modal?.type === "delete-session" && (
         <Dialog
           title="세션 삭제"
@@ -723,10 +755,8 @@ export default function App() {
           usages={shownUsages}
           tickAt={tickAt}
           onClose={close}
-          // 자동 갱신 주기는 백엔드가 센다. 수동 갱신은 카운트다운 기준을 바꾸지 않는다.
-          onRefresh={() => {
-            loadUsages();
-          }}
+          // 백엔드가 계정 목록을 새로 만들고 카운트다운을 처음부터 다시 센 뒤 usage-tick을 보낸다.
+          onRefresh={() => api.accountRefresh().catch(() => loadUsages())}
         >
           <ClaudeSwitch onNotice={setNotice} />
         </LiveAccountsPanel>
@@ -738,6 +768,7 @@ export default function App() {
           onClose={close}
         />
       )}
+      <SkillPrompt onOpenSettings={() => setModal({ type: "settings", tab: "skills" })} />
       {modal?.type === "settings" && (
         <SettingsPanel
           onClose={close}

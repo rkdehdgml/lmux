@@ -1,8 +1,10 @@
-import { useState } from "react";
-import { AGENTS, type Agent, api, type Created, type Shell, type StoredState } from "./api";
+import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { AGENTS, type Agent, api, type ClaudeSwitchInfo, type Created, type Shell, type StoredState } from "./api";
 import { Dialog } from "./Dialog";
 import { KIND_NAMES } from "./KindBadge";
 import { type RunState, runningIn } from "./model";
+import { accountChoices, defaultLabel } from "./sessionAccounts";
 
 type Props = {
   state: StoredState;
@@ -23,6 +25,21 @@ export function NewSession({ state, runs, shells, onClose, onCreated, ...props }
   const [shell, setShell] = useState(initial.defaultShell);
   const [agent, setAgent] = useState<Agent>(initial.defaultAgent);
   const [command, setCommand] = useState("");
+  const [account, setAccount] = useState("");
+  const [infos, setInfos] = useState<ClaudeSwitchInfo[]>([]);
+  useEffect(() => {
+    // 계정 목록을 못 읽으면 선택을 숨길 뿐 세션 만들기는 막지 않는다. 창을 연 채 계정이 바뀌면 다시 읽고, 늦게 온 옛 응답은 버린다.
+    let latest = 0;
+    const load = () => {
+      const mine = ++latest;
+      api.claudeSwitchList().then((list) => mine === latest && setInfos(list), () => {});
+    };
+    load();
+    const off = listen<void>("claude-switch-changed", load);
+    return () => void off.then((f) => f());
+  }, []);
+  const choices = accountChoices(infos, shell);
+  const picked = choices.options.includes(account) ? account : "";
   const project = find(projectId);
   const takesPrompt = agent === "claude" || agent === "codex";
   const others = runningIn(state, runs, projectId);
@@ -44,6 +61,7 @@ export function NewSession({ state, runs, shells, onClose, onCreated, ...props }
             agent,
             customCommand: command,
             prompt: takesPrompt ? prompt : "",
+            ...(agent === "claude" && picked ? { account: picked } : {}),
           }),
         );
       }}
@@ -142,6 +160,19 @@ export function NewSession({ state, runs, shells, onClose, onCreated, ...props }
           />
         )}
       </div>
+      {agent === "claude" && choices.options.length > 0 && (
+        <div className="field">
+          <label htmlFor="ns-account">계정</label>
+          <select id="ns-account" className="input" value={picked} onChange={(e) => setAccount(e.target.value)}>
+            <option value="">{defaultLabel(choices.current)}</option>
+            {choices.options.map((e) => (
+              <option key={e} value={e}>
+                {e}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       {others.length > 0 && (
         <p className="warning" role="status">
           이 폴더에서 이미 "{others[0].name}" 세션이 실행 중이에요

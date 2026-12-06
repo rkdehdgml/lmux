@@ -56,6 +56,7 @@ export default function ClaudeSwitch({ onNotice }: { onNotice: (message: string)
       <h2 className="acc-switch-title">Claude 계정 전환</h2>
       {shown.map((info) => {
           const others = info.saved.filter((e) => e !== info.current?.toLowerCase());
+          const registered = !!info.current && others.length < info.saved.length;
           return (
             <div className="acc-switch-row" key={info.scope}>
               <div className="acc-switch-head">
@@ -93,6 +94,9 @@ export default function ClaudeSwitch({ onNotice }: { onNotice: (message: string)
                       {email}(으)로 전환
                     </button>
                   ))}
+                  {registered ? (
+                    <span className="muted">현재 계정 등록됨</span>
+                  ) : (
                   <button
                     className="btn"
                     disabled={busy}
@@ -100,6 +104,7 @@ export default function ClaudeSwitch({ onNotice }: { onNotice: (message: string)
                   >
                     현재 계정 등록
                   </button>
+                  )}
                 </div>
               )}
               {!info.pending && !info.switching && others.length === 0 && (

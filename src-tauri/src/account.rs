@@ -52,7 +52,8 @@ impl ClaudeDirs {
 
     pub fn keys(&self) -> Vec<String> {
         let all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut keys: Vec<String> = all.iter().map(|(k, _)| k.clone()).collect();
+        // 프로필 키(세션별 계정)는 위치가 아니므로 위치 목록에서 뺀다.
+        let mut keys: Vec<String> = all.iter().filter(|(k, _)| !crate::rates::is_profile_key(k)).map(|(k, _)| k.clone()).collect();
         keys.sort();
         keys.dedup();
         keys

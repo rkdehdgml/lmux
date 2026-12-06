@@ -8,6 +8,7 @@ import SetLook from "./SetLook";
 import SetPerf from "./SetPerf";
 import SetKeys from "./SetKeys";
 import SetMobile from "./SetMobile";
+import SetSkills from "./SetSkills";
 import SetAbout from "./SetAbout";
 
 type Props = {
@@ -16,7 +17,7 @@ type Props = {
   initialTab?: Tab;
 };
 
-export type Tab = "shells" | "notify" | "look" | "perf" | "keys" | "mobile" | "about";
+export type Tab = "shells" | "notify" | "look" | "perf" | "keys" | "mobile" | "skills" | "about";
 
 const NAV_ITEMS: { id: Tab; label: string }[] = [
   { id: "shells", label: "셸 프로필" },
@@ -25,6 +26,7 @@ const NAV_ITEMS: { id: Tab; label: string }[] = [
   { id: "perf", label: "성능" },
   { id: "keys", label: "단축키" },
   { id: "mobile", label: "모바일 · 휴대폰" },
+  { id: "skills", label: "스킬" },
   { id: "about", label: "정보 · 업데이트" },
 ];
 
@@ -153,6 +155,7 @@ export default function SettingsPanel({ onClose, shells = [], initialTab }: Prop
           )}
           {activeTab === "keys" && <SetKeys />}
           {activeTab === "mobile" && <SetMobile />}
+          {activeTab === "skills" && <SetSkills />}
           {activeTab === "about" && <SetAbout />}
         </div>
       </div>

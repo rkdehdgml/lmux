@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { describe, test, it, expect, afterEach, vi } from "vitest";
 import AccountsPanel, { UsageCluster, formatTokens, windowTotal, rateBar, resetText, resetLeft, resetAtText, ageText } from "./AccountsPanel";
 import type { AccountSummary } from "./api";
@@ -236,6 +236,29 @@ describe("갱신 주기", () => {
     expect(container.textContent).toContain("300초 후 갱신");
     expect((screen.getByLabelText("갱신 주기") as HTMLSelectElement).value).toBe("300");
     setTerminalPrefs(DEFAULT_SETTINGS);
+    cleanup();
+  });
+});
+
+describe("지금 갱신", () => {
+  it("마지막 갱신 시각은 현재 시각이 아니라 갱신한 시각이다", async () => {
+    const { LiveAccountsPanel } = await import("./AccountsPanel");
+    const at = new Date(2026, 11, 6, 16, 12, 48).getTime();
+    const { container } = render(<LiveAccountsPanel usages={[]} tickAt={at} onClose={() => {}} onRefresh={() => {}} />);
+    expect(container.textContent).toContain("마지막 갱신 16:12:48");
+    cleanup();
+  });
+
+  it("누르면 끝날 때까지 갱신 중으로 보이고 한 번만 실행한다", async () => {
+    let done!: () => void;
+    const onRefresh = vi.fn(() => new Promise<void>((r) => (done = r)));
+    render(<AccountsPanel usages={[]} tickSecs={5} onClose={() => {}} onRefresh={onRefresh} />);
+    fireEvent.click(screen.getByLabelText("지금 갱신"));
+    fireEvent.click(screen.getByLabelText("지금 갱신"));
+    expect(screen.getByLabelText("지금 갱신").textContent).toContain("갱신 중…");
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    done();
+    await waitFor(() => expect(screen.getByLabelText("지금 갱신").textContent).toContain("지금 갱신"));
     cleanup();
   });
 });
