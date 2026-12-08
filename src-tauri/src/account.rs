@@ -50,6 +50,22 @@ impl ClaudeDirs {
         }
     }
 
+    /// `dir`와 같되, 못 찾으면 목록을 지금 다시 만들어 한 번 더 찾는다(WSL이 방금 켜졌으면 60초 목록에 아직 없다).
+    pub fn dir_or_refresh(&self, key: &str, list: impl FnOnce() -> Vec<(String, PathBuf)>) -> Option<PathBuf> {
+        self.dir(key).or_else(|| {
+            let mut last = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(found) = self.dir(key) {
+                return Some(found);
+            }
+            if last.get(key).is_some_and(|t| t.elapsed() < REFRESH_GAP) {
+                return None;
+            }
+            self.replace(list());
+            last.insert(key.to_string(), std::time::Instant::now());
+            self.dir(key)
+        })
+    }
+
     pub fn keys(&self) -> Vec<String> {
         let all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // 프로필 키(세션별 계정)는 위치가 아니므로 위치 목록에서 뺀다.

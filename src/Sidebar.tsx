@@ -48,6 +48,8 @@ type Props = {
   onRenameProject: (project: Project, name: string) => void;
   onRenameGroup?: (group: SessionGroup, name: string) => void;
   onRenameSession: (session: SessionRecord, name: string) => void;
+  /** 있으면 세션의 연필 단추가 이름 입력 대신 이 수정 창을 연다. */
+  onEditSession?: (session: SessionRecord) => void;
   /** Claude 계정 목록(위치별). 없으면 "계정 바꿔 다시 시작" 항목을 보이지 않는다. */
   accountInfos?: ClaudeSwitchInfo[];
   onChangeAccount?: (session: SessionRecord) => void;
@@ -254,7 +256,8 @@ export function Sidebar(props: Props) {
           aria-label={`${session.name} 이름 바꾸기`}
           onClick={(e) => {
             e.stopPropagation();
-            setEditing(`s:${session.id}`);
+            if (props.onEditSession) props.onEditSession(session);
+            else setEditing(`s:${session.id}`);
           }}
         >
           <PencilIcon />

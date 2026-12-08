@@ -53,7 +53,7 @@ pub fn config_dir_of(app: &AppHandle, shell_id: &str, account: Option<&str>) -> 
     let scope = rates::key_for_shell(shell_id);
     let dirs: State<'_, ClaudeDirs> = app.state();
     let vault_dir: State<'_, VaultDir> = app.state();
-    let default_dir = dirs.dir(&scope).ok_or("이 위치의 Claude 설정 폴더를 하나로 정할 수 없어요")?;
+    let default_dir = dirs.dir_or_refresh(&scope, crate::account::scan_claude_dirs).ok_or("이 위치의 Claude 설정 폴더를 하나로 정할 수 없어요")?;
     match account.map(str::to_lowercase) {
         Some(a) if !dirs.email(&scope).is_some_and(|c| c.to_lowercase() == a) => {
             Ok(locs(&scope, &default_dir, data_dir(&vault_dir)?, &a)?.1.host)
@@ -84,7 +84,7 @@ pub fn prepare(app: &AppHandle, shell_id: &str, account: &str) -> Result<Option<
     if vault.holder(&scope, &account).is_none() {
         return Err(format!("{account} 계정이 이 위치에 등록돼 있지 않아요. 계정·사용량에서 먼저 등록해 주세요"));
     }
-    let default_dir = dirs.dir(&scope).ok_or("이 위치의 Claude 설정 폴더를 하나로 정할 수 없어요")?;
+    let default_dir = dirs.dir_or_refresh(&scope, crate::account::scan_claude_dirs).ok_or("이 위치의 Claude 설정 폴더를 하나로 정할 수 없어요")?;
     let (default, profile) = locs(&scope, &default_dir, data_dir(&vault_dir)?, &account)?;
     let done = match scope.strip_prefix("wsl:") {
         Some(distro) => profiles::prepare(&profile, &default, &WslSymlink(distro))?,
@@ -134,7 +134,7 @@ pub fn release(app: &AppHandle, scope: &str, email: &str) -> Result<(), String> 
         return Err(crate::acct_switch::IN_USE.into());
     }
     let dirs: State<'_, ClaudeDirs> = app.state();
-    let default_dir = dirs.dir(scope).ok_or("이 위치의 Claude 설정 폴더를 하나로 정할 수 없어요")?;
+    let default_dir = dirs.dir_or_refresh(scope, crate::account::scan_claude_dirs).ok_or("이 위치의 Claude 설정 폴더를 하나로 정할 수 없어요")?;
     let (_, profile) = locs(scope, &default_dir, data_dir(&vault_dir)?, email)?;
     vault.reclaim_from_profile(scope, email, &profile.host)
 }

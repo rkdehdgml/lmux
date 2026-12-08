@@ -1083,6 +1083,38 @@ fn session_set_account(app: AppHandle, id: String, account: Option<String>) -> R
     Ok(ws.store.state().clone())
 }
 
+/// 세션의 에이전트를 바꾼다. 도는 프로세스는 멈추고(WSL은 pane도 닫는다) 대화 ID는 지운다. 다시 여는 것은 화면이 한다.
+/// 바뀐 것이 없으면 `false`를 돌려주고 아무것도 멈추지 않는다.
+#[tauri::command(async)]
+fn session_set_agent(
+    app: AppHandle,
+    id: String,
+    agent: agent::Agent,
+    custom_command: String,
+) -> Result<(StoredState, bool), String> {
+    let workspace: Shared<'_> = app.state();
+    let sessions: State<'_, Sessions> = app.state();
+    let start_lock = start_lock_for(&id);
+    let _starting = start_lock.lock().unwrap_or_else(|e| e.into_inner());
+    // 잘못된 입력이 도는 세션을 끄지 않게 멈추기 전에 먼저 거른다.
+    let command = store::checked_agent_command(agent, &custom_command)?;
+    let pane = {
+        let ws = lock(&workspace)?;
+        let s = ws.store.state().sessions.iter().find(|s| s.id == id).ok_or("세션이 없어요")?;
+        if s.agent == agent && s.custom_command == command {
+            return Ok((ws.store.state().clone(), false));
+        }
+        ws.tmux_cleanup(&id)
+    };
+    sessions.kill(&id);
+    if let Some(pane) = pane {
+        pane.run_checked().map_err(|e| format!("tmux pane을 닫지 못했어요: {e}"))?;
+    }
+    let mut ws = lock(&workspace)?;
+    let changed = ws.store.set_session_agent(&id, agent, &custom_command)?;
+    Ok((ws.store.state().clone(), changed))
+}
+
 #[tauri::command(async)]
 fn layout_set(workspace: Shared<'_>, tree: Node) -> Result<(), String> {
     lock(&workspace)?.store.set_layout(tree)
@@ -1717,6 +1749,7 @@ pub fn run() {
             session_resize,
             session_kill,
             session_set_account,
+            session_set_agent,
             layout_set,
             layout_save,
             layout_delete,

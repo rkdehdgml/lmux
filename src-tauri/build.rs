@@ -19,6 +19,7 @@ const COMMANDS: &[&str] = &[
     "session_resize",
     "session_kill",
     "session_set_account",
+    "session_set_agent",
     "layout_set",
     "layout_save",
     "layout_delete",

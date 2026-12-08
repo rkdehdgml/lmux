@@ -40,6 +40,7 @@ import {
 import { type RunState, recordExit, sessionStatus, type SessionHookState } from "./model";
 import { NewProject } from "./NewProject";
 import { AccountRestart } from "./AccountRestart";
+import { EditSession } from "./EditSession";
 import { NewSession } from "./NewSession";
 import { PaneGrid } from "./PaneGrid";
 import { SessionPanel } from "./SessionPanel";
@@ -58,6 +59,7 @@ type Modal =
   | { type: "remove-project"; project: Project }
   | { type: "layouts" }
   | { type: "account-restart"; session: SessionRecord }
+  | { type: "edit-session"; session: SessionRecord }
   | { type: "accounts" }
   | { type: "changes"; project: Project }
   | { type: "settings"; tab?: SettingsTab };
@@ -638,6 +640,7 @@ export default function App() {
           onRemoveProject={(project) => setModal({ type: "remove-project", project })}
           onDeleteSession={(session) => setModal({ type: "delete-session", session })}
           accountInfos={switchInfos}
+          onEditSession={(session) => setModal({ type: "edit-session", session })}
           onChangeAccount={(session) => setModal({ type: "account-restart", session })}
           onRenameProject={(project, name) =>
             api.renameProject(project.id, name).then(setState, (error) => setNotice(String(error)))
@@ -726,6 +729,30 @@ export default function App() {
             arrange(() => ({ tree: prune(layout.tree, ids), focus: 0 }));
           }}
           onDelete={async (id) => void setState(await api.deleteLayout(id))}
+        />
+      )}
+      {modal?.type === "edit-session" && (
+        <EditSession
+          session={modal.session}
+          infos={switchInfos}
+          onSave={async (edit) => {
+            const { session } = modal;
+            if (edit.name.trim() !== session.name) setState(await api.renameSession(session.id, edit.name));
+            let reopen = false;
+            try {
+              const [afterAgent, agentChanged] = await api.sessionSetAgent(session.id, edit.agent, edit.customCommand);
+              setState(afterAgent);
+              reopen = agentChanged;
+              if (edit.agent === "claude" && (edit.account ?? "") !== (session.account?.toLowerCase() ?? "")) {
+                setState(await api.sessionSetAccount(session.id, edit.account));
+                reopen = true;
+              }
+            } finally {
+              // 계정이 거절돼도 에이전트는 이미 바뀌고 옛 프로세스는 멈췄으니 새 설정으로 다시 연다.
+              if (reopen) restart(session.id).catch((error) => setNotice(String(error)));
+            }
+          }}
+          onClose={close}
         />
       )}
       {modal?.type === "account-restart" && (

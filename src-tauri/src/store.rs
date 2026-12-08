@@ -504,6 +504,18 @@ fn checked_name(name: &str) -> Result<String, String> {
     Ok(name.into())
 }
 
+/// 에이전트에 맞는 직접 입력 명령(직접 입력이 아니면 빈 문자열). 프로세스를 멈추기 **전에** 부를 수 있게 따로 둔다.
+pub fn checked_agent_command(agent: Agent, custom_command: &str) -> Result<String, String> {
+    let custom = custom_command.trim();
+    if agent != Agent::Custom {
+        return Ok(String::new());
+    }
+    if custom.is_empty() || custom.chars().any(char::is_control) {
+        return Err("실행할 명령을 입력해 주세요(한 줄, 제어 문자 없이)".into());
+    }
+    Ok(custom.into())
+}
+
 impl Store {
     /// 두 번째 값은 사용자에게 보여 줄 경고.
     pub fn open(dir: &Path) -> (Store, Option<String>) {
@@ -775,6 +787,28 @@ impl Store {
             session.account = account;
             Ok(())
         })
+    }
+
+    /// 세션의 에이전트(와 직접 입력 명령)를 바꾼다. 다른 에이전트의 대화는 이어받을 수 없어 대화 ID를 지우고,
+    /// Claude가 아니면 계정도 지운다. 같은 값이면 아무것도 하지 않고 `false`를 돌려준다.
+    pub fn set_session_agent(&mut self, id: &str, agent: Agent, custom_command: &str) -> Result<bool, String> {
+        let command = checked_agent_command(agent, custom_command)?;
+        match self.state().sessions.iter().find(|s| s.id == id) {
+            None => return Err("세션이 없어요".into()),
+            Some(s) if s.agent == agent && s.custom_command == command => return Ok(false),
+            Some(_) => {}
+        }
+        self.change(|state| {
+            let session = state.sessions.iter_mut().find(|s| s.id == id).ok_or("세션이 없어요")?;
+            session.agent = agent;
+            session.custom_command = command;
+            session.agent_session = None;
+            if agent != Agent::Claude {
+                session.account = None;
+            }
+            Ok(())
+        })?;
+        Ok(true)
     }
 
     /// 에이전트 대화 ID를 기록한다. 같은 값이면 디스크에 다시 쓰지 않는다.
@@ -1641,6 +1675,40 @@ mod tests {
         let (mut store, _) = Store::open(&data);
         assert!(add(&mut store, &temp.sub("w")).is_err());
         assert!(store.state().projects.is_empty());
+    }
+
+    #[test]
+    fn changing_the_agent_drops_the_old_conversation_and_account_and_validates_the_command() {
+        let temp = Temp::new("agent-change");
+        let data = temp.0.join("data");
+        let (mut store, _) = Store::open(&data);
+        let project = add(&mut store, &temp.sub("w")).unwrap();
+        let s = store.add_session(&project.id, "a", "cmd", Agent::Claude, "").unwrap();
+        store.set_session_account(&s.id, Some("a@x.com")).unwrap();
+        store.set_agent_session(&s.id, "conv-1").unwrap();
+        // 같은 값은 아무것도 바꾸지 않는다.
+        assert!(!store.set_session_agent(&s.id, Agent::Claude, "ignored").unwrap());
+        assert_eq!(store.state().sessions[0].agent_session.as_deref(), Some("conv-1"));
+        // 직접 입력은 명령이 필요하고, 잘못되면 아무것도 저장하지 않는다.
+        assert!(store.set_session_agent(&s.id, Agent::Custom, "  ").is_err());
+        assert!(store.set_session_agent(&s.id, Agent::Custom, "a\u{7}b").is_err());
+        assert!(store.set_session_agent("none", Agent::Codex, "").is_err());
+        // 멈추기 전에 부르는 검사도 같은 규칙이다(탭 같은 제어 문자 거절, 다른 에이전트는 빈 명령).
+        assert!(checked_agent_command(Agent::Custom, "a\tb").is_err());
+        assert_eq!(checked_agent_command(Agent::Custom, " x ").unwrap(), "x");
+        assert_eq!(checked_agent_command(Agent::Codex, "x").unwrap(), "");
+        assert_eq!(store.state().sessions[0].agent, Agent::Claude);
+        assert_eq!(store.state().sessions[0].account.as_deref(), Some("a@x.com"));
+        // Claude가 아닌 것으로 바꾸면 대화 ID와 계정이 지워진다.
+        assert!(store.set_session_agent(&s.id, Agent::Custom, " aider ").unwrap());
+        let now = &store.state().sessions[0];
+        assert_eq!((now.agent, now.custom_command.as_str(), now.agent_session.clone(), now.account.clone()), (Agent::Custom, "aider", None, None));
+        // 직접 입력에서 벗어나면 명령도 비운다.
+        assert!(store.set_session_agent(&s.id, Agent::Codex, "aider").unwrap());
+        assert_eq!(store.state().sessions[0].custom_command, "");
+        // 다시 읽어도 유지된다.
+        let (store, _) = Store::open(&data);
+        assert_eq!(store.state().sessions[0].agent, Agent::Codex);
     }
 
     #[test]

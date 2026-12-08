@@ -64,7 +64,8 @@ pub fn has_paste_marker(screen: &str) -> bool {
         line.trim_start().strip_prefix(CODEX_PROMPT_MARK).is_some_and(|rest| {
             let rest = rest.trim();
             // 좁은 화면에서는 표식이 여러 줄로 나뉘어 `chars]`가 다음 줄에 있을 수 있어 앞부분만 본다.
-            rest.starts_with("[Pasted Content ")
+            // 화면에서는 `› [새 [Pasted Content 1028 chars]`처럼 표식 앞에 글이 붙어 보이기도 한다.
+            rest.contains("[Pasted Content ")
         })
     })
 }
@@ -97,6 +98,11 @@ pub fn looks_waiting(agent: Agent, screen: &str) -> bool {
         && screen
             .lines()
             .any(|l| CODEX_WAITING.iter().any(|m| line_starts_with(l, m)) || is_numbered_menu_line(l))
+}
+
+/// `• Working (5s • esc to interrupt)` 줄이 있는지. 본문 속에 같은 문구가 섞여 있어도(예: 이 문구를 설명하는 답변) 작업 중으로 보지 않는다.
+pub fn has_working_line(screen: &str) -> bool {
+    screen.lines().any(|l| line_starts_with(l, "Working") && l.contains(CODEX_WORKING))
 }
 
 /// 줄이 표식으로 **시작**하는지(앞의 `›`·`•`·번호 같은 기호는 건너뛴다). 대화 본문이나 입력한 글 속에
@@ -132,10 +138,7 @@ pub fn codex_screen_state(screen: &str) -> AgentState {
         return AgentState::Waiting;
     }
     // `• Working (5s • esc to interrupt)`: 줄이 Working으로 시작하고 표식을 담을 때만(본문 속 문구는 제외).
-    if screen
-        .lines()
-        .any(|l| line_starts_with(l, "Working") && l.contains(CODEX_WORKING))
-    {
+    if has_working_line(screen) {
         return AgentState::Working;
     }
     let has_prompt = screen
@@ -158,6 +161,15 @@ pub fn codex_screen_state(screen: &str) -> AgentState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_text_mentioning_the_working_marker_is_not_a_working_line() {
+        let body = "• 원인: 화면에 esc to interrupt 문구가 남으면 작업 중으로 본다\n› [Pasted Content 1192 chars]\n";
+        assert!(!has_working_line(body));
+        assert!(draft_is_in_input_checked(body, &"가".repeat(1192), true));
+        assert!(has_paste_marker("› [새 [Pasted Content 1028 chars]\n"));
+        assert!(has_working_line("• Working (5s • esc to interrupt)\n"));
+    }
 
     /// Codex는 아주 긴 붙여넣기를 입력창에 `[Pasted Content N chars]`로 접어 보여 준다(글 내용은 보이지 않는다).
     #[test]

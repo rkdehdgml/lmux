@@ -2,11 +2,11 @@
 //! 앱 상태에는 `Host`로만 접근해서 가짜 호스트로 규칙을 시험한다.
 
 use super::api::{ApiError, ControlApi, SessionInfo, WaitResult};
-use super::patterns::{BUSY_MS, CODEX_WORKING};
+use super::patterns::BUSY_MS;
 use super::screen::{render, render_history};
 use super::send::{payload, sanitize};
 use super::server::MAX_TIMEOUT_SEC;
-use super::state::{AgentState, classify, draft_is_in_input_checked, has_paste_marker, looks_waiting};
+use super::state::{AgentState, classify, draft_is_in_input_checked, has_paste_marker, has_working_line, looks_waiting};
 
 /// 붙여넣은 글이 입력창에 보이는지 확인하는 최대 횟수. 간격은 붙여넣기 뒤 대기 시간(300ms)이라 약 3초다.
 /// 1000자가 넘는 글은 Codex가 입력창에 다 그리기까지 걸려, 한 번만 보면 Enter를 잘못 거부한다.
@@ -256,7 +256,7 @@ impl<H: Host> Control<H> {
             std::thread::sleep(self.enter_delay * 4);
             let Some(snap) = self.same_run_snapshot(&target.id, run) else { return Ok(()) };
             let screen = render(&snap.bytes, snap.cols, snap.rows, 60);
-            if screen.contains(CODEX_WORKING)
+            if has_working_line(&screen)
                 || looks_waiting(target.agent, &screen)
                 || matches!(self.host.hook(&target.id), Some(Live::Waiting { .. }))
                 || !draft_is_in_input_checked(&screen, text, allow_marker)
@@ -416,7 +416,7 @@ impl<H: Host> ControlApi for Control<H> {
                             AgentState::Idle
                         ),
                         Agent::Codex => {
-                            !screen.contains(CODEX_WORKING)
+                            !has_working_line(&screen)
                                 && draft_is_in_input_checked(&screen, &text, !marker_before)
                         }
                         _ => false,

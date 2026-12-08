@@ -217,6 +217,9 @@ export const api = {
   createSession: (session: NewSession) => invoke<Created>("session_create", session),
   sessionSetAccount: (id: string, account: string | null) =>
     invoke<StoredState>("session_set_account", { id, account }),
+  /** 에이전트를 바꾼다(도는 프로세스는 멈추고 대화 ID는 지운다). 두 번째 값은 실제로 바뀌었는지. */
+  sessionSetAgent: (id: string, agent: Agent, customCommand: string) =>
+    invoke<[StoredState, boolean]>("session_set_agent", { id, agent, customCommand }),
   deleteSession: (id: string) => invoke<StoredState>("session_delete", { id }),
   renameProject: (id: string, name: string) => invoke<StoredState>("project_rename", { id, name }),
   setProjectWorktree: (id: string, enabled: boolean) =>

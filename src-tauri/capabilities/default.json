@@ -25,6 +25,7 @@
     "allow-session-resize",
     "allow-session-kill",
     "allow-session-set-account",
+    "allow-session-set-agent",
     "allow-layout-set",
     "allow-layout-save",
     "allow-layout-delete",
