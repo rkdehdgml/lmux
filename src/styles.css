@@ -1208,7 +1208,8 @@ body.dragging * {
   border-radius: 7px;
 }
 .sess-group-head:hover { background: var(--surface-2) }
-.sess-group-count { font-size: 11px; font-weight: 400; color: var(--working) }
+.sess-group-name { min-width: 0; word-break: keep-all; overflow-wrap: break-word } /* 한글도 단어(공백) 단위로 줄바꿈 */
+.sess-group-count { font-size: 11px; font-weight: 400; color: var(--working); white-space: nowrap; flex-shrink: 0 }
 .sess-group-bar:hover .sess-del { opacity: 1 }
 .sess-wrap.in-group::before { display: none }
 /* 묶음 안 칸을 화면 분할 모양으로: 2개 좌우, 3개 왼쪽 1·오른쪽 2, 4개 2×2(열 방향 순서) */
