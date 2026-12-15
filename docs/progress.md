@@ -259,3 +259,9 @@
 ## 세션별 Claude 계정 지정 (2026-12-06, 구현 중)
 - 한 일: `profiles.rs`(프로필 폴더 준비·정션/심볼릭 링크), `session_profile.rs`(앱 상태 연결·대화 기록 복사·release), `acct_switch.rs` holder 규칙, `session_set_account`·`session_create(account)`, `store.rs` `account` 필드, 화면(새 세션 선택·"계정 바꿔 다시 시작"·칩). 결정 D117.
 - 검증: `cargo test --lib` 476 통과(9 무시, Lmux 세션 변수 비움), vitest 197 통과, tsc 0. 실제 앱 실행·두 번째 실제 계정 로그인은 재설치 후 사용자 확인 필요. Codex 교차검증 결과는 `docs/reviews/session-accounts.md`.
+
+## 핑크 테마 (2026-12-15)
+- 한 일: 설정 → 화면 → 테마에 4번째 선택지 "핑크"(밝은 파스텔) 추가. 기능 변경 없음. 터미널도 밝은 핑크 팔레트·최소 대비 4.5로 바뀌고, 테마를 바꾸면 열린 터미널에도 바로 적용(`lmux-theme` 이벤트). 목업 `docs/mockups/PinkTheme.html`.
+- 바뀐 파일: `src/styles.css`, `src/theme.ts`(+`theme.test.ts`), `src/TerminalView.tsx`, `src/SetLook.tsx`(+테스트), `src/ChangesPanel.tsx`·`src/AccountsPanel.tsx`(하드코딩 색 → 변수, 다크는 같은 색).
+- 검증: tsc 0, vitest 206 통과, `npm run tauri build` 설치 파일 생성. Codex 교차검증 3회, 높음·중간 없음(`docs/reviews/pink-theme.md`).
+- 남은 문제: 실제 앱 화면 확인은 재설치 후 사용자. 라이트 테마 상태색 대비 미달은 기존 문제로 별도 처리.

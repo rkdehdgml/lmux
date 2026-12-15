@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Lmux 핑크 테마 미리보기</title>
+<style>
+/* 미리보기 전용 정적 목업 — 실제 앱 코드와 무관. 색은 구현 시 [data-theme="pink"] 변수로 옮긴다. */
+:root{
+  --bg:#fff1f5; --surface:#ffffff; --surface-2:#ffe6ee; --control:#fbd3e1; --line:#f3c2d3;
+  --terminal:#fff8fb; --term-text:#4a2535;
+  --text:#3b1f2b; --muted:#7a4a5c; --dim:#8d5a6e;
+  --accent:#d6336c; --accent-soft:#ffd9e6; --on-accent:#ffffff;
+  --working:#b0245a; --waiting:#a85a00; --done:#1a7a4a; --error:#c41a2a; --shown:#7b3fc4;
+  --ui:"Noto Sans KR","Malgun Gothic",sans-serif; --mono:"JetBrains Mono",Consolas,monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#f7dbe5;font-family:var(--ui);color:var(--text);font-size:13px}
+.note{padding:10px 18px;background:#3b1f2b;color:#ffe6ee;font-size:12px}
+.app{display:grid;grid-template-columns:260px 1fr;grid-template-rows:44px 1fr;height:560px;margin:16px;border-radius:14px;overflow:hidden;box-shadow:0 12px 40px #d6336c33,0 0 0 1px var(--line);background:var(--bg)}
+.topbar{grid-column:1/3;display:flex;align-items:center;gap:10px;padding:0 14px;background:var(--surface);border-bottom:1px solid var(--line)}
+.logo{font-weight:700;color:var(--accent);letter-spacing:.3px}
+.spacer{flex:1}
+.btn{font:inherit;border:1px solid var(--line);background:var(--surface-2);color:var(--text);border-radius:9px;padding:6px 12px;cursor:pointer}
+.btn:hover{background:var(--control)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+.btn.primary:hover{background:#bf2a5f}
+.btn:focus-visible,.sess:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.side{background:var(--surface);border-right:1px solid var(--line);padding:12px;display:flex;flex-direction:column;gap:6px;overflow:auto}
+.proj{font-size:11px;color:var(--dim);font-weight:700;margin:8px 4px 2px;letter-spacing:.4px}
+.sess{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:10px;color:var(--text);cursor:pointer}
+.sess:hover{background:var(--surface-2)}
+.sess.on{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
+.dot{width:9px;height:9px;border-radius:50%;flex:none}
+.sess small{display:block;color:var(--dim);font-size:11px}
+.badge{font-size:10px;padding:2px 7px;border-radius:999px;background:var(--control);color:var(--muted);font-weight:600}
+.badge.shown{background:#eadcff;color:var(--shown)}
+.main{display:flex;flex-direction:column;min-width:0}
+.layoutbar{display:flex;gap:6px;padding:8px 12px;background:var(--bg)}
+.chip{padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--muted);font-size:12px}
+.chip.on{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.grid{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 12px 12px;min-height:0}
+.pane{display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden;min-height:0}
+.pane.focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.panehead{display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--surface-2);border-bottom:1px solid var(--line);font-weight:600}
+.term{flex:1;background:var(--terminal);color:var(--term-text);font:12px/1.55 var(--mono);padding:10px 12px;overflow:hidden;white-space:pre}
+.term .g{color:#1a7a4a}.term .b{color:#2558c8}.term .r{color:#c41a2a}.term .y{color:#8a5c00}.term .p{color:#b0245a;font-weight:600}.term .d{color:#8d5a6e}
+.approve{display:flex;align-items:center;gap:8px;padding:7px 10px;background:#fff1d6;color:#7a4d00;border-top:1px solid #f0d9a0}
+.btn.approve{background:#ffe3a8;border-color:#e6c36e;color:#6b4200}
+.dialogwrap{margin:0 16px 24px;display:flex;gap:16px;flex-wrap:wrap}
+.dialog{flex:1;min-width:340px;background:var(--surface);border-radius:16px;padding:18px;box-shadow:0 20px 50px #d6336c2e,0 0 0 1px var(--line)}
+.dialog h3{margin:0 0 12px;font-size:15px}
+.seg{display:flex;gap:8px;margin-bottom:12px}
+.opt{flex:1;border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center;background:var(--surface-2);color:var(--muted)}
+.opt.on{box-shadow:inset 0 0 0 2px var(--accent);background:var(--accent-soft);color:var(--text);font-weight:600}
+.info{background:var(--surface-2);border-radius:10px;padding:9px 11px;color:var(--text);margin-bottom:8px}
+.warning{background:#fff1d6;color:#7a4d00;border-radius:10px;padding:9px 11px;margin-bottom:8px}
+.err{background:#ffe0e4;color:#a5121f;border-radius:10px;padding:9px 11px}
+.bar{height:8px;border-radius:4px;background:var(--control);overflow:hidden;margin:6px 0 12px}.bar i{display:block;height:100%;background:linear-gradient(90deg,#f06292,var(--accent))}
+</style>
+</head>
+<body>
+<div class="note">Lmux 핑크 테마 미리보기(밝은 파스텔 핑크) — 정적 목업입니다. 마음에 들지 않는 부분을 알려 주세요. 승인 전에는 앱 코드를 바꾸지 않았습니다.</div>
+
+<div class="app">
+  <div class="topbar">
+    <span class="logo">Lmux</span>
+    <span class="badge">3 세션</span>
+    <span class="spacer"></span>
+    <button class="btn">계정·사용량</button>
+    <button class="btn">설정</button>
+    <button class="btn primary">+ 새 세션</button>
+  </div>
+
+  <aside class="side">
+    <div class="proj">내 프로젝트 · SVN</div>
+    <div class="sess on" tabindex="0"><span class="dot" style="background:var(--working)"></span><div style="flex:1">Claude · 로그인 수정<small>작업 중 · 컨텍스트 42%</small></div><span class="badge shown">표시 중</span></div>
+    <div class="sess" tabindex="0"><span class="dot" style="background:var(--waiting)"></span><div style="flex:1">Codex · 교차검증<small>승인 대기</small></div><span class="badge shown">표시 중</span></div>
+    <div class="sess" tabindex="0"><span class="dot" style="background:var(--done)"></span><div style="flex:1">PowerShell<small>완료</small></div></div>
+    <div class="proj">웹 프로젝트 · Git</div>
+    <div class="sess" tabindex="0"><span class="dot" style="background:var(--error)"></span><div style="flex:1">Claude · 빌드 오류<small>오류</small></div></div>
+    <div class="sess" tabindex="0"><span class="dot" style="background:var(--dim)"></span><div style="flex:1">WSL Ubuntu<small>대기</small></div></div>
+  </aside>
+
+  <section class="main">
+    <div class="layoutbar"><span class="chip on">2열</span><span class="chip">3열</span><span class="chip">2×2</span><span class="chip">1+2</span></div>
+    <div class="grid">
+      <div class="pane focus">
+        <div class="panehead"><span class="dot" style="background:var(--working)"></span>Claude · 로그인 수정<span class="spacer"></span><span class="badge">변경 4</span></div>
+<div class="term"><span class="d">~/work/login</span> <span class="p">❯</span> claude
+<span class="g">✔</span> 로그인 검증 함수 수정 완료
+<span class="b">ℹ</span> src/auth.ts 12줄 변경
+<span class="y">⚠</span> 테스트 1건 건너뜀
+<span class="r">✘</span> lint: 미사용 변수 2개
+<span class="d">입력 대기 중…</span> <span class="p">█</span></div>
+      </div>
+      <div class="pane">
+        <div class="panehead"><span class="dot" style="background:var(--waiting)"></span>Codex · 교차검증</div>
+<div class="term"><span class="d">~/work/login</span> <span class="p">❯</span> codex
+읽기 전용으로 검토 중…
+<span class="y">승인이 필요한 명령이 있어요</span>
+  rg "TODO" src/
+</div>
+        <div class="approve">승인 대기 <span class="spacer"></span><button class="btn approve">승인</button><button class="btn">거절</button></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="dialogwrap">
+  <div class="dialog">
+    <h3>설정 · 모양</h3>
+    <div class="seg"><div class="opt">다크</div><div class="opt">라이트</div><div class="opt">시스템</div><div class="opt on">핑크</div></div>
+    <div class="info">테마는 즉시 적용돼요.</div>
+    <div class="warning">저장하지 않은 변경이 있어요.</div>
+    <div class="err">계정 폴더를 찾을 수 없어요.</div>
+  </div>
+  <div class="dialog">
+    <h3>계정 · 사용량</h3>
+    <div>5시간 한도 62%</div><div class="bar"><i style="width:62%"></i></div>
+    <div>주간 한도 31%</div><div class="bar"><i style="width:31%"></i></div>
+    <div style="display:flex;gap:8px"><button class="btn">지금 갱신</button><button class="btn primary">계정 추가</button></div>
+  </div>
+</div>
+</body>
+</html>

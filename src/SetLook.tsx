@@ -1,5 +1,6 @@
 import type { AppSettings } from "./api";
 import { DEFAULT_FONT, FONTS, fontStack } from "./fonts";
+import { PINK_TERM } from "./theme";
 
 const clampTo = (value: number, min: number, max: number, fallback: number) =>
   Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
@@ -22,6 +23,10 @@ const ACCENT_COLORS = [
 ];
 
 export default function SetLook({ settings, onChange }: Props) {
+  const pinkTerm = settings.theme === "pink";
+  const preview = pinkTerm
+    ? { ...PINK_TERM, background: PINK_TERM.background!, foreground: PINK_TERM.foreground!, green: PINK_TERM.green!, brightBlack: PINK_TERM.brightBlack! }
+    : { background: "#0B0D10", foreground: "#D5D9E0", green: "#4CC79A", brightBlack: "#8A93A5" };
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
       <div>
@@ -34,11 +39,12 @@ export default function SetLook({ settings, onChange }: Props) {
       {/* 테마 */}
       <section>
         <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>테마</h3>
-        <div role="radiogroup" aria-label="테마" style={{ display: "grid", gridTemplateColumns: "repeat(3,minmax(0,1fr))", gap: 10 }}>
+        <div role="radiogroup" aria-label="테마" style={{ display: "grid", gridTemplateColumns: "repeat(4,minmax(0,1fr))", gap: 10 }}>
           {[
             { value: "dark", label: "다크" },
             { value: "light", label: "라이트" },
             { value: "system", label: "Windows 설정 따라가기" },
+            { value: "pink", label: "핑크" },
           ].map((t) => (
             <button
               key={t.value}
@@ -49,16 +55,16 @@ export default function SetLook({ settings, onChange }: Props) {
                 display: "flex", flexDirection: "column", gap: 8, padding: 10, borderRadius: 12,
                 background: "var(--surface)", cursor: "pointer", fontSize: 13, border: 0,
                 color: "var(--text)", fontFamily: "inherit", textAlign: "left",
-                boxShadow: settings.theme === t.value ? "inset 0 0 0 2px #2F6FE4" : undefined,
+                boxShadow: settings.theme === t.value ? "inset 0 0 0 2px var(--accent)" : undefined,
               }}
             >
               <span style={{
                 display: "flex", height: 72, borderRadius: 8, padding: 8, gap: 6,
-                background: t.value === "light" ? "#F4F5F7" : "#0E1014",
+                background: t.value === "light" ? "#F4F5F7" : t.value === "pink" ? "#FFF1F5" : "#0E1014",
               }}>
                 {t.value !== "system" && <>
-                  <span style={{ width: "30%", background: t.value === "light" ? "#FFFFFF" : "#14171D", borderRadius: 4 }} />
-                  <span style={{ flex: 1, background: t.value === "light" ? "#E9EBEF" : "#0B0D10", borderRadius: 4 }} />
+                  <span style={{ width: "30%", background: t.value === "light" ? "#FFFFFF" : t.value === "pink" ? "#FFFFFF" : "#14171D", borderRadius: 4 }} />
+                  <span style={{ flex: 1, background: t.value === "light" ? "#E9EBEF" : t.value === "pink" ? "#FFD9E6" : "#0B0D10", borderRadius: 4 }} />
                 </>}
               </span>
               {t.label}
@@ -182,14 +188,14 @@ export default function SetLook({ settings, onChange }: Props) {
             <div
               className="mono"
               style={{
-                background: "#0B0D10", borderRadius: 9, padding: "12px 14px",
+                background: preview.background, borderRadius: 9, padding: "12px 14px",
                 fontFamily: fontStack(settings.terminalFont),
                 fontSize: settings.terminalFontSize, lineHeight: settings.terminalLineHeight,
-                color: "#D5D9E0", whiteSpace: "pre-wrap",
+                color: preview.foreground, whiteSpace: "pre-wrap",
               }}
             >
-              <span style={{ color: "#4CC79A" }}>⏺</span>{" "}Update(apply.jsp){"\n"}
-              <span style={{ color: "#8A93A5" }}>  ⎿  Updated apply.jsp with 8 additions</span>{"\n"}
+              <span style={{ color: preview.green }}>⏺</span>{" "}Update(apply.jsp){"\n"}
+              <span style={{ color: preview.brightBlack }}>  ⎿  Updated apply.jsp with 8 additions</span>{"\n"}
               ⏺ 미리보기: 한글과 English가 섞여도 줄이 맞아요.
             </div>
           </div>

@@ -8,6 +8,7 @@ import { fitHeld, onFitRelease } from "./fitGate";
 import { landFocus } from "./focus";
 import { terminalOptions } from "./fonts";
 import { clipboardAction, isImageOnlyPaste, isTerminalReply } from "./keys";
+import { terminalContrast, terminalTheme } from "./theme";
 import { latestOnly } from "./serial";
 import { getTerminalPrefs, subscribeTerminalPrefs } from "./terminalPrefs";
 
@@ -76,13 +77,14 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
       cursorBlink: true,
       scrollback: 10_000,
       windowsPty: { backend: "conpty", buildNumber: osBuild },
-      theme: {
-        background: "#0B0D10",
-        foreground: "#D5D9E0",
-        cursor: "#D5D9E0",
-        selectionBackground: "#2F6FE466",
-      },
+      theme: terminalTheme(),
+      minimumContrastRatio: terminalContrast(),
     });
+    const onTheme = () => {
+      term.options.theme = terminalTheme();
+      term.options.minimumContrastRatio = terminalContrast();
+    };
+    window.addEventListener("lmux-theme", onTheme);
     const fit = new FitAddon();
     term.loadAddon(fit);
     // 경계선을 끄는 중에는 맞추지 않는다. 놓을 때 한 번 맞춘다(fitGate).
@@ -213,6 +215,7 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
 
     return () => {
       disposed = true;
+      window.removeEventListener("lmux-theme", onTheme);
       stopPrefs?.();
       if (onPaste) el.removeEventListener("paste", onPaste, true);
       observer?.disconnect();

@@ -44,3 +44,10 @@ test("숫자 칸을 지나가기만 하면 변경으로 알리지 않고, 범위
   fireEvent.blur(size);
   expect(onChange).toHaveBeenLastCalledWith({ terminalFontSize: 24 });
 });
+
+test("핑크 테마를 고를 수 있다", () => {
+  const onChange = vi.fn();
+  render(<SetLook settings={defaults} onChange={onChange} />);
+  fireEvent.click(screen.getByRole("radio", { name: "핑크" }));
+  expect(onChange).toHaveBeenCalledWith({ theme: "pink" });
+});

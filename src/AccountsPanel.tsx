@@ -266,7 +266,7 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh, ti
                       </div>
                       {bar && (
                         <div className="bar">
-                          <span style={{ width: `${bar.width}%`, background: "#5B9DFF" }} />
+                          <span style={{ width: `${bar.width}%`, background: "var(--bar-fill, #5B9DFF)" }} />
                         </div>
                       )}
                       <div className="acc-tokens muted">

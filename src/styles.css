@@ -1317,3 +1317,133 @@ body.dragging * {
 .skill-state.different { color:#e0a030;border-color:#e0a030 }
 .skill-prompt-list { list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px }
 .link-btn { background:none;border:0;padding:0;color:var(--shown,#8b7cf6);cursor:pointer;font:inherit;text-decoration:underline }
+
+/* 핑크 테마(밝은 파스텔) — docs/mockups/PinkTheme.html 기준. 아래 규칙은 라이트 규칙을 핑크 색으로 옮긴 것 */
+[data-theme="pink"] {
+  --bg: #fff1f5;
+  --surface: #ffffff;
+  --surface-2: #ffe6ee;
+  --control: #fbd3e1;
+  --terminal: #fff8fb;
+  --text: #3b1f2b;
+  --muted: #7a4a5c;
+  --dim: #7d4a5f;
+  --accent: #d6336c;
+  --working: #9a1d4e;
+  --waiting: #8a4a00;
+  --done: #14683c;
+  --error: #a8141f;
+  --shown: #7b3fc4;
+  color-scheme: light;
+}
+[data-theme="pink"] .settings-sw.on { background: var(--accent); }
+[data-theme="pink"] .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+[data-theme="pink"] .term-notice { background: #ffe0e4; color: #a5121f; }
+[data-theme="pink"] :focus-visible { outline-color: var(--accent); }
+[data-theme="pink"] .topbar { border-bottom-color: #f3c2d3; }
+[data-theme="pink"] .sess.on { background: #ffd9e6; }
+[data-theme="pink"] .sess-wrap.on { background: #ffd9e6; }
+[data-theme="pink"] .btn.danger { background: #fde8ea; color: #c41a2a; }
+[data-theme="pink"] .btn.pressed { background: #f3c2d3; }
+[data-theme="pink"] .dialog {
+  background: var(--surface);
+  box-shadow: 0 30px 80px #00000030, 0 0 0 1px #f3c2d3;
+}
+[data-theme="pink"] .info { background: #ffe6ee; color: var(--text); }
+[data-theme="pink"] .warning { background: #fff4dc; color: #8a5c00; }
+[data-theme="pink"] .banner { background: #fff4dc; color: #8a5c00; }
+[data-theme="pink"] .segment { background: #ffe6ee; }
+[data-theme="pink"] .segment.on { background: #ffd9e6; }
+[data-theme="pink"] .dialog-error { background: #fde8ea; color: #c41a2a; }
+[data-theme="pink"] .term-notice { background: #fde8ea; color: #c41a2a; }
+[data-theme="pink"] .approve-row { background: #fff4dc; border-top: 1px solid #f0d9a0; }
+[data-theme="pink"] .btn.approve { background: #fff4dc; color: #8a5c00; }
+[data-theme="pink"] .btn.approve:hover { background: #faeec8; }
+[data-theme="pink"] .btn.approve.ghost { background: transparent; color: var(--muted); }
+[data-theme="pink"] .divider::after { background: #f0b4c8; }
+[data-theme="pink"] .divider-tip {
+  background: #ffe6ee;
+  color: var(--text);
+  box-shadow: 0 6px 20px #00000020;
+}
+[data-theme="pink"] .sess.dragged {
+  background: #ffe6ee;
+  box-shadow: 0 10px 28px #00000020, inset 0 0 0 1.5px var(--working);
+}
+[data-theme="pink"] .sess-wrap.dragged {
+  background: #ffe6ee;
+  box-shadow: 0 10px 28px #00000020, inset 0 0 0 1.5px var(--working);
+}
+[data-theme="pink"] .drop-preview { background: #d6336c20; }
+[data-theme="pink"] .layout-presets { background: var(--surface); }
+[data-theme="pink"] .badge.svn { background: #eadcff; color: #7b3fc4; }
+[data-theme="pink"] .badge.git { background: #d8f0e4; color: #1a7a4a; }
+[data-theme="pink"] .badge.folder { background: #ffe6ee; color: var(--muted); }
+[data-theme="pink"] .accounts-panel {
+  background: #fff1f5;
+  border-color: #f3c2d3;
+  color: var(--text);
+}
+[data-theme="pink"] .acc-card { background: #ffffff; border-color: #f3c2d3; }
+[data-theme="pink"] .acc-paths { background: #ffe6ee; border-color: #f3c2d3; }
+[data-theme="pink"] .acc-stat { background: #ffe6ee; }
+[data-theme="pink"] .usage-cluster { background: #ffe6ee; }
+[data-theme="pink"] .usage-cluster:hover { background: #fbd3e1; }
+[data-theme="pink"] .usage-mini { background: #f3c2d3; }
+[data-theme="pink"] .changes-panel {
+  background: #ffffff;
+  box-shadow: 0 30px 80px #00000020, 0 0 0 1px #f3c2d3;
+  color: var(--text);
+}
+[data-theme="pink"] .changes-diff-code { color: var(--text); }
+[data-theme="pink"] .changes-file-row:hover { background: #ffe6ee !important; }
+[data-theme="pink"] .settings-panel {
+  background: var(--bg);
+  color: var(--text); /* 기본 글자색이 밝은 값으로 박혀 있어 라이트에서 제목·이름이 안 보이던 것 */
+  box-shadow: 0 30px 80px #00000020, 0 0 0 1px #f3c2d3;
+}
+[data-theme="pink"] .settings-nav { background: var(--surface); }
+[data-theme="pink"] .settings-nav-item { color: #6a3a4c; }
+[data-theme="pink"] .settings-nav-item.active { background: #ffd9e6; color: var(--text); }
+[data-theme="pink"] .settings-nav-item:hover:not(.active) { background: #ffe6ee; }
+[data-theme="pink"] .settings-input {
+  background: var(--bg);
+  border-color: #f3c2d3;
+  color: var(--text);
+}
+[data-theme="pink"] .settings-card { background: var(--surface); }
+[data-theme="pink"] .settings-item { border-top-color: #f6d3e0; }
+[data-theme="pink"] .settings-sw { background: #f0b4c8; }
+[data-theme="pink"] .settings-sw.on { background: var(--accent); }
+[data-theme="pink"] .input { border-color: #f3c2d3; }
+[data-theme="pink"] .field label,
+[data-theme="pink"] .field legend { color: #6a3a4c; }
+[data-theme="pink"] .drag-ghost { background: #ffffff; color: #3b1f2b; box-shadow: 0 8px 22px #00000030, inset 0 0 0 1.5px var(--working); }
+[data-theme="pink"] .usage-acc { border-right-color: #f3c2d3 }
+[data-theme="pink"] .acc-switch { border-color:#f3c2d3 }
+
+/* 핑크 보정 — Codex 교차검증(docs/reviews/pink-theme.md)에서 대비·잔존 색 지적을 반영 */
+[data-theme="pink"] { --border: #f3c2d3; --bar-fill: #d6336c; --conflict: #6d28d9; --alert: #9a3412; }
+[data-theme="pink"] .usage-label,
+[data-theme="pink"] .usage-tick,
+[data-theme="pink"] .usage-email,
+[data-theme="pink"] .usage-wl,
+[data-theme="pink"] .usage-reset { color: var(--muted); }
+[data-theme="pink"] .usage-mini { background: var(--control); }
+[data-theme="pink"] .usage-mini > span { background: var(--accent); }
+[data-theme="pink"] .usage-sep { background: #f3c2d3; }
+[data-theme="pink"] .bar { background: var(--control); }
+[data-theme="pink"] .acc-avatar { background: #ffd9e6; color: #b0245a; }
+[data-theme="pink"] .tmux-badge.on { color: var(--done); }
+[data-theme="pink"] .tmux-badge.off { color: var(--waiting); }
+[data-theme="pink"] .skill-state.same { color: var(--done); border-color: var(--done); }
+[data-theme="pink"] .skill-state.different { color: var(--waiting); border-color: var(--waiting); }
+[data-theme="pink"] .ctx-est { opacity: 1; }
+[data-theme="pink"] .sess.on .sess-no,
+[data-theme="pink"] .sess-wrap.on .sess-no,
+[data-theme="pink"] .sess.on .ctx-pct:not(.ctx-warn):not(.ctx-danger),
+[data-theme="pink"] .sess-wrap.on .ctx-pct:not(.ctx-warn):not(.ctx-danger) { color: var(--muted); }
+[data-theme="pink"] .badge.git { color: #146c3e; }
+[data-theme="pink"] .grid.split .pane.focused::after { box-shadow: inset 0 0 0 1.5px var(--accent); }
+[data-theme="pink"] .drop-preview { background: #d6336c20; }
+[data-theme="pink"] .btn.primary.saved-ok { background: #1a7a45; }

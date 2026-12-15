@@ -14,7 +14,7 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 const STATUS_COLOR: Record<string, string> = {
-  M: "#F2B54A", A: "#4CC79A", D: "#F27A82", "?": "#6EA8FF", C: "#FF6B6B", "!": "#FF9800",
+  M: "var(--waiting)", A: "var(--done)", D: "var(--error)", "?": "var(--working)", C: "var(--conflict, #FF6B6B)", "!": "var(--alert, #FF9800)",
 };
 
 function KindBadge({ kind }: { kind: "svn" | "git" | "folder" }) {
@@ -283,8 +283,8 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
             {!loading && summary && (
               <div className="muted" style={{ fontSize: "12.5px", marginTop: 3 }}>
                 {revisionLine} · 파일 {summary.files.length}개&nbsp;
-                <span className="mono" style={{ color: "#4CC79A" }}>+{summary.addCount}</span>&nbsp;
-                <span className="mono" style={{ color: "#F27A82" }}>−{summary.delCount}</span>
+                <span className="mono" style={{ color: "var(--done)" }}>+{summary.addCount}</span>&nbsp;
+                <span className="mono" style={{ color: "var(--error)" }}>−{summary.delCount}</span>
               </div>
             )}
           </div>
@@ -328,7 +328,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
                 불러오는 중…
               </div>
             ) : error ? (
-              <div style={{ padding: "12px 10px", color: "#F27A82", fontSize: 13 }}>{error}</div>
+              <div style={{ padding: "12px 10px", color: "var(--error)", fontSize: 13 }}>{error}</div>
             ) : visibleFiles.length === 0 ? (
               <div className="dim" style={{ padding: "12px 10px", fontSize: 13 }}>변경된 파일이 없어요.</div>
             ) : (
@@ -405,7 +405,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
                 <div key={wt.path} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, padding: "4px 0" }}>
                   <span className="mono muted">{wt.branch}</span>
                   <span className="dim" style={{ flex: 1, fontSize: "11px" }}>{wt.path}</span>
-                  {wt.isLocked && <span style={{ color: "#F2B54A", fontSize: "10.5px" }}>잠김</span>}
+                  {wt.isLocked && <span style={{ color: "var(--waiting)", fontSize: "10.5px" }}>잠김</span>}
                 </div>
               ))}
             </div>
