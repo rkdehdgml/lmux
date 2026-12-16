@@ -311,14 +311,43 @@ body {
   padding: 4px 6px;
 }
 /* 등록 해제·추가 단추는 가리키거나 키보드로 옮겨 갔을 때만 보인다. */
+.project-head {
+  position: relative;
+}
 .project-head .quiet {
-  opacity: 0;
   padding: 0 2px;
 }
-.project-head:hover .quiet,
-.project-head .quiet:focus-visible {
-  opacity: 1;
+.project-actions {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: 7px;
+  background: var(--surface);
+  opacity: 0;
+  pointer-events: none;
 }
+.project-head:hover .project-actions,
+.project-head:focus-within .project-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+body.dragging .project-actions { opacity: 0 !important; pointer-events: none !important }
+.project-sum {
+  display: flex;
+  gap: 8px;
+  flex: none;
+  font-size: 11.5px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.project-sum i { font-style: normal }
+.project-sum .sum-waiting { color: var(--waiting); font-weight: 600 }
+.project-sum .sum-working { color: var(--working); font-weight: 600 }
 .sess {
   display: flex;
   align-items: center;
@@ -350,11 +379,22 @@ body {
 .sess-name,
 .sess-kind,
 .sess-sub {
-  display: block;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* 한 줄 행: 1줄째 이름·종류·상태, 2줄째 컨텍스트 막대·위치 */
+.sess-l1 { display: flex; align-items: baseline; gap: 6px; min-width: 0 }
+.sess-l2 { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 2px }
+.sess-name { flex: none; max-width: 55%; font-weight: 600 }
+.sess-kind { flex: 1; min-width: 0 }
+.sess-sub { flex: none; font-weight: 600 }
+.sess-sub.st-working { color: var(--working) }
+.sess-sub.st-waiting { color: var(--waiting) }
+.sess-sub.st-done { color: var(--done) }
+.sess-sub.st-running, .sess-sub.st-idle, .sess-sub.st-exited { color: var(--dim); font-weight: 400 }
+.sess-sub.st-failed { color: var(--error) }
+.sess-place { flex: none; font-size: 10.5px; color: var(--dim) }
 .sess-name {
   font-size: 13px;
 }
@@ -686,6 +726,14 @@ textarea.input {
 }
 .dot.working {
   background: var(--working);
+  animation: dot-pulse 1.8s infinite;
+}
+@keyframes dot-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--working) 55%, transparent) }
+  70%, 100% { box-shadow: 0 0 0 6px transparent }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dot.working { animation: none }
 }
 .dot.waiting {
   background: var(--waiting);
@@ -699,11 +747,12 @@ textarea.input {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin-top: 3px;
+  flex: 1;
+  min-width: 0;
 }
 .ctx-bar {
   flex: 1;
-  height: 3px;
+  height: 4px;
   border-radius: 2px;
   background: var(--control);
   position: relative;
@@ -726,9 +775,10 @@ textarea.input {
   background: var(--error);
 }
 .ctx-pct {
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--dim);
   flex: none;
+  font-variant-numeric: tabular-nums;
 }
 .ctx-pct.ctx-warn {
   color: var(--waiting);
@@ -1213,18 +1263,16 @@ body.dragging * {
 .sess-group-bar:hover .sess-del { opacity: 1 }
 .sess-wrap.in-group::before { display: none }
 /* 묶음 안 칸을 화면 분할 모양으로: 2개 좌우, 3개 왼쪽 1·오른쪽 2, 4개 2×2(열 방향 순서) */
-.sess-members { display: grid; gap: 3px; grid-auto-flow: column; grid-template-columns: 1fr 1fr; grid-template-rows: auto }
-.sess-members.m3, .sess-members.m4 { grid-template-rows: auto auto }
-.sess-members.m3 > :first-child { grid-row: span 2 }
+.sess-members { display: flex; flex-direction: column; gap: 2px }
 .sess-members .sess-wrap { min-width: 0; align-items: stretch }
 .sess-members .sess-wrap:not(.on):not(:hover):not(.dragged) { background: color-mix(in srgb, var(--surface-2) 55%, transparent) }
-.sess-members .sess { align-items: flex-start; gap: 6px; padding: 7px 6px }
+.sess-members .sess { align-items: flex-start; gap: 8px; padding: 6px 8px }
+.sess-members .sess .dot { margin-top: 5px }
 .sess-members .sess-text { min-width: 0 }
-.sess-members .sess-text > span:not(.sess-ctx) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 /* 이름 바꾸기·삭제 단추는 마우스를 올렸을 때만 칸 오른쪽 위에 겹쳐 나온다(제목 줄을 가리지 않게 제목은 줄 아래로 밀지 않고 단추 배경을 둔다). */
-.sess-members .sess-del { position: absolute; top: 2px; right: 2px; margin: 0; padding: 2px 4px; background: var(--surface-2); z-index: 1 }
-.sess-members .sess-del:nth-of-type(2) { right: 26px }
-.sess-members .sess-del:nth-of-type(4) { right: 50px }
+.sess-wrap .sess-del { position: absolute; top: 2px; right: 2px; margin: 0; padding: 2px 4px; background: var(--surface-2); z-index: 1 }
+.sess-wrap .sess-del:nth-of-type(2) { right: 26px }
+.sess-wrap .sess-del:nth-of-type(4) { right: 50px }
 .acct-chip { margin-left: 6px; padding: 0 5px; border-radius: 4px; background: var(--control); color: var(--text); font-size: 10px }
 .sess-wrap[data-axis="x"].drop-before::after,
 .sess-wrap[data-axis="x"].drop-after::after { top: 6px; bottom: 6px; height: auto; width: 3px }
@@ -1238,6 +1286,8 @@ body.dragging * {
   background: color-mix(in srgb, var(--shown) 18%, var(--surface));
 }
 .sess-group.shown { border-color: transparent }
+/* 승인 대기 세션이 든 묶음은 노란 막대(화면에 띄운 묶음의 보라가 우선) */
+.sess-group.attn:not(.shown) { box-shadow: inset 3px 0 0 var(--waiting) }
 .sess-group.shown .sess-wrap.on:not(.dragged) { background: color-mix(in srgb, var(--shown) 12%, var(--surface)) }
 .sess-group.shown .sess-group-count { color: var(--shown) }
 /* 끌어서 놓을 자리 표시 */
@@ -1447,3 +1497,125 @@ body.dragging * {
 [data-theme="pink"] .grid.split .pane.focused::after { box-shadow: inset 0 0 0 1.5px var(--accent); }
 [data-theme="pink"] .drop-preview { background: #d6336c20; }
 [data-theme="pink"] .btn.primary.saved-ok { background: #1a7a45; }
+
+/* 사이드바 맨 위 "확인 필요" 목록(AttentionList). 변수만 써서 라이트·핑크 테마에서도 보인다. */
+.attention { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 6px; border-radius: 10px; background: var(--surface-2) }
+.attention-head {
+  display: flex; align-items: center; gap: 8px; padding: 2px 4px;
+  border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer;
+}
+.attention-count {
+  min-width: 18px; padding: 0 6px; border-radius: 9px; text-align: center;
+  font-size: 11px; color: var(--bg); background: var(--waiting);
+}
+.attention-item {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px; min-width: 0;
+  border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+/* 머리글(접기)은 고정하고 항목만 스크롤한다. */
+.attention-items { display: flex; flex-direction: column; gap: 2px; max-height: 30vh; overflow-y: auto }
+.attention-item:hover { background: var(--control) }
+.attention-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.attention-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.attention-why { flex: none; font-size: 11.5px; color: var(--muted) }
+.attention-item.waiting .attention-why { color: var(--waiting) }
+.attention-item.exited .attention-why { color: var(--error) }
+/* 멈춤은 오류보다 약하게: 테두리만 있는 점 */
+.dot.stalled { background: transparent; box-shadow: inset 0 0 0 1.5px var(--error) }
+
+/* 다음 지시 대기열(세션 패널 머리글 아래). 색은 테마 변수만 쓴다. */
+.queue-row { display: flex; flex-direction: column; gap: 6px; padding: 8px 14px 10px; border-top: 1px solid var(--control) }
+.queue-input { display: flex; gap: 6px }
+.queue-input .input { flex: 1; min-width: 0; font-size: 12.5px; padding: 6px 10px }
+.queue-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none }
+.queue-chip { display: flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 4px 2px 10px; border-radius: 12px; background: var(--control); font-size: 12px }
+.queue-chip-text { min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.queue-chip-x { flex: none; width: 20px; height: 20px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font: inherit; cursor: pointer }
+.queue-chip-x:hover { color: var(--text) }
+.queue-chip-x:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.queue-error { font-size: 11.5px; color: var(--error) }
+
+/* 단축키: Ctrl+B로 사이드바 숨기기, Ctrl+K 세션 찾기 */
+.workspace.no-sidebar > .sidebar { display: none }
+.quick-switch { width: min(480px, calc(100vw - 32px)); padding: 10px }
+.quick-switch-input { width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; background: var(--control); color: var(--text); border: 0; border-radius: 10px; padding: 11px 13px; outline: none }
+.quick-switch-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 50vh; overflow-y: auto }
+.quick-switch-item { display: flex; align-items: baseline; gap: 10px; padding: 8px 12px; border-radius: 8px; font-size: 13.5px; cursor: pointer }
+.quick-switch-item:hover, .quick-switch-item.active { background: var(--control) }
+.quick-switch-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.quick-switch-project, .quick-switch-none { font-size: 12px; color: var(--muted) }
+.quick-switch-none { padding: 8px 12px }
+.queue-held { font-size: 11.5px; color: var(--muted) }
+
+/* ── 사이드바 개선(docs/mockups/Sidebar-v2.dc.html) ── */
+.side-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--control);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.side-search kbd {
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--muted);
+  font: 10.5px var(--mono);
+}
+.side-chips { display: flex; gap: 6px }
+.chip {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--muted) 25%, transparent);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.chip.chip-all { flex: 0 0 auto; padding: 0 10px }
+.chip[aria-pressed="true"] { background: var(--control); color: var(--text); border-color: transparent }
+.chip.chip-waiting:not(.zero) { border-color: color-mix(in srgb, var(--waiting) 55%, transparent); color: var(--waiting) }
+.chip.chip-waiting[aria-pressed="true"] { background: color-mix(in srgb, var(--waiting) 16%, var(--surface)) }
+.chip.zero:not([aria-pressed="true"]) { opacity: 0.55 }
+.chip:focus-visible { outline: 2px solid var(--working); outline-offset: 1px }
+.side-foot { display: flex; gap: 8px; align-items: stretch }
+.side-foot .btn.wide { flex: 1 }
+.side-help { position: relative; display: flex }
+.side-help > .btn { width: 38px; font-weight: 700; background: var(--control) }
+.side-help-tip {
+  position: absolute;
+  right: 0;
+  bottom: 46px;
+  z-index: 5;
+  width: 230px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--control);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+  box-shadow: 0 8px 24px #0006;
+  display: none;
+}
+.side-help-tip p { margin: 0 0 4px }
+.side-help-tip p:last-child { margin: 0 }
+.side-help:hover .side-help-tip,
+.side-help:focus-within .side-help-tip { display: block }

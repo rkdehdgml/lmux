@@ -85,6 +85,13 @@ export interface ClaudeSwitchInfo {
   waiting: number;
 }
 
+/** Codex 계정 전환 정보. 계정은 내부 키(지문)이고 화면 이름은 `labels`(가린 이메일 또는 "API 키 …끝 4자리").
+ * `blocked`는 전환할 수 없는 이유(keyring 저장 등). */
+export interface CodexSwitchInfo extends ClaudeSwitchInfo {
+  labels: Record<string, string>;
+  blocked: string | null;
+}
+
 export interface SkillInfo {
   scope: string;
   /** missing 없음 · same 설치됨 · different 같은 이름의 다른 내용. 읽지 못하면 null */
@@ -166,6 +173,10 @@ export interface AppSettings {
   notifyConflict: boolean;
   notifyContext: boolean;
   notifyContextThreshold: number;
+  /** 작업 중인데 출력이 없으면 PC 알림 */
+  notifyStall: boolean;
+  /** 멈춤으로 볼 출력 없음 시간(분). 0이면 감지 끔, 1~120 */
+  stallMinutes: number;
   theme: string;
   language: string;
   density: string;
@@ -182,6 +193,11 @@ export interface AppSettings {
   minimizeToTray: boolean;
   restoreSessions: boolean;
   usageRefreshSecs: number;
+  /** 한도(100%)에 닿으면 다른 보관 계정으로 전환 예약(기본 꺼짐) */
+  autoSwitchClaude?: boolean;
+  autoSwitchCodex?: boolean;
+  /** 자동 전환에서 잠시 뺀 계정: `<claude|codex>|<범위>|<계정 소문자>` */
+  autoSwitchPaused?: string[];
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -191,6 +207,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   notifyConflict: true,
   notifyContext: true,
   notifyContextThreshold: 80,
+  notifyStall: true,
+  stallMinutes: 10,
   theme: "dark",
   language: "ko",
   density: "normal",
@@ -234,6 +252,8 @@ export const api = {
   deleteLayout: (id: string) => invoke<StoredState>("layout_delete", { id }),
   approve: (id: string, run: number, request: string, choice: 1 | 2 | 3) =>
     invoke<void>("session_approve", { id, run, request, choice }),
+  /** 다음 지시 대기열에 넣는다(단축키의 /compact). */
+  queueAdd: (id: string, text: string) => invoke<unknown>("queue_add", { id, text }),
   accountList: () =>
     invoke<AccountSummary[]>("account_list", {
       utcOffsetMinutes: -new Date().getTimezoneOffset(),
@@ -244,6 +264,11 @@ export const api = {
   claudeSwitchRequest: (scope: string, email: string, now?: boolean) =>
     invoke<void>("claude_switch_request", { scope, email, now }),
   claudeSwitchCancel: (scope: string) => invoke<void>("claude_switch_cancel", { scope }),
+  codexSwitchList: () => invoke<CodexSwitchInfo[]>("codex_switch_list"),
+  codexSwitchRegister: (scope: string) => invoke<string>("codex_switch_register", { scope }),
+  codexSwitchRequest: (scope: string, email: string, now?: boolean) =>
+    invoke<void>("codex_switch_request", { scope, email, now }),
+  codexSwitchCancel: (scope: string) => invoke<void>("codex_switch_cancel", { scope }),
   skillStatus: () => invoke<SkillInfo[]>("skill_status"),
   skillInstall: (scope: string, overwrite?: boolean) => invoke<void>("skill_install", { scope, overwrite }),
   skillUninstall: (scope: string) => invoke<void>("skill_uninstall", { scope }),

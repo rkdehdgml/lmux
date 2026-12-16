@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-codex-switch-request"
+description = "Enables the codex_switch_request command without any pre-configured scope."
+commands.allow = ["codex_switch_request"]
+
+[[permission]]
+identifier = "deny-codex-switch-request"
+description = "Denies the codex_switch_request command without any pre-configured scope."
+commands.deny = ["codex_switch_request"]

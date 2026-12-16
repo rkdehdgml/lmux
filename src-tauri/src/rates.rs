@@ -116,6 +116,74 @@ pub fn fresh(mut rates: RateLimits, now_ms: u64) -> RateLimits {
     rates
 }
 
+/// 한도에 닿은 창: (창 이름, 초기화 시각). 사용률 100% 이상만. 둘 다면 더 오래 막히는 주간을 고른다.
+pub fn limit_hit(r: &RateLimits) -> Option<(&'static str, u64)> {
+    [("7d", &r.seven_day), ("5h", &r.five_hour)]
+        .into_iter()
+        .find_map(|(name, w)| w.as_ref().filter(|w| w.used_percentage >= 100.0).map(|w| (name, w.resets_at)))
+}
+
+/// 알려진 창 중 가장 높은 사용률(창이 없으면 None = 모름).
+pub fn peak(r: &RateLimits) -> Option<f64> {
+    [&r.five_hour, &r.seven_day].into_iter().flatten().map(|w| w.used_percentage).reduce(f64::max)
+}
+
+/// 자동 전환 후보(같은 범위에 보관된 계정 하나).
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub id: String,
+    /// 알려진 사용률(`peak`). 모르면 None.
+    pub used: Option<f64>,
+    /// 등록 시각(ms). 모르면 0.
+    pub registered_ms: u64,
+    /// 보관된 로그인을 쓸 수 있는가(빈 토큰·손상·개별 세션이 쥔 계정은 아니다).
+    pub usable: bool,
+    /// 사용자가 "잠시 빼기"로 후보에서 뺐는가.
+    pub paused: bool,
+}
+
+/// 다음 계정: 현재 계정·잠시 뺀 계정·쓸 수 없는 로그인·한도에 닿은(100% 이상) 계정을 빼고,
+/// 사용률이 알려진 것 중 낮은 순 → 모르는 것 → 등록 순.
+pub fn next_account(current: &str, cands: &[Candidate]) -> Option<String> {
+    let mut ok: Vec<&Candidate> = cands
+        .iter()
+        .filter(|c| c.usable && !c.paused && !c.id.eq_ignore_ascii_case(current) && c.used.is_none_or(|u| u < 100.0))
+        .collect();
+    ok.sort_by(|a, b| {
+        let by_use = match (a.used, b.used) {
+            (Some(x), Some(y)) => x.total_cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        };
+        by_use.then(a.registered_ms.cmp(&b.registered_ms))
+    });
+    ok.first().map(|c| c.id.clone())
+}
+
+#[derive(Debug, PartialEq)]
+pub enum AutoStep {
+    Stay,
+    /// 이 계정으로 전환을 예약한다.
+    Switch(String),
+    /// 한도에 닿았지만 바꿀 계정이 없다(알림만).
+    NoCandidate,
+}
+
+/// 자동 전환 판단. 같은 범위·계정·한도 창(초기화 시각이 `SAME_WINDOW_SECS` 안)에서는 한 번만 시도한다(`tried`에 남긴다).
+pub fn auto_step(tried: &mut Vec<(String, u64)>, scope: &str, current: &str, limits: Option<&RateLimits>, cands: &[Candidate]) -> AutoStep {
+    let Some((window, resets_at)) = limits.and_then(limit_hit) else { return AutoStep::Stay };
+    let key = format!("{scope}|{}|{window}", current.to_lowercase());
+    if tried.iter().any(|(k, at)| *k == key && at.abs_diff(resets_at) <= SAME_WINDOW_SECS) {
+        return AutoStep::Stay;
+    }
+    tried.push((key, resets_at));
+    match next_account(current, cands) {
+        Some(next) => AutoStep::Switch(next),
+        None => AutoStep::NoCandidate,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +314,53 @@ mod tests {
         let now = fresh(r, 2_500_000);
         assert!(now.five_hour.is_none());
         assert!(now.seven_day.is_some());
+    }
+
+    fn limits(five: Option<f64>, seven: Option<f64>) -> RateLimits {
+        let w = |p: Option<f64>, at| p.map(|used_percentage| Window { used_percentage, resets_at: at });
+        RateLimits { five_hour: w(five, 1_000), seven_day: w(seven, 9_000), updated_ms: 1 }
+    }
+
+    fn cand(id: &str, used: Option<f64>, registered_ms: u64) -> Candidate {
+        Candidate { id: id.into(), used, registered_ms, usable: true, paused: false }
+    }
+
+    #[test]
+    fn the_limit_is_reached_only_at_one_hundred_percent() {
+        assert_eq!(limit_hit(&limits(Some(99.9), Some(50.0))), None);
+        assert_eq!(limit_hit(&limits(Some(100.0), None)).map(|w| w.0), Some("5h"));
+        assert_eq!(limit_hit(&limits(Some(100.0), Some(120.0))).map(|w| w.0), Some("7d"), "주간이 먼저(더 오래 막힌다)");
+        assert_eq!(peak(&limits(Some(30.0), Some(70.0))), Some(70.0));
+        assert_eq!(peak(&RateLimits::default()), None);
+    }
+
+    #[test]
+    fn the_next_account_is_the_least_used_then_unknown_then_registration_order() {
+        let cands = [cand("cur", Some(1.0), 0), cand("u2", None, 5), cand("u1", None, 3), cand("hi", Some(80.0), 1), cand("lo", Some(10.0), 9)];
+        assert_eq!(next_account("CUR", &cands).as_deref(), Some("lo"));
+        assert_eq!(next_account("cur", &cands[..3]).as_deref(), Some("u1"), "모르면 등록 순");
+        // 한도에 닿은 계정·잠시 뺀 계정·쓸 수 없는 로그인은 후보가 아니다.
+        let full = [cand("full", Some(100.0), 0), Candidate { paused: true, ..cand("p", Some(0.0), 0) }, Candidate { usable: false, ..cand("x", None, 0) }];
+        assert_eq!(next_account("cur", &full), None);
+    }
+
+    #[test]
+    fn one_attempt_per_limit_window_and_nothing_below_the_limit() {
+        let mut tried = Vec::new();
+        let cands = [cand("a", Some(100.0), 0), cand("b", None, 1)];
+        assert_eq!(auto_step(&mut tried, "default", "a", Some(&limits(Some(99.0), None)), &cands), AutoStep::Stay);
+        assert_eq!(auto_step(&mut tried, "default", "a", None, &cands), AutoStep::Stay);
+        let hit = limits(Some(100.0), None);
+        assert_eq!(auto_step(&mut tried, "default", "a", Some(&hit), &cands), AutoStep::Switch("b".into()));
+        assert_eq!(auto_step(&mut tried, "default", "A", Some(&hit), &cands), AutoStep::Stay, "같은 창은 한 번만");
+        // 초기화 시각이 몇 초 흔들려도 같은 창이다.
+        let jitter = RateLimits { five_hour: Some(Window { used_percentage: 100.0, resets_at: 1_030 }), ..hit.clone() };
+        assert_eq!(auto_step(&mut tried, "default", "a", Some(&jitter), &cands), AutoStep::Stay);
+        // 다른 범위·새 창은 다시 판단한다. 후보가 없으면 알림만(한 번).
+        assert_eq!(auto_step(&mut tried, "wsl:U", "a", Some(&hit), &cands[..1]), AutoStep::NoCandidate);
+        assert_eq!(auto_step(&mut tried, "wsl:U", "a", Some(&hit), &cands[..1]), AutoStep::Stay);
+        let next_window = RateLimits { five_hour: Some(Window { used_percentage: 100.0, resets_at: 99_000 }), ..hit };
+        assert_eq!(auto_step(&mut tried, "default", "a", Some(&next_window), &cands), AutoStep::Switch("b".into()));
     }
 
     #[test]

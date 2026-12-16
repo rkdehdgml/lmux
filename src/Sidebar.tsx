@@ -1,5 +1,6 @@
 import { type CSSProperties, type PointerEvent, type ReactNode, useRef, useState } from "react";
 import type { ClaudeSwitchInfo, Project, SessionGroup, SessionRecord, Shell, StoredState } from "./api";
+import { AttentionList } from "./AttentionList";
 import { Dialog } from "./Dialog";
 import { FULL_MESSAGE, type Hit } from "./groups";
 import { CloseIcon, FolderIcon, PencilIcon, PlusIcon, SwapIcon, TrashIcon } from "./icons";
@@ -20,6 +21,8 @@ type Props = {
   state: StoredState;
   runs: Record<string, RunState>;
   hooks: Record<string, SessionHookState>;
+  /** 멈춤으로 표시된 세션 → 그 실행 번호(`session-stalled`). */
+  stalls?: Record<string, number>;
   shells: Shell[];
   /** 초점 패널의 세션. */
   selected?: string;
@@ -55,7 +58,17 @@ type Props = {
   onChangeAccount?: (session: SessionRecord) => void;
   /** Git 프로젝트의 worktree 방식을 켜고 끈다. */
   onToggleWorktree: (project: Project, enabled: boolean) => void;
+  /** 세션 찾기 창(Ctrl+K)을 연다. 없으면 찾기 단추를 그리지 않는다. */
+  onQuickSwitch?: () => void;
 };
+
+/** 상태 칩으로 거를 수 있는 훅 상태. */
+type Category = "waiting" | "working" | "done";
+const CATEGORIES: { id: Category; label: string }[] = [
+  { id: "waiting", label: "대기" },
+  { id: "working", label: "작업" },
+  { id: "done", label: "완료" },
+];
 
 /** 이름 입력칸. Enter·벗어남은 저장, Esc는 취소. 비었거나 그대로면 저장하지 않는다. */
 function NameInput(props: { name: string; onSave: (name: string) => void; onDone: () => void }) {
@@ -147,6 +160,11 @@ export function Sidebar(props: Props) {
   const [editing, setEditing] = useState<string>();
   const [confirming, setConfirming] = useState<SessionGroup>();
   const [collapsed, setCollapsed] = useState<string[]>(loadCollapsed);
+  // 상태 칩 필터. null이면 전체. 끄는 동안 보이지 않는 세션도 놓을 자리는 묶음 카드가 그대로 맡는다.
+  const [filter, setFilter] = useState<Category | null>(null);
+  const categoryOf = (id: string): Category | undefined => hooks[id]?.live?.type;
+  const matches = (s: SessionRecord) => !filter || categoryOf(s.id) === filter;
+  const countOf = (c: Category) => state.sessions.filter((s) => categoryOf(s.id) === c).length;
   const toggleProject = (id: string) =>
     setCollapsed((cur) => {
       const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
@@ -169,13 +187,20 @@ export function Sidebar(props: Props) {
     return ` ${base}`;
   };
 
+  // 세션 행을 누른 것과 같다: 묶음 멤버면 그 묶음을 열어 이 세션에 초점을 둔다.
+  const open = (session: SessionRecord) => {
+    const group = groups.find((g) => g.members.includes(session.id));
+    if (group && props.onSelectGroup) props.onSelectGroup(group, session.id);
+    else props.onSelect(session);
+  };
+
   // Claude 세션이고 고를 계정이 있거나 이미 개별 계정이면 보인다.
   const canChange = (s: SessionRecord) => {
     if (s.agent !== "claude" || !props.onChangeAccount) return false;
     return !!s.account || accountChoices(props.accountInfos ?? [], s.shell).options.length > 0;
   };
 
-  // 묶음 카드는 화면 분할 모양대로 놓인다(2개: 좌우, 3개: 왼쪽 1·오른쪽 2, 4개: 2×2). 좌우로 나란한 칸은 앞·뒤를 x로 가른다.
+  // 묶음 카드의 멤버는 화면 분할 순서대로 한 줄씩 쌓인다(번호가 순서, 오른쪽 끝 문구가 화면 위치).
   const renderRow = (session: SessionRecord, member?: { group: SessionGroup; index: number; count: number }): ReactNode => {
     const status = sessionStatus(runs[session.id]);
     const hook = hooks[session.id];
@@ -199,9 +224,9 @@ export function Sidebar(props: Props) {
     const mark = member
       ? markClass("member", session.id, "")
       : markClass("session", session.id, "drop-merge");
-    const axis = member && (member.count === 2 || (member.count === 3 && member.index === 0)) ? "x" : "y";
+    // 묶음 멤버는 한 줄씩 세로로 쌓이므로 앞·뒤는 항상 위·아래 절반으로 가른다.
     const marks = member
-      ? { "data-member": session.id, "data-group": member.group.id, "data-axis": axis }
+      ? { "data-member": session.id, "data-group": member.group.id, "data-axis": "y" }
       : { "data-sess": session.id };
     return (
       <div
@@ -212,41 +237,44 @@ export function Sidebar(props: Props) {
         <button
           className="sess"
           aria-current={session.id === selected ? "true" : undefined}
-          onClick={() => (member && props.onSelectGroup ? props.onSelectGroup(member.group, session.id) : props.onSelect(session))}
+          onClick={() => open(session)}
           onPointerDown={props.onDragStart(session.id)}
         >
           {member && <span className="sess-no">{member.index + 1}</span>}
           <span className={`dot ${dotClass}`} />
           <span className="sess-text">
-            <span className="sess-name">{session.name}</span>
-            <span className="sess-kind">
-              {kindLabel(session, shells)}
-              {session.account && (
-                <span className="acct-chip" title={session.account}>
-                  {chipText(session.account)}
-                </span>
-              )}
+            <span className="sess-l1">
+              <span className="sess-name">{session.name}</span>
+              <span className="sess-kind">
+                {kindLabel(session, shells)}
+                {session.account && (
+                  <span className="acct-chip" title={session.account}>
+                    {chipText(session.account)}
+                  </span>
+                )}
+              </span>
+              <span className={`sess-sub st-${dotClass}`}>
+                {props.dragging === session.id ? "끌어서 놓기" : subText}
+              </span>
             </span>
-            <span className="sess-sub muted">
-              {props.dragging === session.id ? (
-                "끌어서 놓기"
-              ) : (
-                <>
-                  {subText}{session.worktreePath ? " · worktree" : ""}
-                  {(props.places[session.id] ?? (status === "running" && !shown ? "숨김" : "")) &&
-                    ` · ${props.places[session.id] ?? "숨김"}`}
-                </>
-              )}
-            </span>
-            {ctx !== undefined && pct !== undefined && (
-              <span className="sess-ctx">
-                <span
-                  className={`ctx-bar ctx-${contextColor(pct)}`}
-                  style={{ "--pct": `${pct}%` } as CSSProperties}
-                />
-                <span className={`ctx-pct ctx-${contextColor(pct)}`}>
-                  {pct}%{ctx.estimated && " 추정"}
-                </span>
+            {props.dragging !== session.id && (
+              <span className="sess-l2">
+                {ctx !== undefined && pct !== undefined && (
+                  <span className="sess-ctx">
+                    <span
+                      className={`ctx-bar ctx-${contextColor(pct)}`}
+                      style={{ "--pct": `${pct}%` } as CSSProperties}
+                    />
+                    <span className={`ctx-pct ctx-${contextColor(pct)}`}>
+                      {pct}%{ctx.estimated && " 추정"}
+                    </span>
+                  </span>
+                )}
+                {(() => {
+                  const place = props.places[session.id] ?? (status === "running" && !shown ? "숨김" : "");
+                  const extra = [session.worktreePath ? "worktree" : "", place].filter(Boolean).join(" · ");
+                  return extra && <span className="sess-place">{extra}</span>;
+                })()}
               </span>
             )}
           </span>
@@ -293,7 +321,37 @@ export function Sidebar(props: Props) {
     <aside
       className={`sidebar${props.mark?.hit.kind === "free" && !props.mark.hit.project && !props.mark.bad ? " drop-out" : ""}`}
       aria-label="프로젝트와 세션"
+      onKeyDown={(e) => {
+        // 사이드바에 초점이 있을 때만: 터미널의 Esc는 에이전트로 가야 하므로 건드리지 않는다.
+        if (e.key === "Escape" && filter && !(e.target instanceof HTMLInputElement)) setFilter(null);
+      }}
     >
+      {props.onQuickSwitch && (
+        <button className="side-search" aria-label="세션 찾기" onClick={props.onQuickSwitch}>
+          <span>세션 찾기</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+      )}
+      <div className="side-chips" role="group" aria-label="상태 필터">
+        <button className="chip chip-all" aria-pressed={filter === null} title="전체 보기 (Esc)" onClick={() => setFilter(null)}>
+          전체
+        </button>
+        {CATEGORIES.map((c) => {
+          const n = countOf(c.id);
+          return (
+            <button
+              key={c.id}
+              className={`chip chip-${c.id}${n === 0 ? " zero" : ""}`}
+              aria-pressed={filter === c.id}
+              onClick={() => setFilter(filter === c.id ? null : c.id)}
+            >
+              <span className={`dot ${c.id}`} />
+              {c.label} {n}
+            </button>
+          );
+        })}
+      </div>
+      <AttentionList sessions={state.sessions} runs={runs} hooks={hooks} stalls={props.stalls ?? {}} onOpen={open} />
       <div className="side-head">
         <span>프로젝트</span>
         <button className="btn ghost icon-btn" aria-label="프로젝트 추가" onClick={props.onAddProject}>
@@ -302,7 +360,14 @@ export function Sidebar(props: Props) {
       </div>
       <div className="side-list">
         {groupByProject(state).map(({ project, sessions }) => {
-          const folded = collapsed.includes(project.id);
+          const items = itemsOf(sessions, groups).filter((item) =>
+            "group" in item ? item.members.some(matches) : matches(item.session),
+          );
+          if (filter && items.length === 0) return null;
+          // 거르는 동안에는 접힌 프로젝트도 펴서 맞는 세션을 보여 준다.
+          const folded = collapsed.includes(project.id) && !filter;
+          const waitingN = sessions.filter((s) => categoryOf(s.id) === "waiting").length;
+          const workingN = sessions.filter((s) => categoryOf(s.id) === "working").length;
           // 접힌 동안 가려진 세션 중 승인 대기가 있으면 그것을, 없으면 작업 중을 보여준다.
           const types = sessions.map((s) => hooks[s.id]?.live?.type);
           const foldedDot = types.includes("waiting") ? "waiting" : types.includes("working") ? "working" : undefined;
@@ -327,15 +392,26 @@ export function Sidebar(props: Props) {
                   className="project-toggle"
                   aria-expanded={!folded}
                   aria-label={`${project.name} ${folded ? "펴기" : "접기"}`}
-                  onClick={() => toggleProject(project.id)}
+                  aria-disabled={filter ? true : undefined}
+                  title={filter ? "거르는 동안에는 접고 펼 수 없어요" : undefined}
+                  onClick={() => {
+                    if (!filter) toggleProject(project.id); // 거르는 중에는 모두 펴 보이므로 저장된 접힘을 바꾸지 않는다
+                  }}
                 >
                   <FolderIcon />
                   <span className="project-name">{project.name}</span>
+                  <KindBadge kind={project.kind} />
                   {folded && foldedDot && (
                     <span className={`dot ${foldedDot}`} role="img" aria-label={foldedDot === "waiting" ? "승인 대기 세션 있음" : "작업 중 세션 있음"} />
                   )}
                 </button>
               )}
+              <span className="project-sum" title={`세션 ${sessions.length}개`}>
+                {waitingN > 0 && <i className="sum-waiting" aria-label={`승인 대기 ${waitingN}`}>{waitingN}</i>}
+                {workingN > 0 && <i className="sum-working" aria-label={`작업 중 ${workingN}`}>{workingN}</i>}
+                <i aria-label={`세션 ${sessions.length}개`}>{sessions.length}</i>
+              </span>
+              {editing !== `p:${project.id}` && <span className="project-actions">
               <button
                 className="btn ghost icon-btn quiet"
                 aria-label={`${project.name} 이름 바꾸기`}
@@ -372,14 +448,14 @@ export function Sidebar(props: Props) {
               >
                 <CloseIcon />
               </button>
-              <KindBadge kind={project.kind} />
+              </span>}
             </div>
             <div className="project-children" hidden={folded}>
-              {itemsOf(sessions, groups).map((item) =>
+              {items.map((item) =>
                 "group" in item ? (
                   <div
                     key={item.group.id}
-                    className={`sess-group${item.members.some((m) => visible.includes(m.id)) ? " shown" : ""}${markClass("group", item.group.id, "drop-join")}`}
+                    className={`sess-group${item.members.some((m) => visible.includes(m.id)) ? " shown" : ""}${item.members.some((m) => categoryOf(m.id) === "waiting") ? " attn" : ""}${markClass("group", item.group.id, "drop-join")}`}
                     data-group={item.group.id}
                   >
                     <div className="sess-group-bar">
@@ -416,7 +492,9 @@ export function Sidebar(props: Props) {
                     </div>
                     <div className={`sess-members m${item.members.length}`}>
                       {item.members.map((session, index) =>
-                        renderRow(session, { group: item.group, index, count: item.members.length }),
+                        matches(session)
+                          ? renderRow(session, { group: item.group, index, count: item.members.length })
+                          : null,
                       )}
                     </div>
                   </div>
@@ -429,22 +507,34 @@ export function Sidebar(props: Props) {
           );
         })}
       </div>
-      {state.sessions.some((s) => !visible.includes(s.id) && sessionStatus(runs[s.id]) === "running") && (
-        <p className="side-note dim">숨긴 세션도 계속 돌아가요. 화면만 그리지 않아요.</p>
+      {filter && !state.sessions.some(matches) && (
+        <p className="side-note dim" role="status">
+          이 상태의 세션이 없어요. Esc로 전체 보기
+        </p>
       )}
       {props.dropNote && (
         <p className={`drop-note${props.dropNote.bad ? " bad" : ""}`} role="status">
           {props.dropNote.text}
         </p>
       )}
-      <p className="side-note dim">{FULL_MESSAGE}</p>
-      <button
-        className="btn primary wide"
-        onClick={() => props.onNewSession()}
-        disabled={state.projects.length === 0}
-      >
-        <PlusIcon />새 세션
-      </button>
+      <div className="side-foot">
+        <button
+          className="btn primary wide"
+          onClick={() => props.onNewSession()}
+          disabled={state.projects.length === 0}
+        >
+          <PlusIcon />새 세션
+        </button>
+        <div className="side-help">
+          <button className="btn ghost icon-btn" aria-label="사이드바 도움말" aria-describedby="side-help-tip">
+            ?
+          </button>
+          <div className="side-help-tip" id="side-help-tip" role="tooltip">
+            <p>숨긴 세션도 계속 돌아가요. 화면만 그리지 않아요.</p>
+            <p>{FULL_MESSAGE}</p>
+          </div>
+        </div>
+      </div>
       {confirming && (
         <Dialog
           title={`${confirming.name} 삭제`}

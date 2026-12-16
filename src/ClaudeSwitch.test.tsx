@@ -9,15 +9,27 @@ vi.mock("./api", () => ({
     claudeSwitchRegister: vi.fn(() => Promise.resolve("a@x.com")),
     claudeSwitchRequest: vi.fn(() => Promise.resolve()),
     claudeSwitchCancel: vi.fn(() => Promise.resolve()),
+    getSettings: vi.fn(),
+    saveSettings: vi.fn(() => Promise.resolve()),
   },
 }));
 import { api } from "./api";
-import ClaudeSwitch, { scopeLabel } from "./ClaudeSwitch";
+import ClaudeSwitch, { pausedKey, scopeLabel } from "./ClaudeSwitch";
+
+let stored: Record<string, unknown> = {};
 
 const info = (over = {}) => ({ scope: "default", current: "a@x.com", saved: ["a@x.com", "b@x.com"], pending: null, sessions: 2, switching: false, waiting: 0, ...over });
 
 describe("ClaudeSwitch", () => {
-  beforeEach(() => vi.mocked(api.claudeSwitchList).mockResolvedValue([info()]));
+  beforeEach(() => {
+    vi.mocked(api.claudeSwitchList).mockResolvedValue([info()]);
+    stored = { theme: "dark" };
+    vi.mocked(api.getSettings).mockImplementation(() => Promise.resolve({ ...stored } as never));
+    vi.mocked(api.saveSettings).mockImplementation((s) => {
+      stored = { ...s };
+      return Promise.resolve();
+    });
+  });
   afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
   test("범위 이름", () => {
@@ -98,5 +110,37 @@ describe("ClaudeSwitch", () => {
     const { container } = render(<ClaudeSwitch onNotice={() => {}} />);
     await waitFor(() => expect(api.claudeSwitchList).toHaveBeenCalled());
     expect(container.innerHTML).toBe("");
+  });
+
+  test("자동 전환은 기본 꺼짐이고, 켜면 다른 설정을 지키며 저장한다", async () => {
+    render(<ClaudeSwitch onNotice={() => {}} />);
+    const box = (await screen.findByLabelText(/한도 도달 시 자동 전환/)) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(screen.queryByText(/잠시 빼기/)).toBeNull();
+    fireEvent.click(box);
+    await waitFor(() => expect(stored).toMatchObject({ theme: "dark", autoSwitchClaude: true }));
+    expect(await screen.findByText("b@x.com · 잠시 빼기")).toBeTruthy();
+  });
+
+  test("잠시 빼기는 그 계정의 키를 넣고, 다시 누르면 뺀다", async () => {
+    stored = { autoSwitchClaude: true, autoSwitchPaused: ["codex|default|x"] };
+    render(<ClaudeSwitch onNotice={() => {}} />);
+    fireEvent.click(await screen.findByText("b@x.com · 잠시 빼기"));
+    const key = pausedKey("claude", "default", "B@x.com");
+    expect(key).toBe("claude|default|b@x.com");
+    await waitFor(() => expect(stored.autoSwitchPaused).toEqual(["codex|default|x", key]));
+    fireEvent.click(await screen.findByText("b@x.com · 빠짐(다시 넣기)"));
+    await waitFor(() => expect(stored.autoSwitchPaused).toEqual(["codex|default|x"]));
+  });
+
+  test("빠르게 두 계정을 빼도 둘 다 남는다(저장이 서로 덮지 않음)", async () => {
+    vi.mocked(api.claudeSwitchList).mockResolvedValue([info({ saved: ["a@x.com", "b@x.com", "c@x.com"] })]);
+    stored = { autoSwitchClaude: true };
+    render(<ClaudeSwitch onNotice={() => {}} />);
+    const b = await screen.findByText("b@x.com · 잠시 빼기");
+    const c = await screen.findByText("c@x.com · 잠시 빼기");
+    fireEvent.click(b);
+    fireEvent.click(c);
+    await waitFor(() => expect(stored.autoSwitchPaused).toEqual(["claude|default|b@x.com", "claude|default|c@x.com"]));
   });
 });

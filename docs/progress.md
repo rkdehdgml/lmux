@@ -265,3 +265,9 @@
 - 바뀐 파일: `src/styles.css`, `src/theme.ts`(+`theme.test.ts`), `src/TerminalView.tsx`, `src/SetLook.tsx`(+테스트), `src/ChangesPanel.tsx`·`src/AccountsPanel.tsx`(하드코딩 색 → 변수, 다크는 같은 색).
 - 검증: tsc 0, vitest 206 통과, `npm run tauri build` 설치 파일 생성. Codex 교차검증 3회, 높음·중간 없음(`docs/reviews/pink-theme.md`).
 - 남은 문제: 실제 앱 화면 확인은 재설치 후 사용자. 라이트 테마 상태색 대비 미달은 기존 문제로 별도 처리.
+
+## v0.2.0 (2026-12-16)
+- 한 일: ①위임 결과 회신(`--notify`)·`spawn --prompt`·다음 지시 대기열 ②자동 계정 전환(한도 도달, 기본 꺼짐) ③`lmuxctl spawn --prompt` ④확인 필요 목록·멈춤 감지 ⑤Codex 계정 보관·전환 ⑥단축키 설정 화면과 실제 동작 일치(버그 수정), 버전 0.2.0. 설계·한계는 D118~D123.
+- 바뀐 파일(주요): `control/delegate.rs`(새)·`app_api.rs`·`api.rs`·`server.rs`·`host.rs`, `stall.rs`(새), `codex_switch.rs`(새), `claude_switch.rs`·`acct_switch.rs`·`rates.rs`·`account.rs`·`store.rs`·`events.rs`·`lib.rs`·`mobile.rs`, `src/NextQueue`·`AttentionList`·`CodexSwitch`·`QuickSwitch`(새), `keys.ts`·`SetKeys.tsx`·`SetNotify.tsx`·`ClaudeSwitch.tsx`·`App.tsx`, 시험·SKILL.md 두 벌.
+- 검증: `cargo test --lib` 545 통과, `cargo test --bin lmuxctl` 24, clippy `-D warnings` 0(기존 5건도 정리), tsc 0, vitest 35파일 245. Codex 교차검증은 트랙별 2~3라운드(`docs/reviews/v0.2.0.md`).
+- 남은 문제: 실제 두 계정 전환·자동 전환·단축키 전달(WebView2)은 재설치 후 사용자 확인 필요.

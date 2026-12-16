@@ -1,6 +1,7 @@
 //! `Host`의 실제 구현. Tauri 앱 상태에서 세션·프로젝트·훅 상태를 읽고 입력을 쓴다.
 
-use super::app_api::{Host, ProjectRow, SessionRow, auto_name};
+use super::app_api::{Control, Host, ProjectRow, SessionRow, auto_name};
+use super::delegate::QueueView;
 use crate::agent::Agent;
 use crate::events::Live;
 use crate::session::{Activity, Sessions, Snapshot};
@@ -8,7 +9,7 @@ use crate::workspace::Workspace;
 use crate::{HookStates, start_session};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// 화면 없이 띄우는 세션의 터미널 크기. 화면이 붙으면 그때 맞춰진다.
 const HIDDEN_COLS: u16 = 120;
@@ -116,7 +117,11 @@ impl Host for AppHost {
         );
     }
 
-    fn start_hidden(&self, project_id: &str, agent: Agent) -> Result<String, String> {
+    fn queue_changed(&self, id: &str, queue: &QueueView) {
+        let _ = self.app.emit("queue-changed", serde_json::json!({"id": id, "items": queue.items, "error": queue.error, "rev": queue.rev, "held": queue.held}));
+    }
+
+    fn start_hidden(&self, project_id: &str, agent: Agent, prompt: &str) -> Result<(String, u64), String> {
         let id = {
             let workspace = self.app.state::<Mutex<Workspace>>();
             let mut ws = workspace
@@ -131,7 +136,7 @@ impl Host for AppHost {
                 .map(|p| p.default_shell.clone())
                 .ok_or("프로젝트가 없어요")?;
             let (session, repo) =
-                ws.begin_session(project_id, &auto_name(agent), &shell, agent, "", "")?;
+                ws.begin_session(project_id, &auto_name(agent), &shell, agent, "", prompt)?;
             drop(ws);
             match repo {
                 None => session.id,
@@ -180,6 +185,43 @@ impl Host for AppHost {
         );
         // 사이드바가 새 세션을 보이게 한다.
         let _ = self.app.emit("state-changed", ());
-        Ok(id)
+        Ok((id, started.run))
+    }
+}
+
+/// 앱이 관리하는 제어 상태(데이터 잠금을 가진 창에만 있다).
+pub type AppControl = Arc<Control<AppHost>>;
+
+fn app_control(app: &AppHandle) -> Result<State<'_, AppControl>, String> {
+    app.try_state::<AppControl>().ok_or_else(|| "이 창에서는 다음 지시를 쓸 수 없어요(다른 Lmux 창이 데이터를 쓰는 중)".to_string())
+}
+
+/// 세션의 다음 지시 대기열(앱 메모리에만 있다).
+#[tauri::command]
+pub fn queue_list(app: AppHandle, id: String) -> Result<QueueView, String> {
+    Ok(app_control(&app)?.queue_list(&id))
+}
+
+#[tauri::command]
+pub fn queue_add(app: AppHandle, id: String, text: String) -> Result<QueueView, String> {
+    app_control(&app)?.queue_add(&id, &text)
+}
+
+#[tauri::command]
+pub fn queue_remove(app: AppHandle, id: String, item_id: u64) -> Result<QueueView, String> {
+    app_control(&app)?.queue_remove(&id, item_id)
+}
+
+/// 화면에서 사람이 세션에 입력했다(`session_write`). 자동 전송이 쓰다 만 글 뒤에 붙지 않게 기록한다.
+pub fn note_input(app: &AppHandle, id: &str, run: u64, data: &[u8]) {
+    if let Some(control) = app.try_state::<AppControl>() {
+        control.note_input(id, run, data);
+    }
+}
+
+/// Claude 훅 이벤트를 받았다(작업 시작 판정용).
+pub fn note_hook(app: &AppHandle, id: &str, hook: &str) {
+    if let Some(control) = app.try_state::<AppControl>() {
+        control.note_hook(id, hook);
     }
 }

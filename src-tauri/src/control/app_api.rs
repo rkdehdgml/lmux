@@ -1,12 +1,12 @@
 //! 제어 API의 실제 규칙: 어떤 세션이 대상인지, 언제 지시를 보낼 수 있는지.
 //! 앱 상태에는 `Host`로만 접근해서 가짜 호스트로 규칙을 시험한다.
 
-use super::api::{ApiError, ControlApi, SessionInfo, WaitResult};
+use super::api::{ApiError, ControlApi, SessionInfo, SpawnResult, WaitResult};
 use super::patterns::BUSY_MS;
 use super::screen::{render, render_history};
 use super::send::{payload, sanitize};
 use super::server::MAX_TIMEOUT_SEC;
-use super::state::{AgentState, classify, draft_is_in_input_checked, has_paste_marker, has_working_line, looks_waiting};
+use super::state::{AgentState, classify, current_input_line, draft_is_in_input_checked, has_paste_marker, has_working_line, looks_waiting};
 
 /// 붙여넣은 글이 입력창에 보이는지 확인하는 최대 횟수. 간격은 붙여넣기 뒤 대기 시간(300ms)이라 약 3초다.
 /// 1000자가 넘는 글은 Codex가 입력창에 다 그리기까지 걸려, 한 번만 보면 Enter를 잘못 거부한다.
@@ -76,12 +76,14 @@ pub trait Host: Send + Sync + 'static {
     }
     fn write(&self, id: &str, run: u64, data: Vec<u8>) -> Result<(), String>;
     fn log_send(&self, caller: Option<&str>, target: &str, text: &str);
-    /// 숨김 세션을 새로 띄우고 그 id를 돌려준다.
-    fn start_hidden(&self, project_id: &str, agent: Agent) -> Result<String, String>;
+    /// 숨김 세션을 새로 띄우고 그 id와 실행 번호를 돌려준다. `prompt`가 비어 있지 않으면 에이전트의 첫 지시(시작 인자)가 된다.
+    fn start_hidden(&self, project_id: &str, agent: Agent, prompt: &str) -> Result<(String, u64), String>;
+    /// 세션의 다음 지시 대기열이 바뀌었다(화면에 알린다).
+    fn queue_changed(&self, _id: &str, _queue: &super::delegate::QueueView) {}
 }
 
 pub struct Control<H: Host> {
-    host: H,
+    pub(super) host: H,
     /// 상태를 다시 확인하는 간격.
     poll: Duration,
     /// 붙여넣기와 Enter 사이 간격.
@@ -92,6 +94,8 @@ pub struct Control<H: Host> {
     sent_at: Mutex<HashMap<String, Instant>>,
     /// 같은 프로젝트·종류의 spawn이 겹쳐 세션이 둘 생기지 않게 한다.
     spawn_lock: Mutex<()>,
+    /// 회신 감시와 다음 지시 대기열(`delegate.rs`).
+    pub(super) delegate: Mutex<super::delegate::Book>,
 }
 
 impl<H: Host> Control<H> {
@@ -111,11 +115,12 @@ impl<H: Host> Control<H> {
             send_locks: Mutex::default(),
             sent_at: Mutex::default(),
             spawn_lock: Mutex::new(()),
+            delegate: Mutex::default(),
         }
     }
 }
 
-fn kind_name(agent: Agent) -> &'static str {
+pub(super) fn kind_name(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "claude",
         Agent::Codex => "codex",
@@ -124,7 +129,7 @@ fn kind_name(agent: Agent) -> &'static str {
     }
 }
 
-fn controllable(agent: Agent) -> bool {
+pub(super) fn controllable(agent: Agent) -> bool {
     matches!(agent, Agent::Claude | Agent::Codex)
 }
 
@@ -171,7 +176,7 @@ impl<H: Host> Control<H> {
     /// 세션 id, 또는 `codex`·`claude` 같은 종류 이름으로 대상을 찾는다.
     /// 종류 이름은 실행 중인 세션이 하나일 때만 인정한다. 호출한 세션이 묶음 안에 있고 같은 묶음에 그 종류가
     /// 실행 중이면 묶음 안에서만 고른다(묶음 밖에 같은 종류가 더 있어도 묶음 쪽이 먼저).
-    fn resolve(&self, target: &str, caller: Option<&str>) -> Result<SessionRow, ApiError> {
+    pub(super) fn resolve(&self, target: &str, caller: Option<&str>) -> Result<SessionRow, ApiError> {
         let rows = self.host.rows();
         if let Some(row) = rows.iter().find(|r| r.id == target) {
             return Ok(row.clone());
@@ -239,6 +244,12 @@ impl<H: Host> Control<H> {
         std::sync::Arc::clone(locks.entry(id.to_string()).or_default())
     }
 
+    /// 시험용: 방금 보낸 표시를 지워 `BUSY_MS`가 지난 것처럼 만든다.
+    #[cfg(test)]
+    pub(super) fn forget_sent(&self, id: &str) {
+        self.sent_at.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
+    }
+
     fn sent_recently(&self, id: &str) -> bool {
         let sent = self.sent_at.lock().unwrap_or_else(PoisonError::into_inner);
         sent.get(id)
@@ -249,29 +260,50 @@ impl<H: Host> Control<H> {
     /// - 방금 지시를 보냈으면 바쁨.
     /// - Claude는 훅 상태만 본다.
     /// - Codex는 출력이 계속 나오는 동안은 바쁨이고, 조용해진 뒤에야 화면을 해석한다.
+    ///
     /// Codex는 붙여넣은 직후의 Enter를 줄바꿈으로 받아 제출하지 않을 때가 있다. Enter 뒤에 글이 입력창에 그대로 있고
     /// 일하는 중도 아니고 승인 질문도 아니면 Enter를 다시 보낸다(빈 입력창의 Enter는 아무 일도 하지 않는다).
-    fn resend_enter_if_unsubmitted(&self, target: &SessionRow, run: u64, text: &str, allow_marker: bool) -> Result<(), ApiError> {
-        for _ in 0..SUBMIT_RETRIES {
+    /// 지금 입력줄(`current_input_line`)만 본다. Enter 직전과 입력줄이 달라졌으면(사람이 고쳤거나 다른 글) 다시 보내지 않는다.
+    /// 마지막 재시도 뒤에도 글이 남아 있으면 실패다(붙여넣은 뒤 실패로 다룬다).
+    /// 화면을 읽지 못해(끝남·다시 시작·입력줄 없음) 제출을 확인하지 못해도 성공으로 보지 않고 실패로 다룬다.
+    fn resend_enter_if_unsubmitted(&self, target: &SessionRow, run: u64, text: &str, allow_marker: bool, before: Option<&str>, seen: u64) -> Result<(), ApiError> {
+        let unreadable = || ApiError::new(409, "Enter 뒤 화면을 읽지 못해 제출됐는지 확인하지 못했어요. 입력창을 사용자가 확인해 주세요");
+        for attempt in 0..=SUBMIT_RETRIES {
             std::thread::sleep(self.enter_delay * 4);
-            let Some(snap) = self.same_run_snapshot(&target.id, run) else { return Ok(()) };
+            let snap = self.same_run_snapshot(&target.id, run).ok_or_else(unreadable)?;
             let screen = render(&snap.bytes, snap.cols, snap.rows, 60);
+            let line = current_input_line(&screen);
             if has_working_line(&screen)
                 || looks_waiting(target.agent, &screen)
                 || matches!(self.host.hook(&target.id), Some(Live::Waiting { .. }))
-                || !draft_is_in_input_checked(&screen, text, allow_marker)
             {
                 return Ok(());
             }
+            let Some(l) = line else { return Err(unreadable()) };
+            if !draft_is_in_input_checked(l, text, allow_marker) {
+                return Ok(());
+            }
+            if line != before {
+                return Err(ApiError::new(409, "Enter 뒤 입력창이 바뀌어 Enter를 다시 보내지 않았어요. 입력창을 사용자가 확인해 주세요"));
+            }
+            if attempt == SUBMIT_RETRIES {
+                return Err(ApiError::new(409, "Enter를 보냈지만 지시가 입력창에 그대로 남아 있어요. 사용자가 확인해 주세요"));
+            }
+            self.no_human_input_since(&target.id, seen)?;
             self.host.write(&target.id, run, b"\r".to_vec()).map_err(|m| ApiError::new(500, m))?;
         }
         Ok(())
     }
 
-    fn send_state(&self, row: &SessionRow, act: &Activity) -> AgentState {
+    pub(super) fn send_state(&self, row: &SessionRow, act: &Activity) -> AgentState {
         if self.sent_recently(&row.id) {
             return AgentState::Working;
         }
+        self.raw_state(row, act)
+    }
+
+    /// 방금 보낸 표시(`sent_at`)를 빼고 본 실제 상태. "실제로 일을 시작했는지"를 볼 때 쓴다.
+    pub(super) fn raw_state(&self, row: &SessionRow, act: &Activity) -> AgentState {
         let hook = self.host.hook(&row.id);
         if row.agent == Agent::Claude {
             return classify(Agent::Claude, hook.as_ref(), "", act.idle_ms);
@@ -308,28 +340,27 @@ impl<H: Host> Control<H> {
             .snapshot(id)
             .filter(|s| s.run == run && s.exit_code.is_none())
     }
-}
 
-impl<H: Host> ControlApi for Control<H> {
-    fn sessions(&self, caller: Option<&str>) -> Vec<SessionInfo> {
-        let rows = self.host.rows();
-        let mine = caller.and_then(|c| rows.iter().find(|r| r.id == c)).and_then(|r| r.group.clone());
-        rows.iter().map(|r| self.info(r, caller, mine.as_deref())).collect()
+    /// 붙여넣은 뒤 사람이 입력했으면(세대가 바뀌었으면) Enter를 보내지 않는다(사람 글까지 함께 제출되지 않게).
+    fn no_human_input_since(&self, id: &str, seen: u64) -> Result<(), ApiError> {
+        if self.input_gen(id) != seen {
+            return Err(ApiError::new(409, "붙여넣는 사이 사용자가 입력해 Enter를 보내지 않았어요. 입력창을 사용자가 확인해 주세요"));
+        }
+        Ok(())
     }
 
-    fn screen(&self, caller: Option<&str>, id: &str, lines: usize) -> Result<String, ApiError> {
-        let (_, snap) = self.live(id, caller)?;
-        // 사람이 결과를 읽는 용도라 화면 위로 밀려난 줄까지 포함한다.
-        Ok(render_history(&snap.bytes, snap.cols, snap.rows, lines))
-    }
-
-    fn send(
+    /// 지시를 보내고 실제로 받은 세션 id, 실행 번호, 보내기 직전의 작업 표식을 돌려준다. `pin`이 있으면 그 실행 번호일 때만 보낸다.
+    /// 붙여넣은 뒤 실패하면 그 실행에는 자동 전송(회신·대기열)을 사람이 다시 입력할 때까지 멈춘다.
+    /// `log`가 거짓이면 본문을 `control.log`에 남기지 않는다(사람이 넣은 대기열).
+    pub(super) fn deliver(
         &self,
         caller: Option<&str>,
         id: &str,
         text: &str,
         wait: Option<u64>,
-    ) -> Result<(), ApiError> {
+        pin: Option<u64>,
+        log: bool,
+    ) -> Result<(String, u64, u64), ApiError> {
         let text = sanitize(text).map_err(|m| ApiError::new(400, m))?;
         let target = self.resolve(id, caller)?;
         if caller == Some(target.id.as_str()) {
@@ -344,7 +375,7 @@ impl<H: Host> ControlApi for Control<H> {
         let deadline =
             Instant::now() + Duration::from_secs(wait.unwrap_or(0).min(MAX_TIMEOUT_SEC));
         let not_running = || ApiError::new(409, "세션이 실행 중이 아니에요");
-        let mut pinned: Option<u64> = None;
+        let mut pinned = pin;
         loop {
             // 상태 확인부터 Enter까지 같은 대상에 대해 한 번에 하나만 한다.
             let lock = self.send_lock(&target.id);
@@ -374,72 +405,18 @@ impl<H: Host> ControlApi for Control<H> {
                 }
                 // 붙여넣기 전부터 접힌 표식이 있었다면 그것을 우리 글로 인정하지 않는다.
                 let marker_before = has_paste_marker(&render(&snap.bytes, snap.cols, snap.rows, 60));
-                self.host
-                    .write(&target.id, act.run, payload(&text, snap.bracketed_paste))
-                    .map_err(|m| ApiError::new(500, m))?;
-                self.sent_at
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(target.id.clone(), Instant::now());
-                // 긴 글은 Codex가 입력창에 다 그리기까지 시간이 걸린다. 승인 질문은 매번 바로 막고,
-                // 글이 보이는지만 몇 번 더 확인한 뒤에도 안 보이면 Enter를 보내지 않는다.
-                let mut tries = 0;
-                loop {
-                    std::thread::sleep(self.enter_delay);
-                    // 붙여넣는 사이 승인 질문이 떴거나 세션이 다시 시작됐으면 Enter를 보내지 않는다.
-                    // (질문에 Enter가 들어가면 사용자 대신 승인하게 된다)
-                    let after = self.same_run_snapshot(&target.id, act.run).ok_or_else(|| {
-                        ApiError::new(
-                            409,
-                            "붙여넣는 사이 세션이 끝났거나 다시 시작되어 Enter를 보내지 않았어요",
-                        )
+                // 잠금 안에서 보내기 직전에 잡는다(--wait 동안 앞 작업의 훅이 섞이지 않게).
+                let mark = self.work_mark(&target.id);
+                let seen = self.input_gen(&target.id);
+                // 여기부터의 실패는 입력창에 글이 남았을 수 있다(같은 글을 다시 보내면 겹친다).
+                self.paste_and_submit(&target, act.run, &text, snap.bracketed_paste, marker_before, seen)
+                    .map_err(|e| {
+                        self.note_leftover(&target.id, act.run);
+                        e.after_paste()
                     })?;
-                    let screen = render(&after.bytes, after.cols, after.rows, 60);
-                    if looks_waiting(target.agent, &screen) {
-                        return Err(ApiError::new(
-                            409,
-                            "지시를 붙여넣은 뒤 승인 질문이 떠서 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
-                        ));
-                    }
-                    // 알려진 승인 표식이 아니어도, "우리가 넣은 글이 입력창에 그대로 있다"고 확실히 보이지 않으면
-                    // Enter를 보내지 않는다(다른 창이 끼어들었을 수 있다).
-                    let hook = self.host.hook(&target.id);
-                    if matches!(hook, Some(Live::Waiting { .. })) {
-                        return Err(ApiError::new(
-                            409,
-                            "지시를 붙여넣은 뒤 승인을 기다리는 상태가 되어 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
-                        ));
-                    }
-                    let intact = match target.agent {
-                        Agent::Claude => matches!(
-                            classify(Agent::Claude, hook.as_ref(), "", u64::MAX),
-                            AgentState::Idle
-                        ),
-                        Agent::Codex => {
-                            !has_working_line(&screen)
-                                && draft_is_in_input_checked(&screen, &text, !marker_before)
-                        }
-                        _ => false,
-                    };
-                    if intact {
-                        break;
-                    }
-                    tries += 1;
-                    if tries >= INTACT_TRIES {
-                        return Err(ApiError::new(
-                            409,
-                            "지시를 붙여넣은 뒤 화면을 알아볼 수 없어 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
-                        ));
-                    }
-                }
-                self.host
-                    .write(&target.id, act.run, b"\r".to_vec())
-                    .map_err(|m| ApiError::new(500, m))?;
-                if target.agent == Agent::Codex {
-                    self.resend_enter_if_unsubmitted(&target, act.run, &text, !marker_before)?;
-                }
-                self.host.log_send(caller, &target.id, &text);
-                return Ok(());
+                // 사람이 넣은 대기열 본문은 기록에 남기지 않는다.
+                self.host.log_send(caller, &target.id, if log { &text } else { "[다음 지시 대기열: 본문 기록 안 함]" });
+                return Ok((target.id.clone(), act.run, mark));
             }
             drop(guard);
             if Instant::now() >= deadline {
@@ -447,6 +424,112 @@ impl<H: Host> ControlApi for Control<H> {
             }
             std::thread::sleep(self.poll);
         }
+    }
+
+    /// 붙여넣고, 글이 입력창에 그대로인지(승인 질문이 끼어들지 않았는지) 확인한 뒤 Enter를 보낸다.
+    fn paste_and_submit(&self, target: &SessionRow, run: u64, text: &str, bracketed: bool, marker_before: bool, seen: u64) -> Result<(), ApiError> {
+        self.host
+            .write(&target.id, run, payload(text, bracketed))
+            .map_err(|m| ApiError::new(500, m))?;
+        self.sent_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(target.id.clone(), Instant::now());
+        // 긴 글은 Codex가 입력창에 다 그리기까지 시간이 걸린다. 승인 질문은 매번 바로 막고,
+        // 글이 보이는지만 몇 번 더 확인한 뒤에도 안 보이면 Enter를 보내지 않는다.
+        let mut tries = 0;
+        // Enter 직전의 입력줄(재시도 때 사람이 고쳤는지 비교한다).
+        let before: Option<String>;
+        loop {
+            std::thread::sleep(self.enter_delay);
+            // 붙여넣는 사이 승인 질문이 떴거나 세션이 다시 시작됐으면 Enter를 보내지 않는다.
+            // (질문에 Enter가 들어가면 사용자 대신 승인하게 된다)
+            let after = self.same_run_snapshot(&target.id, run).ok_or_else(|| {
+                ApiError::new(
+                    409,
+                    "붙여넣는 사이 세션이 끝났거나 다시 시작되어 Enter를 보내지 않았어요",
+                )
+            })?;
+            let screen = render(&after.bytes, after.cols, after.rows, 60);
+            if looks_waiting(target.agent, &screen) {
+                return Err(ApiError::new(
+                    409,
+                    "지시를 붙여넣은 뒤 승인 질문이 떠서 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
+                ));
+            }
+            // 알려진 승인 표식이 아니어도, "우리가 넣은 글이 입력창에 그대로 있다"고 확실히 보이지 않으면
+            // Enter를 보내지 않는다(다른 창이 끼어들었을 수 있다).
+            let hook = self.host.hook(&target.id);
+            if matches!(hook, Some(Live::Waiting { .. })) {
+                return Err(ApiError::new(
+                    409,
+                    "지시를 붙여넣은 뒤 승인을 기다리는 상태가 되어 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
+                ));
+            }
+            let intact = match target.agent {
+                Agent::Claude => matches!(
+                    classify(Agent::Claude, hook.as_ref(), "", u64::MAX),
+                    AgentState::Idle
+                ),
+                // 지금 입력줄만 본다(위쪽 `›` 줄은 이미 제출한 지시 기록이다).
+                Agent::Codex => {
+                    !has_working_line(&screen)
+                        && current_input_line(&screen).is_some_and(|l| draft_is_in_input_checked(l, text, !marker_before))
+                }
+                _ => false,
+            };
+            if intact {
+                before = current_input_line(&screen).map(str::to_string);
+                break;
+            }
+            tries += 1;
+            if tries >= INTACT_TRIES {
+                return Err(ApiError::new(
+                    409,
+                    "지시를 붙여넣은 뒤 화면을 알아볼 수 없어 Enter를 보내지 않았어요. 입력창에 지시가 남아 있을 수 있으니 사용자가 확인해 주세요",
+                ));
+            }
+        }
+        self.no_human_input_since(&target.id, seen)?;
+        self.host
+            .write(&target.id, run, b"\r".to_vec())
+            .map_err(|m| ApiError::new(500, m))?;
+        if target.agent == Agent::Codex {
+            self.resend_enter_if_unsubmitted(target, run, text, !marker_before, before.as_deref(), seen)?;
+        }
+        Ok(())
+    }
+}
+
+impl<H: Host> ControlApi for Control<H> {
+    fn sessions(&self, caller: Option<&str>) -> Vec<SessionInfo> {
+        let rows = self.host.rows();
+        let mine = caller.and_then(|c| rows.iter().find(|r| r.id == c)).and_then(|r| r.group.clone());
+        rows.iter().map(|r| self.info(r, caller, mine.as_deref())).collect()
+    }
+
+    fn screen(&self, caller: Option<&str>, id: &str, lines: usize) -> Result<String, ApiError> {
+        let (_, snap) = self.live(id, caller)?;
+        // 사람이 결과를 읽는 용도라 화면 위로 밀려난 줄까지 포함한다.
+        Ok(render_history(&snap.bytes, snap.cols, snap.rows, lines))
+    }
+
+    fn send(
+        &self,
+        caller: Option<&str>,
+        id: &str,
+        text: &str,
+        wait: Option<u64>,
+    ) -> Result<(), ApiError> {
+        self.deliver(caller, id, text, wait, None, true).map(|_| ())
+    }
+
+    fn send_notify(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<Option<String>, ApiError> {
+        // 호출 세션의 실행 번호는 요청을 받은 때로 고정한다(--wait 동안 다시 시작되면 회신하지 않는다).
+        let caller_run = caller.and_then(|c| self.running_run(c));
+        // 작업 표식은 deliver가 잠금 안에서 보내기 직전에 잡는다(이 뒤의 훅 이벤트만 "일을 시작했다"로 본다).
+        let (target, run, mark) = self.deliver(caller, id, text, wait, None, true)?;
+        Ok(self.watch(caller, caller_run, &target, run, mark).err())
     }
 
     fn wait(&self, caller: Option<&str>, id: &str, idle: u64, timeout: u64) -> Result<WaitResult, ApiError> {
@@ -486,12 +569,70 @@ impl<H: Host> ControlApi for Control<H> {
         caller: Option<&str>,
         agent: &str,
         project: Option<&str>,
-    ) -> Result<SessionInfo, ApiError> {
+        prompt: Option<&str>,
+        wait: Option<u64>,
+        notify: bool,
+    ) -> Result<SpawnResult, ApiError> {
         let kind = match agent {
             "codex" => Agent::Codex,
             "claude" => Agent::Claude,
             _ => return Err(ApiError::new(400, "codex 또는 claude만 띄울 수 있어요")),
         };
+        // 첫 지시는 아무것도 띄우기 전에 보통 지시와 같은 규칙으로 검사한다.
+        let prompt = prompt.map(sanitize).transpose().map_err(|m| ApiError::new(400, m))?;
+        // 회신받을 호출 세션의 실행 번호는 요청을 받은 때로 고정한다(기다리는 동안 다시 시작되면 회신하지 않는다).
+        let caller_run = caller.and_then(|c| self.running_run(c));
+        // (실행 번호, 지시 전 작업 표식)
+        let (info, how, delivered) = match self.spawn_or_reuse(caller, kind, project, prompt.as_deref())? {
+            Spawned::New(info, run) => (info, "first", Some((run, 0))),
+            Spawned::Reused(row) => {
+                // 이미 실행 중인 세션에는 보통 지시와 같은 안전 검사를 거쳐 보낸다(spawn 잠금 밖에서 기다린다).
+                let delivered = match &prompt {
+                    Some(text) => Some(
+                        self.deliver(caller, &row.id, text, Some(wait.unwrap_or(SPAWN_SEND_WAIT_SEC)), None, true)
+                            .map_err(|mut e| {
+                                e.message = format!("{} 세션은 이미 실행 중이지만 첫 지시를 보내지 못했어요: {}", row.id, e.message);
+                                e
+                            })?,
+                    )
+                    .map(|(_, run, mark)| (run, mark)),
+                    None => None,
+                };
+                let rows = self.host.rows();
+                let mine = caller.and_then(|c| rows.iter().find(|r| r.id == c)).and_then(|r| r.group.as_deref());
+                (self.info(&row, caller, mine), "sent", delivered)
+            }
+        };
+        let prompt = prompt.map(|_| how);
+        // 감시는 첫 지시를 실제로 받은 세션(id·실행 번호)으로 등록한다.
+        let (notify, warning) = match (notify, prompt, delivered) {
+            (false, ..) => (None, None),
+            (true, None, _) => (Some(false), Some("--notify는 --prompt와 함께 써야 해요. 무시했어요".to_string())),
+            (true, Some(_), None) => (Some(false), Some("--notify를 등록하지 못했어요".to_string())),
+            (true, Some(_), Some((run, mark))) => match self.watch(caller, caller_run, &info.id, run, mark) {
+                Ok(()) => (Some(true), None),
+                Err(w) => (Some(false), Some(w)),
+            },
+        };
+        Ok(SpawnResult { info, prompt, notify, warning })
+    }
+}
+
+/// 새 세션 첫 지시(시작 인자)의 최대 글자 수. `workspace::MAX_PROMPT`와 같게 둔다.
+const FIRST_PROMPT_MAX: usize = 4000;
+
+/// 이미 실행 중인 세션에 첫 지시를 보낼 때 쉬기를 기다리는 기본 시간(초).
+const SPAWN_SEND_WAIT_SEC: u64 = 60;
+
+enum Spawned {
+    /// 새 세션의 모습과 시작한 실행 번호.
+    New(SessionInfo, u64),
+    Reused(SessionRow),
+}
+
+impl<H: Host> Control<H> {
+    /// 같은 프로젝트에 같은 종류가 실행 중이면 그 줄을, 없으면 새로 띄운 세션의 모습을 돌려준다.
+    fn spawn_or_reuse(&self, caller: Option<&str>, kind: Agent, project: Option<&str>, prompt: Option<&str>) -> Result<Spawned, ApiError> {
         // 같은 요청이 겹쳐 숨김 세션이 둘 생기지 않게 확인부터 시작까지 한 번에 하나씩 한다.
         let _serial = self.spawn_lock.lock().unwrap_or_else(PoisonError::into_inner);
         let rows = self.host.rows();
@@ -529,15 +670,27 @@ impl<H: Host> ControlApi for Control<H> {
             .filter(|r| {
                 r.project_id == project_id
                     && r.agent == kind
+                    // 첫 지시를 맡기려는 것이면 호출한 세션 자신은 쓰지 않는다(자기에게는 보낼 수 없다).
+                    && (prompt.is_none() || caller != Some(r.id.as_str()))
                     && self.host.activity(&r.id).is_some_and(|a| !a.exited)
             })
             .min_by_key(|r| my_group.is_none() || r.group != my_group);
         if let Some(row) = reusable {
-            return Ok(self.info(row, caller, my_group.as_deref()));
+            return Ok(Spawned::Reused(row.clone()));
         }
-        let id = self
+        if let Some(text) = prompt {
+            // 시작 인자는 `workspace::MAX_PROMPT`(4000자)까지라 새 세션에서만 더 짧다. 입력 오류이니 400으로 알린다.
+            if text.chars().count() > FIRST_PROMPT_MAX {
+                return Err(ApiError::new(400, format!("새 세션의 첫 지시는 {FIRST_PROMPT_MAX}자까지 넣을 수 있어요. 띄운 뒤 send로 보내 주세요")));
+            }
+            // Windows 셸 인자로 바꾸면 끝의 역슬래시가 지워진다. 남는 글이 없으면 지시가 빠진 채 시작된다.
+            if text.trim_matches(|c: char| c == '\\' || c.is_whitespace()).is_empty() {
+                return Err(ApiError::new(400, "첫 지시에 보낼 내용이 없어요"));
+            }
+        }
+        let (id, run) = self
             .host
-            .start_hidden(&project_id, kind)
+            .start_hidden(&project_id, kind, prompt.unwrap_or(""))
             .map_err(|m| ApiError::new(500, m))?;
         // 새 세션과 호출자의 묶음은 같은 목록 한 번에서 구한다.
         let rows = self.host.rows();
@@ -546,78 +699,81 @@ impl<H: Host> ControlApi for Control<H> {
             .find(|r| r.id == id)
             .ok_or_else(|| ApiError::new(500, "새 세션을 찾을 수 없어요"))?;
         let mine = caller.and_then(|c| rows.iter().find(|r| r.id == c)).and_then(|r| r.group.as_deref());
-        Ok(self.info(row, caller, mine))
+        Ok(Spawned::New(self.info(row, caller, mine), run))
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod test_support {
     use super::*;
-    use crate::control::state::AgentState;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    const IDLE_SCREEN: &str = "> OpenAI Codex\n\n› Ask Codex to do anything\n\n? for shortcuts";
-    const WORKING_SCREEN: &str = "• Working (5s • esc to interrupt)\n\n› Ask Codex to do anything";
-    const APPROVAL_SCREEN: &str = "Would you like to run the following command?\n\n› 1. Yes, proceed (y)\n\nPress enter to confirm or esc to cancel";
+    pub const IDLE_SCREEN: &str = "> OpenAI Codex\n\n› Ask Codex to do anything\n\n? for shortcuts";
+    pub const WORKING_SCREEN: &str = "• Working (5s • esc to interrupt)\n\n› Ask Codex to do anything";
+    pub const APPROVAL_SCREEN: &str = "Would you like to run the following command?\n\n› 1. Yes, proceed (y)\n\nPress enter to confirm or esc to cancel";
 
     #[derive(Clone)]
-    struct Fake {
-        project: String,
-        agent: Agent,
-        screen: String,
-        idle_ms: u64,
-        running: bool,
-        exit_code: Option<u32>,
-        bracketed: bool,
-        hook: Option<Live>,
-        run: u64,
+    pub struct Fake {
+        pub project: String,
+        pub agent: Agent,
+        pub screen: String,
+        pub idle_ms: u64,
+        pub running: bool,
+        pub exit_code: Option<u32>,
+        pub bracketed: bool,
+        pub hook: Option<Live>,
+        pub run: u64,
         /// 첫 쓰기가 일어나면 화면이 이렇게 바뀐다(붙여넣은 뒤 승인 질문이 뜨는 경우).
-        after_write_screen: Option<String>,
+        pub after_write_screen: Option<String>,
         /// `snapshot`이 느린 척한다(경합 시험용).
-        slow_snapshot: bool,
+        pub slow_snapshot: bool,
         /// 첫 쓰기가 일어나면 훅 상태가 이렇게 바뀐다.
-        after_write_hook: Option<Live>,
+        pub after_write_hook: Option<Live>,
         /// 긴 글은 Codex가 입력창에 늦게 그린다: 붙여넣은 뒤 이 횟수만큼 `snapshot`을 부른 다음에야 글이 보인다.
-        draft_after_snapshots: usize,
+        pub draft_after_snapshots: usize,
         /// 아직 그려지지 않은 글 화면(남은 `snapshot` 횟수, 화면).
-        pending: Option<(usize, String)>,
+        pub pending: Option<(usize, String)>,
         /// 묶음 id(같은 묶음의 세션끼리는 종류 이름을 먼저 서로에게 푼다).
-        group: Option<String>,
+        pub group: Option<String>,
         /// 앞의 Enter 몇 번은 제출되지 않고 씹힌다(Codex가 줄바꿈으로 받는 경우).
-        enter_swallowed: usize,
+        pub enter_swallowed: usize,
+        /// Enter가 제출되면 화면이 이렇게 바뀐다(없으면 작업 화면).
+        pub after_enter_screen: Option<String>,
     }
 
     impl Fake {
-        fn codex(screen: &str) -> Self {
-            Fake { project: "p1".into(), agent: Agent::Codex, screen: screen.into(), idle_ms: 60_000, running: true, exit_code: None, bracketed: true, hook: None, run: 3, after_write_screen: None, slow_snapshot: false, after_write_hook: None, draft_after_snapshots: 0, pending: None, group: None, enter_swallowed: 0 }
+        pub fn codex(screen: &str) -> Self {
+            Fake { project: "p1".into(), agent: Agent::Codex, screen: screen.into(), idle_ms: 60_000, running: true, exit_code: None, bracketed: true, hook: None, run: 3, after_write_screen: None, slow_snapshot: false, after_write_hook: None, draft_after_snapshots: 0, pending: None, group: None, enter_swallowed: 0, after_enter_screen: None }
         }
     }
 
     #[derive(Default)]
-    struct Inner {
-        sessions: HashMap<String, Fake>,
-        writes: Vec<(String, Vec<u8>)>,
-        logs: Vec<String>,
-        started: Vec<(String, Agent)>,
-        snapshot_calls: usize,
+    pub struct Inner {
+        pub sessions: HashMap<String, Fake>,
+        pub writes: Vec<(String, Vec<u8>)>,
+        pub logs: Vec<String>,
+        pub started: Vec<(String, Agent)>,
+        pub snapshot_calls: usize,
+        pub prompts: Vec<String>,
+        pub queue_events: Vec<(String, super::super::delegate::QueueView)>,
     }
 
     #[derive(Clone, Default)]
-    struct FakeHost(Arc<Mutex<Inner>>);
+    pub struct FakeHost(pub Arc<Mutex<Inner>>);
 
     impl FakeHost {
-        fn with(sessions: &[(&str, Fake)]) -> Self {
+        pub fn with(sessions: &[(&str, Fake)]) -> Self {
             let host = FakeHost::default();
             for (id, f) in sessions {
                 host.0.lock().unwrap().sessions.insert((*id).into(), f.clone());
             }
             host
         }
-        fn set(&self, id: &str, f: impl FnOnce(&mut Fake)) {
+        pub fn set(&self, id: &str, f: impl FnOnce(&mut Fake)) {
             f(self.0.lock().unwrap().sessions.get_mut(id).unwrap());
         }
-        fn writes(&self) -> Vec<(String, Vec<u8>)> {
+        pub fn writes(&self) -> Vec<(String, Vec<u8>)> {
             self.0.lock().unwrap().writes.clone()
         }
     }
@@ -686,13 +842,15 @@ mod tests {
         }
         fn write(&self, id: &str, _run: u64, data: Vec<u8>) -> Result<(), String> {
             let mut inner = self.0.lock().unwrap();
-            let first = inner.writes.is_empty();
+            // 붙여넣기(Enter가 아닌 쓰기)마다 입력줄에 글이 그려진다.
+            let first = data != b"\r";
             inner.writes.push((id.into(), data.clone()));
             if data == b"\r" && let Some(f) = inner.sessions.get_mut(id) {
                 if f.agent == Agent::Codex && f.enter_swallowed > 0 {
                     f.enter_swallowed -= 1; // 이 Enter는 씹힌다(글이 입력창에 그대로)
                 } else if f.agent == Agent::Codex && f.after_write_screen.is_none() {
-                    f.screen = WORKING_SCREEN.into(); // 제출되어 일하기 시작한다
+                    // 제출되어 일하기 시작한다
+                    f.screen = f.after_enter_screen.take().unwrap_or_else(|| WORKING_SCREEN.into());
                 }
             }
             if first && let Some(f) = inner.sessions.get_mut(id) {
@@ -714,22 +872,36 @@ mod tests {
             }
             Ok(())
         }
+        fn queue_changed(&self, id: &str, queue: &super::super::delegate::QueueView) {
+            self.0.lock().unwrap().queue_events.push((id.into(), queue.clone()));
+        }
         fn log_send(&self, caller: Option<&str>, target: &str, text: &str) {
             self.0.lock().unwrap().logs.push(format!("{caller:?}->{target}:{text}"));
         }
-        fn start_hidden(&self, project_id: &str, agent: Agent) -> Result<String, String> {
+        fn start_hidden(&self, project_id: &str, agent: Agent, prompt: &str) -> Result<(String, u64), String> {
             std::thread::sleep(Duration::from_millis(10));
             let mut inner = self.0.lock().unwrap();
             inner.started.push((project_id.into(), agent));
+            inner.prompts.push(prompt.into());
             let fake = Fake { project: project_id.into(), agent, ..Fake::codex(IDLE_SCREEN) };
+            let run = fake.run;
             inner.sessions.insert("new".into(), fake);
-            Ok("new".into())
+            Ok(("new".into(), run))
         }
     }
 
-    fn control(host: &FakeHost) -> Control<FakeHost> {
+    pub fn control(host: &FakeHost) -> Control<FakeHost> {
         Control::with_timing(host.clone(), Duration::from_millis(10), Duration::from_millis(5))
     }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::test_support::*;
+    use crate::control::state::AgentState;
+    use std::sync::Arc;
 
     fn status(r: Result<(), ApiError>) -> u16 {
         r.unwrap_err().status
@@ -870,6 +1042,23 @@ mod tests {
         control(&host).send(Some("s1"), "s2", "검증해 줘", None).unwrap();
         let enters = host.writes().iter().filter(|(_, d)| d == b"\r").count();
         assert_eq!(enters, 2, "첫 Enter가 씹혔으니 한 번 더");
+    }
+
+    #[test]
+    fn a_draft_still_in_the_input_after_the_last_retry_is_a_failure_after_paste() {
+        let host = FakeHost::with(&[("s2", Fake { enter_swallowed: 10, ..Fake::codex(IDLE_SCREEN) })]);
+        let err = control(&host).send(Some("s1"), "s2", "검증해 줘", None).unwrap_err();
+        assert!(err.pasted && err.message.contains("그대로"), "{err:?}");
+        assert_eq!(host.writes().iter().filter(|(_, d)| d == b"\r").count(), 1 + SUBMIT_RETRIES as usize);
+    }
+
+    #[test]
+    fn the_submitted_instruction_left_above_is_not_taken_for_the_current_draft() {
+        // 제출 뒤 작업 줄이 늦게 뜨고, 위쪽 기록에 지시가, 아래 입력줄에는 사람이 새로 쓰는 글이 있다.
+        let later = "› 검증해 줘\n\n› 사람이 새로 쓰는 글\n\n  ? for shortcuts";
+        let host = FakeHost::with(&[("s2", Fake { after_enter_screen: Some(later.into()), ..Fake::codex(IDLE_SCREEN) })]);
+        control(&host).send(Some("s1"), "s2", "검증해 줘", None).unwrap();
+        assert_eq!(host.writes().iter().filter(|(_, d)| d == b"\r").count(), 1, "사람의 초안에 Enter를 다시 보내면 안 된다");
     }
 
     #[test]
@@ -1130,7 +1319,7 @@ mod tests {
         let claude = Fake { agent: Agent::Claude, ..g("") };
         // s2는 묶음 밖(목록에서 앞), s3는 묶음 안. 같은 프로젝트의 Codex 중 묶음 안 것을 쓴다.
         let host = FakeHost::with(&[("s1", claude), ("s2", Fake::codex(IDLE_SCREEN)), ("s3", g(IDLE_SCREEN))]);
-        let info = control(&host).spawn(Some("s1"), "codex", None).unwrap();
+        let info = control(&host).spawn(Some("s1"), "codex", None, None, None, false).unwrap().info;
         assert_eq!(info.id, "s3");
     }
 
@@ -1162,7 +1351,7 @@ mod tests {
         let handles: Vec<_> = (0..6)
             .map(|_| {
                 let c = Arc::clone(&c);
-                std::thread::spawn(move || c.spawn(Some("s1"), "codex", None).unwrap().id)
+                std::thread::spawn(move || c.spawn(Some("s1"), "codex", None, None, None, false).unwrap().info.id)
             })
             .collect();
         let ids: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
@@ -1213,7 +1402,7 @@ mod tests {
     #[test]
     fn spawn_creates_a_hidden_session_in_the_callers_project() {
         let host = FakeHost::with(&[("s1", Fake { agent: Agent::Claude, ..Fake::codex("") })]);
-        let info = control(&host).spawn(Some("s1"), "codex", None).unwrap();
+        let info = control(&host).spawn(Some("s1"), "codex", None, None, None, false).unwrap().info;
         assert_eq!(started(&host), vec![("p1".to_string(), Agent::Codex)]);
         assert_eq!((info.id.as_str(), info.agent.as_str(), info.place.as_str()), ("new", "codex", "숨김"));
     }
@@ -1222,16 +1411,16 @@ mod tests {
     fn spawn_finds_the_project_by_name_or_by_a_path_inside_it() {
         let host = FakeHost::with(&[]);
         let c = control(&host);
-        c.spawn(None, "codex", Some("OTHER")).unwrap();
+        c.spawn(None, "codex", Some("OTHER"), None, None, false).unwrap();
         host.0.lock().unwrap().sessions.clear();
-        c.spawn(None, "claude", Some("c:\\other\\sub\\deep")).unwrap();
+        c.spawn(None, "claude", Some("c:\\other\\sub\\deep"), None, None, false).unwrap();
         assert_eq!(started(&host), vec![("p2".to_string(), Agent::Codex), ("p2".to_string(), Agent::Claude)]);
     }
 
     #[test]
     fn spawn_reuses_a_running_session_of_the_same_kind_and_project() {
         let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
-        let info = control(&host).spawn(Some("s2"), "codex", None).unwrap();
+        let info = control(&host).spawn(Some("s2"), "codex", None, None, None, false).unwrap().info;
         assert_eq!(info.id, "s2");
         assert!(started(&host).is_empty(), "이미 있으면 새로 띄우지 않는다");
         // 종료된 세션이나 다른 프로젝트의 세션은 재사용하지 않는다.
@@ -1240,7 +1429,7 @@ mod tests {
             ("s3", Fake { project: "p2".into(), ..Fake::codex(IDLE_SCREEN) }),
             ("s1", Fake { agent: Agent::Claude, ..Fake::codex("") }),
         ]);
-        let info = control(&host).spawn(Some("s1"), "codex", None).unwrap();
+        let info = control(&host).spawn(Some("s1"), "codex", None, None, None, false).unwrap().info;
         assert_eq!(info.id, "new");
     }
 
@@ -1249,10 +1438,10 @@ mod tests {
         let host = FakeHost::with(&[("s1", Fake { agent: Agent::Claude, ..Fake::codex("") })]);
         let c = control(&host);
         for kind in ["custom", "none", "bash", ""] {
-            assert_eq!(c.spawn(Some("s1"), kind, None).unwrap_err().status, 400, "{kind:?}");
+            assert_eq!(c.spawn(Some("s1"), kind, None, None, None, false).unwrap_err().status, 400, "{kind:?}");
         }
-        assert_eq!(c.spawn(None, "codex", None).unwrap_err().status, 400, "호출자도 프로젝트도 없음");
-        assert_eq!(c.spawn(Some("s1"), "codex", Some("없는 프로젝트")).unwrap_err().status, 404);
+        assert_eq!(c.spawn(None, "codex", None, None, None, false).unwrap_err().status, 400, "호출자도 프로젝트도 없음");
+        assert_eq!(c.spawn(Some("s1"), "codex", Some("없는 프로젝트"), None, None, false).unwrap_err().status, 404);
         assert!(started(&host).is_empty());
     }
 
@@ -1267,5 +1456,71 @@ mod tests {
         // 끝난 세션.
         host.set("s2", |f| f.exit_code = Some(1));
         assert_eq!(control(&host).wait(None, "s2", 5, 5).unwrap(), WaitResult { ended: true, timed_out: false });
+    }
+
+    #[test]
+    fn spawn_with_a_prompt_starts_a_new_session_with_it_as_the_first_instruction() {
+        let host = FakeHost::with(&[("s1", Fake { agent: Agent::Claude, ..Fake::codex("") })]);
+        // 호출한 Claude 자신은 재사용 후보가 아니다: 새 Claude를 띄운다.
+        let r = control(&host).spawn(Some("s1"), "claude", None, Some("검증해 줘\n"), None, false).unwrap();
+        assert_eq!((r.info.id.as_str(), r.prompt), ("new", Some("first")));
+        assert_eq!(host.0.lock().unwrap().prompts, vec!["검증해 줘".to_string()], "sanitize한 글이 시작 인자로 간다");
+        assert!(host.writes().is_empty(), "새 세션은 입력으로 보내지 않는다");
+        // 지시가 없으면 빈 첫 지시, prompt 표시도 없다.
+        let host = FakeHost::with(&[("s1", Fake { agent: Agent::Claude, ..Fake::codex("") })]);
+        let r = control(&host).spawn(Some("s1"), "codex", None, None, None, false).unwrap();
+        assert_eq!((r.prompt, host.0.lock().unwrap().prompts.clone()), (None, vec![String::new()]));
+    }
+
+    #[test]
+    fn spawn_with_a_prompt_sends_it_to_a_running_session_with_the_usual_checks() {
+        let claude = Fake { agent: Agent::Claude, ..Fake::codex("") };
+        let host = FakeHost::with(&[("s1", claude.clone()), ("s2", Fake::codex(IDLE_SCREEN))]);
+        let r = control(&host).spawn(Some("s1"), "codex", None, Some("검증해 줘"), None, false).unwrap();
+        assert_eq!((r.info.id.as_str(), r.prompt), ("s2", Some("sent")));
+        assert!(started(&host).is_empty());
+        assert_eq!(host.writes().last().unwrap(), &("s2".to_string(), b"\r".to_vec()));
+        // 작업 중이면 기다리고, 시간 안에 쉬지 않으면 거절한다(세션 id를 알려 준다).
+        let host = FakeHost::with(&[("s1", claude.clone()), ("s2", Fake::codex(WORKING_SCREEN))]);
+        let err = control(&host).spawn(Some("s1"), "codex", None, Some("검증"), Some(0), false).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert!(err.message.contains("s2") && err.message.contains("작업 중"), "{}", err.message);
+        assert!(host.writes().is_empty());
+        // 승인 대기 중이면 보내지 않는다.
+        let host = FakeHost::with(&[("s1", claude), ("s2", Fake::codex(APPROVAL_SCREEN))]);
+        assert!(control(&host).spawn(Some("s1"), "codex", None, Some("검증"), Some(0), false).unwrap_err().message.contains("승인"));
+        assert!(host.writes().is_empty());
+    }
+
+    #[test]
+    fn spawn_rejects_a_bad_prompt_before_starting_anything() {
+        let host = FakeHost::with(&[("s1", Fake { agent: Agent::Claude, ..Fake::codex("") })]);
+        let c = control(&host);
+        assert_eq!(c.spawn(Some("s1"), "codex", None, Some("a\x1b[31m"), None, false).unwrap_err().status, 400);
+        assert_eq!(c.spawn(Some("s1"), "codex", None, Some("  "), None, false).unwrap_err().status, 400);
+        // 새 세션의 시작 인자로 넣을 수 없는 지시는 입력 오류(400)다.
+        assert_eq!(c.spawn(Some("s1"), "codex", None, Some(&"a".repeat(FIRST_PROMPT_MAX + 1)), None, false).unwrap_err().status, 400);
+        assert_eq!(c.spawn(Some("s1"), "codex", None, Some("\\\\"), None, false).unwrap_err().status, 400);
+        assert!(started(&host).is_empty());
+        // 실행 중인 세션에 보내는 경로는 send와 같은 한도(16KiB)라 4000자를 넘어도 된다.
+        let host = FakeHost::with(&[("s1", Fake { agent: Agent::Claude, ..Fake::codex("") }), ("s2", Fake::codex(IDLE_SCREEN))]);
+        // (가짜 화면은 24줄이라 첫 줄이 보이도록 여러 줄로 보낸다)
+        let long = format!("검증해 줘\n{}", "a".repeat(FIRST_PROMPT_MAX));
+        let r = control(&host).spawn(Some("s1"), "codex", None, Some(&long), None, false).unwrap();
+        assert_eq!(r.prompt, Some("sent"));
+    }
+
+    #[test]
+    fn spawn_notify_watches_the_session_that_got_the_prompt() {
+        let host = FakeHost::with(&[("s1", Fake { agent: Agent::Claude, hook: Some(Live::Done), ..Fake::codex("") })]);
+        let c = control(&host);
+        let r = c.spawn(Some("s1"), "codex", None, Some("검증"), None, true).unwrap();
+        assert_eq!((r.info.id.as_str(), r.notify, r.warning), ("new", Some(true), None));
+        let r = c.spawn(Some("s1"), "codex", None, None, None, true).unwrap();
+        assert_eq!(r.notify, Some(false));
+        assert!(r.warning.unwrap().contains("--prompt"));
+        host.set("new", |f| f.screen = WORKING_SCREEN.into());
+        let r = c.spawn(None, "codex", Some("lmux"), Some("검증"), Some(0), true).unwrap_err();
+        assert_eq!(r.status, 409, "재사용 세션이 바쁘면 그대로 거절: {}", r.message);
     }
 }

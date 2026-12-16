@@ -101,7 +101,8 @@ pub fn running_profile_sessions(app: &AppHandle, scope: &str, email: &str) -> us
     let workspace: Shared<'_> = app.state();
     let running: State<'_, Sessions> = app.state();
     // WSL 세션은 화면 중계가 끊겨도 tmux pane 안의 Claude가 살아 있을 수 있어 pane도 본다.
-    let found: Vec<(String, Option<(String, String, String)>)> = match lock(&workspace) {
+    type Found = Vec<(String, Option<(String, String, String)>)>;
+    let found: Found = match lock(&workspace) {
         Ok(ws) => ws
             .store
             .state()

@@ -186,6 +186,12 @@ export function ratioRange(tree: Node, path: string, size: number, min: number):
   return [Math.min(low, tree.ratio), Math.max(high, tree.ratio)];
 }
 
+/** 모든 경계선을 가운데(0.5)로. */
+export function equalize(tree: Node): Node {
+  if (tree.type === "pane") return tree;
+  return { ...tree, ratio: 0.5, first: equalize(tree.first), second: equalize(tree.second) };
+}
+
 export function transpose(tree: Node): Node {
   if (tree.type === "pane") return tree;
   return join(tree.dir === "row" ? "col" : "row", transpose(tree.first), transpose(tree.second), tree.ratio);

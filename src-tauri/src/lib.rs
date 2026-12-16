@@ -4,6 +4,7 @@ mod agent;
 mod changes;
 mod claude_switch;
 mod codex_resume;
+mod codex_switch;
 mod context;
 mod control;
 mod events;
@@ -22,6 +23,7 @@ mod session_profile;
 mod session_worktree;
 mod shell;
 mod skills;
+mod stall;
 mod store;
 mod usage;
 mod windows;
@@ -422,6 +424,9 @@ fn start_session(
     {
         return Err("Claude 계정을 바꾸는 중이에요. 잠시 뒤 다시 열어 주세요".into());
     }
+    if codex_switch::blocks_start(&workspace, &id) {
+        return Err("Codex 계정을 바꾸는 중이에요. 잠시 뒤 다시 열어 주세요".into());
+    }
 
     // 훅 설정 파일을 만들고 토큰을 HookServer에 등록한다. 셸 세션에서도 손으로 claude를 켤 수 있어 모든 세션에 만든다.
     {
@@ -460,7 +465,7 @@ fn start_session(
     }
     let profile = {
         match account {
-            Some(account) => session_profile::prepare(&app, &launch.shell, &account)?,
+            Some(account) => session_profile::prepare(app, &launch.shell, &account)?,
             None => None,
         }
     };
@@ -470,7 +475,7 @@ fn start_session(
         let _ = app.emit("session-profile-warning", serde_json::json!({ "id": id, "warnings": plan.warnings }));
     }
     let account_key = profile.as_ref().map_or_else(|| rates::key_for_shell(&launch.shell), |p| p.key.clone());
-    let login = || login_email_now(&app, &account_key);
+    let login = || login_email_now(app, &account_key);
     let email_before = login();
     // WSL 세션은 tmux pane에 붙는다. tmux·socat이 없으면 예전 방식으로 띄운다.
     let attached = match &launch.tmux {
@@ -777,7 +782,7 @@ fn watch_codex_state(app: AppHandle, id: String, run: u64) {
             let quiet = !tick.is_multiple_of(5) && no_new_output(idle, last_idle, elapsed);
             last_idle = idle;
             last_checked = Some(checked);
-            let seen = match last_seen.clone().filter(|_| quiet) {
+            let seen = match last_seen.filter(|_| quiet) {
                 Some(seen) => seen,
                 None => {
                     let Ok(snap) = sessions.snapshot(&id) else { continue };
@@ -949,17 +954,56 @@ fn session_approve(
     if request.is_empty() {
         return Err("화면에서 알아낸 승인 대기라 Lmux가 대신 답할 수 없어요".into());
     }
-    let states = hook_states.states.lock().unwrap();
-    let entry = states.get(&id).ok_or("세션이 없어요")?;
+    claim_approval(&mut hook_states.states.lock().unwrap(), &id, run, &request)?;
+    let sent = sessions.write(&id, run, 0, format!("{choice}\r").into_bytes());
+    if sent.is_err() {
+        // 보내지 못했으면 다시 답할 수 있게 되돌린다(그 사이 새 훅이 왔으면 그대로 둔다).
+        if let Some(entry) = hook_states.states.lock().unwrap().get_mut(&id)
+            && entry.run == run
+            && entry.live.is_none()
+        {
+            entry.live = Some(Live::Waiting { request });
+        }
+    }
+    sent
+}
+
+/// 같은 승인 요청에 한 번만 답하게, 확인과 동시에 대기 상태를 비운다(Alt+1 연타·단추 중복 클릭).
+/// 다음 상태는 다음 훅이 알려 준다.
+fn claim_approval(states: &mut HashMap<String, HookEntry>, id: &str, run: u64, request: &str) -> Result<(), String> {
+    let entry = states.get_mut(id).ok_or("세션이 없어요")?;
     if entry.run != run {
         return Err("실행 번호가 맞지 않아요".into());
     }
     match &entry.live {
-        Some(Live::Waiting { request: r }) if r == &request => {
-            drop(states);
-            sessions.write(&id, run, 0, format!("{choice}\r").into_bytes())
+        Some(Live::Waiting { request: r }) if r == request => {
+            entry.live = None;
+            Ok(())
         }
         _ => Err("지금은 승인 대기 상태가 아니에요".into()),
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+
+    #[test]
+    fn the_same_request_is_answered_only_once() {
+        let entry = HookEntry {
+            run: 2,
+            name: String::new(),
+            account: String::new(),
+            email: None,
+            live: Some(Live::Waiting { request: "t1".into() }),
+            context: None,
+        };
+        let mut states = HashMap::from([("s".to_string(), entry)]);
+        assert!(claim_approval(&mut states, "s", 1, "t1").is_err(), "옛 실행");
+        assert!(claim_approval(&mut states, "s", 2, "t0").is_err(), "옛 요청");
+        assert!(claim_approval(&mut states, "s", 2, "t1").is_ok());
+        assert!(claim_approval(&mut states, "s", 2, "t1").is_err(), "두 번째는 거절");
+        assert_eq!(states["s"].live, None);
     }
 }
 
@@ -990,6 +1034,7 @@ fn session_ack(sessions: State<'_, Sessions>, id: String, viewer: u64, bytes: us
 // 입력은 화면이 하나씩 차례로 보낸다. 실제 쓰기는 세션의 전용 스레드가 하므로 막히지 않는다.
 #[tauri::command]
 fn session_write(
+    app: AppHandle,
     sessions: State<'_, Sessions>,
     id: String,
     run: u64,
@@ -1003,7 +1048,13 @@ fn session_write(
     } else {
         data.into_bytes()
     };
-    sessions.write(&id, run, viewer, bytes)
+    // 사람이 입력창에 쓰다 만 글이 있으면 위임 회신·다음 지시를 자동으로 보내지 않는다(마우스 보고는 제외, 쓰기 성공 뒤에만).
+    let typed = (!binary).then(|| bytes.clone());
+    sessions.write(&id, run, viewer, bytes)?;
+    if let Some(typed) = typed {
+        control::host::note_input(&app, &id, run, &typed);
+    }
+    Ok(())
 }
 
 // 리사이즈도 화면이 하나씩 보낸다. OS 호출이 늦어도 UI가 멈추지 않게 메인 스레드 밖에서 돈다.
@@ -1587,6 +1638,15 @@ pub fn run() {
                 // 한 번의 패닉으로 예약 확인이 영영 멈추지 않게 한다.
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| claude_switch::tick(&switch_app)));
             });
+            // 작업 중인데 출력이 오래 없는 세션을 알린다(`stall.rs`).
+            let stall_app = app.handle().clone();
+            std::thread::spawn(move || {
+                let mut shown = std::collections::HashMap::new();
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(stall::TICK_SECS));
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stall::tick(&stall_app, &mut shown)));
+                }
+            });
 
             // 절전 방지 전용 스레드: SetThreadExecutionState는 호출한 스레드에만 적용돼서
             // 임시 IPC 스레드에서 호출하면 스레드 종료 시 무효화된다.
@@ -1648,6 +1708,9 @@ pub fn run() {
                     app.handle().clone(),
                     dir.clone(),
                 )));
+                // 위임 회신·다음 지시 대기열: 같은 제어 상태를 화면 명령과 감시 스레드가 함께 쓴다.
+                app.manage(Arc::clone(&api));
+                control::delegate::start(Arc::clone(&api));
                 match control::server::ControlServer::start(token.clone(), api) {
                     Ok(server) => match control::discovery::write(&dir, server.port(), &token) {
                         Ok(()) => {
@@ -1760,11 +1823,18 @@ pub fn run() {
             claude_switch::claude_switch_register,
             claude_switch::claude_switch_request,
             claude_switch::claude_switch_cancel,
+            codex_switch::codex_switch_list,
+            codex_switch::codex_switch_register,
+            codex_switch::codex_switch_request,
+            codex_switch::codex_switch_cancel,
             skills::skill_status,
             skills::skill_install,
             skills::skill_uninstall,
             skills::skill_prompt_pending,
             skills::skill_prompt_done,
+            control::host::queue_list,
+            control::host::queue_add,
+            control::host::queue_remove,
             get_changes,
             get_diff,
             svn_commit_cmd,
@@ -1990,6 +2060,8 @@ fn process_hook_event(
     // 절전 방지: Working 전이 시 활성화, 모든 세션이 Done일 때 해제
     let now_working = matches!(entry.live, Some(Live::Working));
     drop(guard);
+    // 위임 감시의 작업 시작 판정: 상태를 바꾼 뒤에 표식을 늘린다(감시는 표식 → 상태 순으로 읽는다).
+    control::host::note_hook(app, &ev.session, &ev.hook);
     if now_working {
         let _ = app
             .state::<std::sync::mpsc::SyncSender<bool>>()

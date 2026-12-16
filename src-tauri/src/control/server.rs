@@ -79,13 +79,24 @@ impl ControlServer {
 struct SendBody {
     text: String,
     wait: Option<u64>,
+    /// 대상이 끝나면 호출한 세션에 알린다.
+    #[serde(default)]
+    notify: bool,
 }
 
 #[derive(Deserialize)]
 struct SpawnBody {
     agent: String,
     project: Option<String>,
+    /// 첫 지시.
+    prompt: Option<String>,
+    /// 이미 실행 중인 세션에 첫 지시를 보낼 때 쉬기를 기다리는 최대 초.
+    wait: Option<u64>,
+    #[serde(default)]
+    notify: bool,
 }
+
+
 
 fn handle(mut request: Request, guard: &Guard, api: &dyn ControlApi) {
     let (status, body) = route(&mut request, guard, api);
@@ -211,6 +222,14 @@ fn route(request: &mut Request, guard: &Guard, api: &dyn ControlApi) -> (u16, St
             };
             // 아주 긴 대기는 늦게 보내지는 지시와 시간 계산 넘침을 부르므로 상한을 둔다.
             let wait = body.wait.map(|w| w.min(MAX_TIMEOUT_SEC));
+            if body.notify {
+                // 감시는 실제로 받은 세션(id·실행 번호)으로 등록한다(이름을 다시 풀지 않는다).
+                return match api.send_notify(caller, id, &body.text, wait) {
+                    Ok(None) => json(200, serde_json::json!({"ok": true, "notify": true})),
+                    Ok(Some(w)) => json(200, serde_json::json!({"ok": true, "notify": false, "warning": w})),
+                    Err(e) => error(e),
+                };
+            }
             match api.send(caller, id, &body.text, wait) {
                 Ok(()) => json(200, serde_json::json!({"ok": true})),
                 Err(e) => error(e),
@@ -224,8 +243,9 @@ fn route(request: &mut Request, guard: &Guard, api: &dyn ControlApi) -> (u16, St
             let Ok(body) = serde_json::from_slice::<SpawnBody>(&body) else {
                 return bad("요청 형식이 맞지 않아요");
             };
-            match api.spawn(caller, &body.agent, body.project.as_deref()) {
-                Ok(info) => json(200, serde_json::json!(info)),
+            let wait = body.wait.map(|w| w.min(MAX_TIMEOUT_SEC));
+            match api.spawn(caller, &body.agent, body.project.as_deref(), body.prompt.as_deref(), wait, body.notify) {
+                Ok(result) => json(200, serde_json::json!(result)),
                 Err(e) => error(e),
             }
         }
@@ -235,7 +255,7 @@ fn route(request: &mut Request, guard: &Guard, api: &dyn ControlApi) -> (u16, St
 
 #[cfg(test)]
 mod tests {
-    use super::super::api::{ApiError, SessionInfo, WaitResult};
+    use super::super::api::{ApiError, SessionInfo, SpawnResult, WaitResult};
     use super::super::state::AgentState;
     use super::*;
     use std::io::{Read, Write};
@@ -295,10 +315,43 @@ mod tests {
             self.calls.lock().unwrap().push(format!("wait {id} idle={idle} timeout={timeout}"));
             Ok(WaitResult { ended: false, timed_out: false })
         }
-        fn spawn(&self, caller: Option<&str>, agent: &str, project: Option<&str>) -> Result<SessionInfo, ApiError> {
-            self.calls.lock().unwrap().push(format!("spawn {agent} project={project:?} caller={caller:?}"));
-            Ok(info("s9"))
+        fn spawn(&self, caller: Option<&str>, agent: &str, project: Option<&str>, prompt: Option<&str>, wait: Option<u64>, notify: bool) -> Result<SpawnResult, ApiError> {
+            self.calls.lock().unwrap().push(format!("spawn {agent} project={project:?} caller={caller:?} prompt={prompt:?} wait={wait:?} notify={notify}"));
+            let (notify, warning) = match (notify, prompt) {
+                (false, _) => (None, None),
+                (true, Some(_)) => (Some(true), None),
+                (true, None) => (Some(false), Some("--prompt 없음".to_string())),
+            };
+            Ok(SpawnResult { info: info("s9"), prompt: prompt.map(|_| "first"), notify, warning })
         }
+        fn send_notify(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<Option<String>, ApiError> {
+            self.calls.lock().unwrap().push(format!("notify {id} text={text} wait={wait:?} caller={caller:?}"));
+            Ok(if caller.is_some() { None } else { Some("호출자 없음".into()) })
+        }
+    }
+
+    #[test]
+    fn send_and_spawn_register_notify_only_when_asked() {
+        let (server, fake) = start(Fake::default());
+        let p = server.port();
+        let hdr = [("X-Lmux-Session", "s7")];
+        let v = |body: &str| serde_json::from_str::<serde_json::Value>(body).unwrap();
+        let (_, body) = http(p, "POST", "/v1/sessions/codex/send", Some(&bearer()), &hdr, br#"{"text":"hi","notify":true}"#);
+        assert_eq!((v(&body)["ok"].as_bool(), v(&body)["notify"].as_bool()), (Some(true), Some(true)));
+        // 호출자가 없으면 경고와 함께 무시하고 지시는 보낸다(400이 아니다).
+        let (s, body) = http(p, "POST", "/v1/sessions/codex/send", Some(&bearer()), &[], br#"{"text":"hi","notify":true}"#);
+        assert_eq!((s, v(&body)["notify"].as_bool(), v(&body)["warning"].as_str()), (200, Some(false), Some("호출자 없음")));
+        let (_, body) = http(p, "POST", "/v1/spawn", Some(&bearer()), &hdr, "{\"agent\":\"codex\",\"prompt\":\"검증\",\"wait\":99999,\"notify\":true}".as_bytes());
+        assert_eq!((v(&body)["id"].as_str(), v(&body)["prompt"].as_str(), v(&body)["notify"].as_bool()), (Some("s9"), Some("first"), Some(true)));
+        // 첫 지시 없는 spawn의 notify는 무시한다.
+        let (_, body) = http(p, "POST", "/v1/spawn", Some(&bearer()), &hdr, br#"{"agent":"codex","notify":true}"#);
+        assert_eq!(v(&body)["notify"].as_bool(), Some(false));
+        assert!(v(&body).get("prompt").is_none());
+        http(p, "POST", "/v1/sessions/s2/send", Some(&bearer()), &hdr, br#"{"text":"hi"}"#);
+        let calls = fake.calls.lock().unwrap().clone();
+        assert_eq!(calls.iter().filter(|c| c.starts_with("notify")).count(), 2, "{calls:?}");
+        assert!(calls.contains(&format!("spawn codex project=None caller=Some(\"s7\") prompt=Some(\"검증\") wait=Some({MAX_TIMEOUT_SEC}) notify=true")), "{calls:?}");
+        assert!(calls.contains(&"send s2 text=hi wait=None caller=Some(\"s7\")".to_string()), "notify 없으면 보통 send: {calls:?}");
     }
 
     fn start(fake: Fake) -> (ControlServer, Arc<Fake>) {
@@ -419,7 +472,7 @@ mod tests {
         http(p, "GET", "/v1/sessions", Some(&bearer()), &[], b"");
         let calls = fake.calls.lock().unwrap().clone();
         assert_eq!(calls[0], "send codex text=검증해 줘 wait=Some(30) caller=Some(\"s7\")");
-        assert_eq!(calls[1], "spawn codex project=Some(\"lmux\") caller=Some(\"s7\")");
+        assert_eq!(calls[1], "spawn codex project=Some(\"lmux\") caller=Some(\"s7\") prompt=None wait=None notify=false");
         assert_eq!(calls[2], "sessions caller=None");
     }
 

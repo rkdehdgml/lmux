@@ -68,21 +68,57 @@ test("묶음은 첫 멤버 자리에 카드 하나로, 멤버는 순서대로 �
   expect(container.querySelectorAll(".sess-name").length).toBe(5); // 중복 없이 세션 수만큼
 });
 
-test("묶음 안 칸은 분할 모양대로 놓인다: 2개 좌우, 3개 왼쪽 1·오른쪽 2, 4개 2×2", () => {
+test("묶음 안 칸은 세로 한 줄씩 쌓이고 앞·뒤는 항상 위·아래로 가른다", () => {
   const four = { ...more, groups: [{ id: "g1", projectId: "p1", name: "묶음 1", members: ["s1", "s2", "s4", "s5"] }] };
-  const three = { ...more, groups: [{ id: "g1", projectId: "p1", name: "묶음 1", members: ["s1", "s2", "s4"] }] };
   const axes = (container: HTMLElement) => [...container.querySelectorAll("[data-member]")].map((n) => (n as HTMLElement).dataset.axis);
   const two = show();
   expect(two.container.querySelector(".sess-members.m2")).not.toBeNull();
-  expect(axes(two.container)).toEqual(["x", "x"]); // 좌우
-  cleanup();
-  const t = show({ state: three });
-  expect(t.container.querySelector(".sess-members.m3")).not.toBeNull();
-  expect(axes(t.container)).toEqual(["x", "y", "y"]); // 왼쪽 1개는 좌우 경계, 오른쪽 둘은 위아래
+  expect(axes(two.container)).toEqual(["y", "y"]);
   cleanup();
   const f = show({ state: four });
   expect(f.container.querySelector(".sess-members.m4")).not.toBeNull();
   expect(axes(f.container)).toEqual(["y", "y", "y", "y"]);
+});
+
+const live = (type: "working" | "waiting" | "done") => ({ run: 1, live: { type } as never, context: undefined });
+
+test("상태 칩: 누르면 그 상태만 남고(접힌 프로젝트도 펴짐), 전체 칩과 Esc로 돌아온다", () => {
+  const hooks = { s1: live("working"), s2: live("waiting"), s3: live("done") };
+  const { container } = show({ hooks });
+  const names = () => [...container.querySelectorAll(".sess-name")].map((n) => n.textContent);
+  const all = names();
+  fireEvent.click(screen.getByRole("button", { name: "알파 접기" }));
+  fireEvent.click(screen.getByRole("button", { name: /^대기 1$/ }));
+  expect(names()).toEqual(["둘째"]); // 맞는 세션만
+  expect((container.querySelector(".project-children") as HTMLElement).hidden).toBe(false); // 거르는 동안 펴짐
+  expect(container.querySelectorAll(".project").length).toBe(1); // 맞는 세션 없는 프로젝트는 숨김
+  fireEvent.click(screen.getByRole("button", { name: "전체" }));
+  expect(names()).toEqual(all);
+  fireEvent.click(screen.getByRole("button", { name: /^작업 1$/ }));
+  expect(names()).toEqual(["첫째"]);
+  fireEvent.keyDown(screen.getByRole("complementary"), { key: "Escape" });
+  expect(names()).toEqual(all);
+  expect(screen.getByRole("button", { name: "전체" }).getAttribute("aria-pressed")).toBe("true");
+});
+
+test("필터 중에도 묶음 멤버 번호는 원래 순서를 지키고, 이름 입력 중 Esc는 필터를 건드리지 않는다", () => {
+  const hooks = { s1: live("done") }; // s1은 묶음(s4, s1)의 두 번째 멤버
+  const { container } = show({ hooks });
+  fireEvent.click(screen.getByRole("button", { name: /^완료 1$/ }));
+  expect([...container.querySelectorAll(".sess-no")].map((n) => n.textContent)).toEqual(["2"]); // 다시 1부터 매기지 않는다
+  fireEvent.click(screen.getByRole("button", { name: "묶음 1 묶음 이름 바꾸기" }));
+  fireEvent.keyDown(screen.getByLabelText("묶음 1 이름"), { key: "Escape" });
+  expect(screen.getByRole("button", { name: /^완료 1$/ }).getAttribute("aria-pressed")).toBe("true");
+});
+
+test("세션 찾기 단추는 onQuickSwitch를 부르고, 없으면 그리지 않는다", () => {
+  const onQuickSwitch = vi.fn();
+  show({ onQuickSwitch });
+  fireEvent.click(screen.getByRole("button", { name: "세션 찾기" }));
+  expect(onQuickSwitch).toHaveBeenCalledTimes(1);
+  cleanup();
+  show();
+  expect(screen.queryByRole("button", { name: "세션 찾기" })).toBeNull();
 });
 
 test("끌어놓기 대상 표식이 있다(세션 줄, 묶음 안 줄, 묶음 카드, 빈 영역)", () => {
@@ -183,4 +219,26 @@ test("화면에 띄운 세션이 든 묶음 카드만 shown 표시를 받는다"
   cleanup();
   const other = show({ visible: ["s2"] });
   expect(other.container.querySelector('.sess-group[data-group="g1"]')!.classList.contains("shown")).toBe(false);
+});
+
+test("거르는 동안 접기 단추는 저장된 접힘을 바꾸지 않고, 해제하면 접힘 그대로 돌아온다", () => {
+  const hooks = { s1: live("working") };
+  const { container } = show({ hooks });
+  const children = () => container.querySelector(".project-children") as HTMLElement;
+  fireEvent.click(screen.getByRole("button", { name: "알파 접기" }));
+  expect(children().hidden).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /^작업 1$/ }));
+  expect(children().hidden).toBe(false); // 거르는 중에는 펴 보임
+  fireEvent.click(screen.getByRole("button", { name: "알파 접기" }));
+  expect(children().hidden).toBe(false); // 눌러도 변화 없음
+  fireEvent.click(screen.getByRole("button", { name: "전체" }));
+  expect(children().hidden).toBe(true); // 원래 접힘 상태로 복원
+});
+
+test("프로젝트 이름 편집 중에는 작업 단추가 없고, 도움말 단추는 설명과 연결된다", () => {
+  const { container } = show();
+  fireEvent.click(screen.getByRole("button", { name: "알파 이름 바꾸기" }));
+  expect(container.querySelectorAll(".project-actions").length).toBe(1); // 베타만 남음
+  const help = screen.getByRole("button", { name: "사이드바 도움말" });
+  expect(container.querySelector(`#${help.getAttribute("aria-describedby")}`)?.getAttribute("role")).toBe("tooltip");
 });

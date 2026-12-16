@@ -58,8 +58,11 @@ pub fn parse(event: &str, body: &[u8]) -> Result<Hook, String> {
                 serde_json::from_slice(body).map_err(|e| format!("parse error: {e}"))?;
             let request = b
                 .tool_use_id
-                .or(b.tool_name)
-                .unwrap_or_else(|| "unknown".to_string());
+                // tool_use_id가 없으면 도구 이름만으로는 다음 같은 이름 요청과 구분되지 않아 시각을 붙인다.
+                .unwrap_or_else(|| {
+                    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+                    format!("{}#{nanos}", b.tool_name.as_deref().unwrap_or("unknown"))
+                });
             Ok(Hook::Permission { request })
         }
         "Stop" => Ok(Hook::Stop),
@@ -206,25 +209,20 @@ mod tests {
     }
 
     #[test]
-    fn parses_permission_request_falls_back_to_tool_name() {
+    fn parses_permission_request_falls_back_to_unique_tool_name() {
         let body = br#"{"hook_event_name":"PermissionRequest","tool_name":"Read"}"#;
-        assert_eq!(
-            parse("PermissionRequest", body).unwrap(),
-            Hook::Permission {
-                request: "Read".to_string()
-            }
-        );
+        let Hook::Permission { request: a } = parse("PermissionRequest", body).unwrap() else { panic!() };
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let Hook::Permission { request: b } = parse("PermissionRequest", body).unwrap() else { panic!() };
+        assert!(a.starts_with("Read#"), "{a}");
+        assert_ne!(a, b, "같은 이름의 다음 요청과 구분돼야 한다");
     }
 
     #[test]
     fn parses_permission_request_unknown_when_no_id() {
         let body = br#"{"hook_event_name":"PermissionRequest"}"#;
-        assert_eq!(
-            parse("PermissionRequest", body).unwrap(),
-            Hook::Permission {
-                request: "unknown".to_string()
-            }
-        );
+        let Hook::Permission { request } = parse("PermissionRequest", body).unwrap() else { panic!() };
+        assert!(request.starts_with("unknown#"), "{request}");
     }
 
     #[test]

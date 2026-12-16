@@ -97,14 +97,15 @@ export function useSessionDrag(
     };
     const up = (e: PointerEvent) => {
       if (e.pointerId !== down.pointerId) return;
+      // 놓은 자리는 `end()`가 body의 dragging 표시를 지우기 전에 판정한다(끄는 동안 숨겨 둔 단추가 되살아나 가리지 않게).
+      const at = moving && !cancelled ? find(e.clientX, e.clientY) : undefined;
+      const side = moving && !cancelled && !at ? hitAt(e.clientX, e.clientY) : undefined;
       end();
       if (!moving) return;
       // 끌었다면 놓으면서 생기는 클릭은 버린다.
       swallowClick();
       if (cancelled) return;
-      const at = find(e.clientX, e.clientY);
       if (at) return latest.current.onDrop(session, at);
-      const side = hitAt(e.clientX, e.clientY);
       if (side && latest.current.onDropSide) latest.current.onDropSide(session, side);
       else latest.current.onCancel();
     };

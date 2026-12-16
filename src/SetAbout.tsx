@@ -14,7 +14,7 @@ export default function SetAbout() {
         <div style={{ flex: 1, minWidth: 200 }}>
           <h2 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>Lmux</h2>
           <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 3 }}>
-            가벼운 AI 에이전트 멀티플렉서 · <span className="mono">v0.1.0</span>
+            가벼운 AI 에이전트 멀티플렉서 · <span className="mono">v{__APP_VERSION__}</span>
           </div>
           <div style={{ fontSize: 12.5, color: "var(--done)", marginTop: 6 }}>✓ 최신 버전이에요 · 방금 확인</div>
         </div>

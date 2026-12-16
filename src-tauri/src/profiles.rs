@@ -178,6 +178,7 @@ pub fn dir_name(email: &str) -> String {
 }
 
 /// 프로필 위치(Windows 쪽): `<기본 폴더>/<이메일 해시>`.
+#[cfg(test)]
 pub fn profile_dir(base: &Path, email: &str) -> PathBuf {
     base.join(dir_name(email))
 }

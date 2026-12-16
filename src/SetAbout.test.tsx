@@ -7,7 +7,7 @@ afterEach(() => cleanup());
 
 test("renders app version", () => {
   render(<SetAbout />);
-  expect(screen.getByText(/v0\.1\.0/)).toBeTruthy();
+  expect(screen.getByText(/v0\.2\.0/)).toBeTruthy();
 });
 
 test("renders license type", () => {

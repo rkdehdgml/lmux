@@ -177,3 +177,17 @@ test("끌고 난 뒤 같은 요소의 클릭은 삼켜진다", () => {
   fireEvent.click($("row"));
   expect(clicked).not.toHaveBeenCalled();
 });
+
+test("놓는 순간의 판정은 body.dragging이 아직 붙어 있을 때 한다(끄는 동안 숨긴 단추가 되살아나 가리지 않게)", () => {
+  render(<Harness />);
+  // 실제 CSS의 `body.dragging .project-actions { pointer-events: none }`을 흉내 낸다:
+  // 끄는 중에는 머리줄(p1)이, 끝난 뒤에는 그 위의 추가 단추가 그 자리의 요소다.
+  document.elementFromPoint = () => (document.body.classList.contains("dragging") ? $("p1") : $("addbtn"));
+  down(10, 10);
+  act(() => mouse("pointermove", 50, 50));
+  act(() => mouse("pointerup", 70, 60)); // 놓는 좌표는 움직이던 좌표와 다르다
+  expect(onDropSide).toHaveBeenCalledTimes(1);
+  expect(onDropSide).toHaveBeenCalledWith("sX", { kind: "free", project: "p1" });
+  expect(onCancel).not.toHaveBeenCalled();
+  expect(document.body.classList.contains("dragging")).toBe(false);
+});

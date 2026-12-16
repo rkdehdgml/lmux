@@ -824,8 +824,13 @@ async fn handle_terminal_input(
         }
         Ok(_) => {}
     }
+    let typed = body.text.clone().into_bytes();
     match sessions.write(&session_id, body.run, 0, body.text.into_bytes()) {
-        Ok(()) => json_response(StatusCode::OK, serde_json::json!({"ok": true})),
+        Ok(()) => {
+            // 위임 회신·다음 지시가 사람이 쓰다 만 글 뒤에 붙지 않게 휴대폰 입력도 알린다.
+            crate::control::host::note_input(&state.app_handle, &session_id, body.run, &typed);
+            json_response(StatusCode::OK, serde_json::json!({"ok": true}))
+        }
         Err(e) => error_response(StatusCode::BAD_REQUEST, &e),
     }
 }

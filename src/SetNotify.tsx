@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { AppSettings } from "./api";
 
 type Props = {
@@ -13,6 +14,8 @@ const ROWS: { label: string; pc: keyof AppSettings; phone?: null; sound?: null }
 ];
 
 export default function SetNotify({ settings, onChange }: Props) {
+  // 분 입력칸은 지우는 중일 수 있어 따로 들고, 숫자일 때만 저장한다(빈 값이 곧바로 0=끔이 되지 않게).
+  const [minutes, setMinutes] = useState<string>();
   return (
     <div>
       <div style={{ display: "flex", alignItems: "flex-end", gap: 10, flexWrap: "wrap", marginBottom: 20 }}>
@@ -88,6 +91,47 @@ export default function SetNotify({ settings, onChange }: Props) {
                 </td>
                 <td style={{ padding: "12px 10px", textAlign: "center" }}>
                   <input type="checkbox" disabled style={{ accentColor: "var(--working)", width: 16, height: 16, opacity: 0.4 }} aria-label="컨텍스트 소리" />
+                </td>
+              </tr>
+              <tr style={{ borderTop: "1px solid var(--surface-2)" }}>
+                <td style={{ padding: "12px 10px" }}>
+                  작업 중인데{" "}
+                  <input
+                    className="settings-input"
+                    type="number"
+                    min={0}
+                    max={120}
+                    style={{ padding: "3px 6px", width: 56 }}
+                    aria-label="출력 없음 기준(분)"
+                    value={minutes ?? settings.stallMinutes}
+                    onChange={(e) => {
+                      setMinutes(e.target.value);
+                      const n = Number(e.target.value);
+                      if (e.target.value.trim() !== "" && Number.isFinite(n)) {
+                        onChange({ stallMinutes: Math.min(120, Math.max(0, Math.round(n))) });
+                      }
+                    }}
+                    onBlur={() => setMinutes(undefined)}
+                  />
+                  분 동안 출력이 없을 때
+                  <div style={{ fontSize: 12, color: "var(--dim)", marginTop: 4 }}>
+                    멈춘 것 같은 세션을 사이드바 "확인 필요"에 모아요. 0분이면 끔.
+                  </div>
+                </td>
+                <td style={{ padding: "12px 10px", textAlign: "center" }}>
+                  <input
+                    type="checkbox"
+                    checked={settings.notifyStall}
+                    onChange={(e) => onChange({ notifyStall: e.target.checked })}
+                    style={{ accentColor: "var(--working)", width: 16, height: 16 }}
+                    aria-label="출력 없음 PC"
+                  />
+                </td>
+                <td style={{ padding: "12px 10px", textAlign: "center" }}>
+                  <input type="checkbox" disabled style={{ accentColor: "var(--working)", width: 16, height: 16, opacity: 0.4 }} aria-label="출력 없음 폰" />
+                </td>
+                <td style={{ padding: "12px 10px", textAlign: "center" }}>
+                  <input type="checkbox" disabled style={{ accentColor: "var(--working)", width: 16, height: 16, opacity: 0.4 }} aria-label="출력 없음 소리" />
                 </td>
               </tr>
             </tbody>

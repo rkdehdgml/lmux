@@ -2214,7 +2214,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lmux"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2236,6 +2236,7 @@ dependencies = [
  "tiny_http",
  "tokio",
  "tokio-stream",
+ "toml 0.8.2",
  "vt100",
  "windows-sys 0.61.2",
 ]

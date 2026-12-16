@@ -92,6 +92,14 @@ pub fn draft_is_in_input_checked(screen: &str, text: &str, allow_marker: bool) -
     })
 }
 
+/// 지금 편집 중인 입력줄: 맨 아래에 있는 `›` 줄(번호 선택 메뉴 제외). 위쪽의 `›` 줄은 이미 제출한 지시 기록이다.
+pub fn current_input_line(screen: &str) -> Option<&str> {
+    screen
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with(CODEX_PROMPT_MARK) && !is_numbered_menu_line(l))
+}
+
 /// 화면에 사용자가 답해야 하는 질문(승인·신뢰 확인 등)이 떠 있는지. 보낸 직후 재확인에도 쓴다.
 pub fn looks_waiting(agent: Agent, screen: &str) -> bool {
     agent == Agent::Codex
@@ -265,6 +273,14 @@ Press enter to confirm or esc to cancel";
         assert!(!draft_is_in_input("모르는 화면", "Reply"));
         assert!(!draft_is_in_input(APPROVAL, "Yes, proceed"), "선택 메뉴 줄은 입력줄이 아니다");
         assert!(!draft_is_in_input(PASTED, "   \n"));
+    }
+
+    #[test]
+    fn only_the_bottom_prompt_line_is_the_current_input() {
+        let screen = "› 이미 제출한 지시\n\n• 답변\n\n› 사람이 새로 쓰는 글\n\n  ? for shortcuts";
+        assert_eq!(current_input_line(screen), Some("› 사람이 새로 쓰는 글"));
+        assert!(!draft_is_in_input(current_input_line(screen).unwrap(), "이미 제출한 지시"));
+        assert_eq!(current_input_line(APPROVAL), None, "선택 메뉴는 입력줄이 아니다");
     }
 
     #[test]

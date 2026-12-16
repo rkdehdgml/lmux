@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-codex-switch-list"
+description = "Enables the codex_switch_list command without any pre-configured scope."
+commands.allow = ["codex_switch_list"]
+
+[[permission]]
+identifier = "deny-codex-switch-list"
+description = "Denies the codex_switch_list command without any pre-configured scope."
+commands.deny = ["codex_switch_list"]

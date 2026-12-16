@@ -14,12 +14,16 @@ lmuxctl — Lmux 안의 에이전트 세션을 다룹니다
 
   lmuxctl sessions                                      세션 목록(종류·상태·위치)
   lmuxctl screen <세션|종류> [--lines N]                  화면 글자(기본 40줄, 최대 200줄)
-  lmuxctl send <세션|종류> <텍스트|-> [--wait 초]          지시 보내기(-는 표준입력). 대상이 쉬는 중일 때만 보낸다
+  lmuxctl send <세션|종류> <텍스트|-> [--wait 초] [--notify]
+                                                        지시 보내기(-는 표준입력). 대상이 쉬는 중일 때만 보낸다
   lmuxctl wait <세션|종류> [--idle 초] [--timeout 초]      출력이 멈출 때까지 기다리기
-  lmuxctl spawn <codex|claude> [--project 이름|경로]      숨김 세션 띄우기(이미 있으면 그것을 돌려줌)
+  lmuxctl spawn <codex|claude> [--project 이름|경로] [--prompt <텍스트|->] [--wait 초] [--notify]
+                                                        숨김 세션 띄우기(이미 있으면 그것을 돌려줌). --prompt는 첫 지시
+                                                        (새 세션은 시작 인자로, 실행 중인 세션은 send처럼 --wait 기본 60초)
   lmuxctl help                                          이 도움말
 
 공통: --json 이면 JSON 그대로 출력
+--notify: 대상이 끝나거나 승인을 기다리게 되면 이 세션에 한 줄로 한 번 알린다(Lmux 세션 안에서만)
 <세션|종류>: 세션 id, 또는 codex·claude(자기 자신은 제외. 호출한 세션의 묶음 안 실행 중인 것이 먼저이고, 묶음에 그 종류가 아예 없을 때만 전체에서 찾는다. 묶음의 것이 모두 멈췄으면 거절. 후보가 둘 이상이면 id로 지정)
 종료 코드: 0 성공, 1 거절·오류, 2 Lmux가 실행 중이 아님
 ";
@@ -34,9 +38,9 @@ pub enum Text {
 pub enum Cmd {
     Sessions,
     Screen { target: String, lines: Option<usize> },
-    Send { target: String, text: Text, wait: Option<u64> },
+    Send { target: String, text: Text, wait: Option<u64>, notify: bool },
     Wait { target: String, idle: Option<u64>, timeout: Option<u64> },
-    Spawn { agent: String, project: Option<String> },
+    Spawn { agent: String, project: Option<String>, prompt: Option<Text>, wait: Option<u64>, notify: bool },
     Help,
 }
 
@@ -52,13 +56,15 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     let mut flags: Vec<(String, String)> = Vec::new();
     let mut pos: Vec<String> = Vec::new();
     let mut help = false;
+    let mut notify = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
         match a {
             "--json" => json = true,
             "--help" | "-h" => help = true,
-            "--lines" | "--wait" | "--idle" | "--timeout" | "--project" => {
+            "--notify" => notify = true,
+            "--lines" | "--wait" | "--idle" | "--timeout" | "--project" | "--prompt" => {
                 let value = args
                     .get(i + 1)
                     .ok_or_else(|| format!("{a} 뒤에 값이 필요해요"))?;
@@ -102,8 +108,9 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
             target: target(&pos)?,
             text: if pos[2] == "-" { Text::Stdin } else { Text::Inline(pos[2].clone()) },
             wait: number("--wait")?,
+            notify,
         },
-        "send" => return Err(usage("send <세션|종류> <텍스트|-> [--wait 초]")),
+        "send" => return Err(usage("send <세션|종류> <텍스트|-> [--wait 초] [--notify]")),
         "wait" if pos.len() == 2 => Cmd::Wait {
             target: target(&pos)?,
             idle: number("--idle")?,
@@ -111,17 +118,26 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
         },
         "wait" => return Err(usage("wait <세션|종류> [--idle 초] [--timeout 초]")),
         "spawn" if pos.len() == 2 => {
+            let wait = number("--wait")?;
             used.push("--project");
+            used.push("--prompt");
+            let text = |k: &str| flags.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone());
             Cmd::Spawn {
                 agent: pos[1].clone(),
-                project: flags.iter().find(|(k, _)| k == "--project").map(|(_, v)| v.clone()),
+                project: text("--project"),
+                prompt: text("--prompt").map(|p| if p == "-" { Text::Stdin } else { Text::Inline(p) }),
+                wait,
+                notify,
             }
         }
-        "spawn" => return Err(usage("spawn <codex|claude> [--project 이름|경로]")),
+        "spawn" => return Err(usage("spawn <codex|claude> [--project 이름|경로] [--prompt <텍스트|->] [--wait 초] [--notify]")),
         other => return Err(format!("알 수 없는 명령이에요: {other}")),
     };
     if let Some((name, _)) = flags.iter().find(|(k, _)| !used.contains(&k.as_str())) {
         return Err(format!("{name} 옵션은 이 명령에서 쓸 수 없어요"));
+    }
+    if notify && !matches!(cmd, Cmd::Send { .. } | Cmd::Spawn { .. }) {
+        return Err("--notify 옵션은 send·spawn에서만 쓸 수 있어요".into());
     }
     Ok(Parsed { cmd, json })
 }
@@ -134,7 +150,7 @@ pub fn request_for(cmd: &Cmd, text: Option<&str>) -> (&'static str, String, Opti
             let query = lines.map(|n| format!("?lines={n}")).unwrap_or_default();
             ("GET", format!("/v1/sessions/{target}/screen{query}"), None)
         }
-        Cmd::Send { target, text: source, wait } => {
+        Cmd::Send { target, text: source, wait, notify } => {
             let body = match source {
                 Text::Inline(s) => s.as_str(),
                 Text::Stdin => text.unwrap_or(""),
@@ -142,6 +158,9 @@ pub fn request_for(cmd: &Cmd, text: Option<&str>) -> (&'static str, String, Opti
             let mut json = serde_json::json!({ "text": body });
             if let Some(w) = wait {
                 json["wait"] = serde_json::json!(w);
+            }
+            if *notify {
+                json["notify"] = serde_json::json!(true);
             }
             ("POST", format!("/v1/sessions/{target}/send"), Some(json.to_string()))
         }
@@ -156,10 +175,21 @@ pub fn request_for(cmd: &Cmd, text: Option<&str>) -> (&'static str, String, Opti
             let query = if query.is_empty() { String::new() } else { format!("?{}", query.join("&")) };
             ("GET", format!("/v1/sessions/{target}/wait{query}"), None)
         }
-        Cmd::Spawn { agent, project } => {
+        Cmd::Spawn { agent, project, prompt, wait, notify } => {
             let mut json = serde_json::json!({ "agent": agent });
             if let Some(p) = project {
                 json["project"] = serde_json::json!(p);
+            }
+            match prompt {
+                Some(Text::Inline(s)) => json["prompt"] = serde_json::json!(s),
+                Some(Text::Stdin) => json["prompt"] = serde_json::json!(text.unwrap_or("")),
+                None => {}
+            }
+            if let Some(w) = wait {
+                json["wait"] = serde_json::json!(w);
+            }
+            if *notify {
+                json["notify"] = serde_json::json!(true);
             }
             ("POST", "/v1/spawn".into(), Some(json.to_string()))
         }
@@ -171,6 +201,8 @@ pub fn read_timeout_secs(cmd: &Cmd) -> u64 {
     match cmd {
         Cmd::Wait { timeout, .. } => timeout.unwrap_or(600).min(1800) + 30,
         Cmd::Send { wait: Some(w), .. } => (*w).min(1800) + 30,
+        // 실행 중인 세션에 첫 지시를 보낼 때는 서버가 기본 60초까지 기다린다.
+        Cmd::Spawn { prompt: Some(_), wait, .. } => wait.unwrap_or(60).min(1800) + 30,
         _ => 30,
     }
 }
@@ -264,13 +296,27 @@ pub fn render(cmd: &Cmd, status: u16, body: &str, json: bool) -> (i32, String, S
             out
         }
         Cmd::Screen { .. } => format!("{}\n", value.get("text").and_then(|v| v.as_str()).unwrap_or("")),
-        Cmd::Send { target, .. } => format!("보냈어요: {target}\n"),
+        Cmd::Send { target, .. } => format!("보냈어요: {target}{}\n", notify_note(&value)),
         Cmd::Wait { .. } if flag("ended") => "세션이 끝났어요\n".to_string(),
         Cmd::Wait { .. } if flag("timedOut") => "정해진 시간 안에 출력이 멈추지 않았어요\n".to_string(),
         Cmd::Wait { .. } => "출력이 멈췄어요\n".to_string(),
-        Cmd::Spawn { .. } => format!("{}\n", session_line(&value)),
+        Cmd::Spawn { .. } => {
+            let how = match value.get("prompt").and_then(|v| v.as_str()) {
+                Some("first") => "\n첫 지시: 새 세션의 시작 인자로 넣었어요",
+                Some("sent") => "\n첫 지시: 실행 중인 세션에 보냈어요",
+                _ => "",
+            };
+            format!("{}{how}{}\n", session_line(&value), notify_note(&value))
+        }
     };
-    (0, out, String::new())
+    // `--notify`를 등록하지 못한 이유는 표준 오류로 알린다(지시는 보냈으니 성공).
+    let warning = value.get("warning").and_then(|v| v.as_str()).map(|w| format!("경고: {w}\n")).unwrap_or_default();
+    (0, out, warning)
+}
+
+/// `--notify`가 등록됐으면 붙이는 안내.
+fn notify_note(value: &serde_json::Value) -> &'static str {
+    if value.get("notify").and_then(|v| v.as_bool()) == Some(true) { " (끝나면 알려 드려요)" } else { "" }
 }
 
 fn exchange(
@@ -332,7 +378,7 @@ fn run() -> i32 {
             return code;
         }
     };
-    let stdin_text = if matches!(parsed.cmd, Cmd::Send { text: Text::Stdin, .. }) {
+    let stdin_text = if matches!(parsed.cmd, Cmd::Send { text: Text::Stdin, .. } | Cmd::Spawn { prompt: Some(Text::Stdin), .. }) {
         let mut buf = String::new();
         if std::io::stdin().read_to_string(&mut buf).is_err() {
             eprintln!("표준입력을 읽지 못했어요");
@@ -381,12 +427,12 @@ mod tests {
         );
         assert_eq!(
             cmd(&["send", "codex", "검증해 줘", "--wait", "30"]),
-            Cmd::Send { target: "codex".into(), text: Text::Inline("검증해 줘".into()), wait: Some(30) }
+            Cmd::Send { target: "codex".into(), text: Text::Inline("검증해 줘".into()), wait: Some(30), notify: false }
         );
         // 플래그가 앞에 와도 된다.
         assert_eq!(
             cmd(&["send", "--wait", "5", "s2", "hi"]),
-            Cmd::Send { target: "s2".into(), text: Text::Inline("hi".into()), wait: Some(5) }
+            Cmd::Send { target: "s2".into(), text: Text::Inline("hi".into()), wait: Some(5), notify: false }
         );
         assert_eq!(
             cmd(&["wait", "codex", "--idle", "3", "--timeout", "60"]),
@@ -394,9 +440,9 @@ mod tests {
         );
         assert_eq!(
             cmd(&["spawn", "codex", "--project", "lmux"]),
-            Cmd::Spawn { agent: "codex".into(), project: Some("lmux".into()) }
+            Cmd::Spawn { agent: "codex".into(), project: Some("lmux".into()), prompt: None, wait: None, notify: false }
         );
-        assert_eq!(cmd(&["spawn", "claude"]), Cmd::Spawn { agent: "claude".into(), project: None });
+        assert_eq!(cmd(&["spawn", "claude"]), Cmd::Spawn { agent: "claude".into(), project: None, prompt: None, wait: None, notify: false });
         assert!(parse(&args(&["sessions", "--json"])).unwrap().json);
         assert!(!parse(&args(&["sessions"])).unwrap().json);
     }
@@ -405,7 +451,7 @@ mod tests {
     fn send_dash_means_stdin() {
         assert_eq!(
             cmd(&["send", "codex", "-"]),
-            Cmd::Send { target: "codex".into(), text: Text::Stdin, wait: None }
+            Cmd::Send { target: "codex".into(), text: Text::Stdin, wait: None, notify: false }
         );
     }
 
@@ -422,6 +468,9 @@ mod tests {
             &["screen", "../x"],
             &["spawn"],
             &["sessions", "--nope"],
+            &["screen", "codex", "--notify"],
+            &["wait", "codex", "--prompt", "x"],
+            &["spawn", "codex", "--prompt"],
         ] {
             let err = parse(&args(bad)).unwrap_err();
             assert!(!err.is_empty(), "{bad:?}");
@@ -437,18 +486,19 @@ mod tests {
         let (_, p, _) = request_for(&Cmd::Screen { target: "s2".into(), lines: None }, None);
         assert_eq!(p, "/v1/sessions/s2/screen");
         let (m, p, b) = request_for(
-            &Cmd::Send { target: "s2".into(), text: Text::Stdin, wait: Some(9) },
+            &Cmd::Send { target: "s2".into(), text: Text::Stdin, wait: Some(9), notify: true },
             Some("한글 \"따옴표\"\n줄"),
         );
         assert_eq!((m, p.as_str()), ("POST", "/v1/sessions/s2/send"));
         let v: serde_json::Value = serde_json::from_str(&b.unwrap()).unwrap();
         assert_eq!(v["text"], "한글 \"따옴표\"\n줄");
         assert_eq!(v["wait"], 9);
+        assert_eq!(v["notify"], true);
         let (_, p, _) = request_for(&Cmd::Wait { target: "s2".into(), idle: Some(3), timeout: Some(60) }, None);
         assert_eq!(p, "/v1/sessions/s2/wait?idle=3&timeout=60");
         let (_, p, _) = request_for(&Cmd::Wait { target: "s2".into(), idle: None, timeout: None }, None);
         assert_eq!(p, "/v1/sessions/s2/wait");
-        let (m, p, b) = request_for(&Cmd::Spawn { agent: "codex".into(), project: Some("lmux".into()) }, None);
+        let (m, p, b) = request_for(&Cmd::Spawn { agent: "codex".into(), project: Some("lmux".into()), prompt: None, wait: None, notify: false }, None);
         assert_eq!((m, p.as_str()), ("POST", "/v1/spawn"));
         let v: serde_json::Value = serde_json::from_str(&b.unwrap()).unwrap();
         assert_eq!((v["agent"].as_str(), v["project"].as_str()), (Some("codex"), Some("lmux")));
@@ -460,7 +510,7 @@ mod tests {
         assert_eq!(read_timeout_secs(&Cmd::Wait { target: "x".into(), idle: None, timeout: None }), 600 + 30);
         assert_eq!(read_timeout_secs(&Cmd::Wait { target: "x".into(), idle: None, timeout: Some(60) }), 90);
         assert_eq!(
-            read_timeout_secs(&Cmd::Send { target: "x".into(), text: Text::Stdin, wait: Some(100) }),
+            read_timeout_secs(&Cmd::Send { target: "x".into(), text: Text::Stdin, wait: Some(100), notify: false }),
             130
         );
     }
@@ -572,14 +622,14 @@ mod tests {
     fn screen_send_wait_and_spawn_results_are_readable() {
         let (_, out, _) = render(&Cmd::Screen { target: "s2".into(), lines: None }, 200, r#"{"text":"화면\n글자"}"#, false);
         assert_eq!(out, "화면\n글자\n");
-        let (_, out, _) = render(&Cmd::Send { target: "s2".into(), text: Text::Stdin, wait: None }, 200, r#"{"ok":true}"#, false);
+        let (_, out, _) = render(&Cmd::Send { target: "s2".into(), text: Text::Stdin, wait: None, notify: false }, 200, r#"{"ok":true}"#, false);
         assert!(out.contains("보냈어요"), "{out}");
         let w = |body: &str| render(&Cmd::Wait { target: "s2".into(), idle: None, timeout: None }, 200, body, false).1;
         assert!(w(r#"{"ended":false,"timedOut":false}"#).contains("멈췄어요"));
         assert!(w(r#"{"ended":true,"timedOut":false}"#).contains("끝났어요"));
         assert!(w(r#"{"ended":false,"timedOut":true}"#).contains("시간 안에"));
         let one = r#"{"id":"s9","name":"Codex (자동)","project":"lmux","projectPath":"C:\\lmux","agent":"codex","shell":"cmd","running":true,"place":"숨김","state":"idle","idleSec":0,"isSelf":false}"#;
-        let (_, out, _) = render(&Cmd::Spawn { agent: "codex".into(), project: None }, 200, one, false);
+        let (_, out, _) = render(&Cmd::Spawn { agent: "codex".into(), project: None, prompt: None, wait: None, notify: false }, 200, one, false);
         assert!(out.contains("s9") && out.contains("숨김"), "{out}");
     }
 
@@ -600,7 +650,7 @@ mod tests {
         let info = discovery::Info { port, token: "tok-1".into(), pid: std::process::id() };
         // SAFETY: 이 테스트만 이 변수를 읽고 쓴다.
         unsafe { std::env::set_var("LMUX_SESSION_ID", "s7") };
-        let cmd = Cmd::Send { target: "codex".into(), text: Text::Stdin, wait: None };
+        let cmd = Cmd::Send { target: "codex".into(), text: Text::Stdin, wait: None, notify: false };
         let (status, body) = exchange(&info, &cmd, Some("안녕")).unwrap();
         assert_eq!((status, body.as_str()), (200, r#"{"ok":true}"#));
         let got = server.join().unwrap();
@@ -638,5 +688,40 @@ mod tests {
         for must in ["승인", "wait", "spawn", "자기 자신", "WSL"] {
             assert!(SKILL.contains(must), "스킬 파일에 `{must}` 설명이 없어요");
         }
+    }
+
+    #[test]
+    fn spawn_takes_a_first_prompt_wait_and_notify() {
+        assert_eq!(
+            cmd(&["spawn", "codex", "--prompt", "검증해 줘", "--notify", "--wait", "90"]),
+            Cmd::Spawn { agent: "codex".into(), project: None, prompt: Some(Text::Inline("검증해 줘".into())), wait: Some(90), notify: true }
+        );
+        assert_eq!(
+            cmd(&["spawn", "claude", "--prompt", "-"]),
+            Cmd::Spawn { agent: "claude".into(), project: None, prompt: Some(Text::Stdin), wait: None, notify: false }
+        );
+        assert_eq!(
+            cmd(&["send", "codex", "hi", "--notify"]),
+            Cmd::Send { target: "codex".into(), text: Text::Inline("hi".into()), wait: None, notify: true }
+        );
+        let spawn = Cmd::Spawn { agent: "codex".into(), project: None, prompt: Some(Text::Stdin), wait: None, notify: true };
+        let (_, _, b) = request_for(&spawn, Some("여러 줄\n지시"));
+        let v: serde_json::Value = serde_json::from_str(&b.unwrap()).unwrap();
+        assert_eq!((v["prompt"].as_str(), v["notify"].as_bool()), (Some("여러 줄\n지시"), Some(true)));
+        assert_eq!(read_timeout_secs(&spawn), 90, "실행 중인 세션에 보낼 때 서버가 기본 60초 기다린다");
+    }
+
+    #[test]
+    fn spawn_and_send_results_say_how_the_prompt_went_and_warn_about_notify() {
+        let spawn = Cmd::Spawn { agent: "codex".into(), project: None, prompt: Some(Text::Stdin), wait: None, notify: true };
+        let body = r#"{"id":"s9","agent":"codex","running":true,"place":"숨김","state":"working","name":"Codex (자동)","project":"lmux","prompt":"first","notify":true}"#;
+        let (code, out, err) = render(&spawn, 200, body, false);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.contains("s9") && out.contains("시작 인자") && out.contains("알려 드려요"), "{out}");
+        let body = r#"{"id":"s2","agent":"codex","prompt":"sent","notify":false,"warning":"호출한 세션을 알 수 없어요"}"#;
+        let (code, out, err) = render(&spawn, 200, body, false);
+        assert_eq!(code, 0, "지시는 전했으니 성공");
+        assert!(out.contains("보냈어요") && !out.contains("알려 드려요"), "{out}");
+        assert!(err.contains("경고") && err.contains("알 수 없어요"), "{err}");
     }
 }

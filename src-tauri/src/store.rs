@@ -109,6 +109,12 @@ pub struct Settings {
     pub notify_conflict: bool,
     pub notify_context: bool,
     pub notify_context_threshold: u8,
+    /// 작업 중인데 출력이 `stall_minutes`분 없으면 PC 알림(`stall.rs`). 옛 저장 파일에는 없어 기본값(켬)으로 읽는다.
+    #[serde(default = "default_true")]
+    pub notify_stall: bool,
+    /// 멈춤으로 볼 출력 없음 시간(분). 0이면 감지를 끈다. 1~120.
+    #[serde(default = "default_stall_minutes")]
+    pub stall_minutes: u32,
     // 화면
     pub theme: String,
     pub language: String,
@@ -130,10 +136,26 @@ pub struct Settings {
     /// 계정 사용량 갱신 주기(초). 30·60·300 중 하나.
     #[serde(default = "default_usage_refresh_secs")]
     pub usage_refresh_secs: u32,
+    /// 한도(100%)에 닿으면 다른 보관 계정으로 전환을 예약한다(`claude_switch::auto_tick`). 기본 꺼짐.
+    #[serde(default)]
+    pub auto_switch_claude: bool,
+    #[serde(default)]
+    pub auto_switch_codex: bool,
+    /// 자동 전환 후보에서 잠시 뺀 보관 계정(`<claude|codex>|<범위>|<계정>`).
+    #[serde(default)]
+    pub auto_switch_paused: Vec<String>,
 }
 
 fn default_usage_refresh_secs() -> u32 {
     30
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_stall_minutes() -> u32 {
+    10
 }
 
 impl Settings {
@@ -160,6 +182,9 @@ impl Settings {
         if ![30, 60, 300].contains(&self.usage_refresh_secs) {
             self.usage_refresh_secs = default_usage_refresh_secs();
         }
+        if self.stall_minutes != 0 {
+            self.stall_minutes = self.stall_minutes.clamp(1, 120);
+        }
         self
     }
 }
@@ -173,6 +198,8 @@ impl Default for Settings {
             notify_conflict: true,
             notify_context: true,
             notify_context_threshold: 80,
+            notify_stall: true,
+            stall_minutes: default_stall_minutes(),
             theme: "dark".into(),
             language: "ko".into(),
             density: "normal".into(),
@@ -188,6 +215,9 @@ impl Default for Settings {
             minimize_to_tray: true,
             restore_sessions: true,
             usage_refresh_secs: default_usage_refresh_secs(),
+            auto_switch_claude: false,
+            auto_switch_codex: false,
+            auto_switch_paused: Vec::new(),
         }
     }
 }
@@ -1045,6 +1075,21 @@ mod tests {
         for (given, kept) in [(60, 60), (300, 300), (0, 30), (45, 30)] {
             let s = Settings { usage_refresh_secs: given, ..Settings::default() };
             assert_eq!(s.sanitized().usage_refresh_secs, kept);
+        }
+    }
+
+    #[test]
+    fn stall_settings_default_on_for_old_files_and_stay_in_range() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("notifyStall");
+        object.remove("stallMinutes");
+        let old: Settings = serde_json::from_value(value).unwrap();
+        assert!(old.notify_stall);
+        assert_eq!(old.stall_minutes, 10);
+        for (given, kept) in [(0, 0), (1, 1), (120, 120), (500, 120)] {
+            let s = Settings { stall_minutes: given, ..Settings::default() };
+            assert_eq!(s.sanitized().stall_minutes, kept);
         }
     }
 

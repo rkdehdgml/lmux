@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   drop,
   dropZone,
+  equalize,
   forSessions,
   geometry,
   leaves,
@@ -175,6 +176,12 @@ describe("resize, transpose, prune", () => {
     expect(roomFor("row", 329, 900)).toBe(false);
     expect(roomFor("col", 50, 230)).toBe(true);
     expect(roomFor("col", 900, 229)).toBe(false);
+  });
+
+  it("sets every split back to half", () => {
+    const start = row(pane("a"), col(pane("b"), pane("c"), 0.2), 0.7);
+    expect(equalize(start)).toEqual(row(pane("a"), col(pane("b"), pane("c"))));
+    expect(equalize(pane("a"))).toEqual(pane("a"));
   });
 
   it("flips every direction", () => {

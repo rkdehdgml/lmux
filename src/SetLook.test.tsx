@@ -12,6 +12,7 @@ afterEach(() => cleanup());
 const defaults: AppSettings = {
   notifyWaiting: true, notifyDone: true, notifyError: true,
   notifyConflict: true, notifyContext: true, notifyContextThreshold: 80,
+  notifyStall: true, stallMinutes: 10,
   theme: "dark", language: "ko", density: "normal",
   terminalFont: "JetBrains Mono", terminalFontSize: 13, terminalLineHeight: 1.6,
   cursorShape: "block", lineHeightMigrated: true, webgl: true, hideInactive: true, scrollbackLines: 10000,

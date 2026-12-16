@@ -22,6 +22,11 @@ pub fn notification_title(session_name: &str, live: &Live) -> String {
     format!("{session_name} — {state}")
 }
 
+/// 멈춤 알림 제목. 같은 문체(세션 이름 — 상태)로 몇 분째 출력이 없는지 적는다.
+pub fn stall_title(session_name: &str, minutes: u64) -> String {
+    format!("{session_name} — {minutes}분째 출력 없음")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +77,10 @@ mod tests {
             "API 세션 — 승인 대기"
         );
         assert_eq!(notification_title("API 세션", &Done), "API 세션 — 완료");
+    }
+
+    #[test]
+    fn stall_title_format() {
+        assert_eq!(stall_title("API 세션", 10), "API 세션 — 10분째 출력 없음");
     }
 }

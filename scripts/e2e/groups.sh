@@ -65,6 +65,8 @@ dragdrop() {
 # 사이드바 줄의 상태 점 클래스(running·idle 등). 묶음 멤버 줄도 찾는다.
 dot() { js "[...document.querySelectorAll('[data-member],[data-sess]')].find(r=>r.querySelector('.sess-name')?.textContent==='$1')?.querySelector('.dot')?.className??'none'" | tr -d '"'; }
 new_session() { # 프로젝트 이름, 세션 이름, 셸 이름 앞부분(기본 cmd), 에이전트 없이
+  # 머리줄의 작업 단추는 마우스를 올려야 나타난다(사이드바 개선 D124). 사용자처럼 먼저 올린다.
+  ab mouse move $(at "$(proj "$1")" 0.3 0.5) >/dev/null; sleep 0.4
   button "$1 새 세션"; sleep 1
   ab fill '#ns-name' "$2" >/dev/null
   js "[...document.querySelectorAll('.segment')].find(l => l.textContent.trim().toLowerCase().startsWith('${3:-cmd}')).querySelector('input').click()" >/dev/null
@@ -131,7 +133,8 @@ check '끄는 중 "묶음에서 빼기" 안내' '[[ $MID_NOTE == *"묶음에서 
 check '세션4가 빠져나옴' '[[ $(gnames) == "세션1+세션2+세션3" ]]'
 check '펼쳐 둔 4분할이 3분할로 줄어듦' '[[ $(order) == "세션1,세션2,세션3" ]]'
 check '빠진 세션은 단독 줄로 보임' '[[ $(js "String(!!document.querySelector(\"[data-sess]\") && [...document.querySelectorAll(\"[data-sess] .sess-name\")].some(n=>n.textContent===\"세션4\"))" | tr -d \") == true ]]'
-dragdrop 세션3 "[...document.querySelectorAll('.side-note')].pop()" 0.5 0.5
+# 사이드바 빈 곳: 마지막 프로젝트 아래 20px(옛 .side-note는 필터가 비었을 때만 나타나 더는 쓸 수 없다).
+dragdrop 세션3 "({getBoundingClientRect:()=>{const r=[...document.querySelectorAll('.project')].pop().getBoundingClientRect();return {x:r.x,y:r.bottom+20,width:r.width,height:0}}})" 0.5 0
 check '끄는 중 사이드바 빈 곳에서도 "묶음에서 빼기" 안내' '[[ $MID_NOTE == *"묶음에서 빼기"* ]]'
 check '사이드바 빈 곳에 놓아도 세션3이 빠져나옴' '[[ $(gnames) == "세션1+세션2" ]]'
 check '3분할이 2분할로 줄어듦' '[[ $(order) == "세션1,세션2" ]]'

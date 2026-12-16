@@ -168,6 +168,17 @@ impl AccountRegistry {
         claude.filter_map(|(name, paths, _)| Some((key_for_account(name), paths.first()?.clone()))).collect()
     }
 
+    /// WSL Codex 범위(`wsl:<배포판>`) → `.codex` 폴더. 한 배포판에 사용자가 여럿이면 어느 것인지 알 수 없어 뺀다.
+    pub fn wsl_codex_dirs(&self) -> Vec<(String, PathBuf)> {
+        let wsl: Vec<(String, PathBuf)> = self
+            .accounts
+            .iter()
+            .filter(|(name, _, kind)| *kind == AccountKind::Codex && name.starts_with("WSL:"))
+            .filter_map(|(name, paths, _)| Some((key_for_account(name), paths.first()?.clone())))
+            .collect();
+        wsl.iter().filter(|(k, _)| wsl.iter().filter(|(o, _)| o == k).count() == 1).cloned().collect()
+    }
+
     /// `rates`는 계정 키(`rates::key_for_account`) → Claude가 알려 준 한도.
     pub fn all_summaries(
         &self,
@@ -448,6 +459,22 @@ mod tests {
         let shown = reg.all_summaries(now, 0, &HashMap::new());
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].rate_limits.as_ref().unwrap().seven_day.as_ref().unwrap().used_percentage, 12.0);
+    }
+
+    #[test]
+    fn wsl_codex_scopes_skip_distros_with_more_than_one_home() {
+        let p = |s: &str| PathBuf::from(s);
+        let reg = AccountRegistry {
+            accounts: vec![
+                ("Codex".to_string(), vec![p("w")], AccountKind::Codex),
+                ("WSL:U/a Codex".to_string(), vec![p("u")], AccountKind::Codex),
+                ("WSL:D/a Codex".to_string(), vec![p("d1")], AccountKind::Codex),
+                ("WSL:D/b Codex".to_string(), vec![p("d2")], AccountKind::Codex),
+                ("WSL:U/a".to_string(), vec![p("claude")], AccountKind::Claude),
+            ],
+            built: std::time::Instant::now(),
+        };
+        assert_eq!(reg.wsl_codex_dirs(), vec![("wsl:U".to_string(), p("u"))]);
     }
 
     #[test]

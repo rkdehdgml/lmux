@@ -1,6 +1,7 @@
 //! 에이전트 제어: Claude가 다른 에이전트 세션을 찾아 지시하고 화면을 읽게 한다.
 pub mod api;
 pub mod app_api;
+pub mod delegate;
 pub mod discovery;
 pub mod env;
 pub mod host;

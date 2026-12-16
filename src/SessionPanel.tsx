@@ -1,6 +1,7 @@
-import type { CSSProperties, PointerEventHandler } from "react";
+import { type CSSProperties, type PointerEventHandler, useState } from "react";
 import { AGENTS, type Project, type SessionRecord } from "./api";
 import ConflictBanner from "./ConflictBanner";
+import NextQueue from "./NextQueue";
 import { TrashIcon } from "./icons";
 import {
   contextColor,
@@ -51,6 +52,9 @@ export function SessionPanel({ project, session, run, hook, ...props }: Props) {
   const color = pct !== undefined ? contextColor(pct) : undefined;
   const isWaiting = live?.type === "waiting";
   const tmux = tmuxBadge(session, status);
+  // 다음 지시 대기열은 앱이 상태를 알아보는 Claude·Codex 세션에서만 쓴다.
+  const queueable = session.agent === "claude" || session.agent === "codex";
+  const [queueOpen, setQueueOpen] = useState(false);
   const agent =
     session.agent === "custom"
       ? session.customCommand
@@ -103,10 +107,22 @@ export function SessionPanel({ project, session, run, hook, ...props }: Props) {
             다시 시작
           </button>
         )}
+        {queueable && (
+          <button
+            className={`btn ghost${queueOpen ? " pressed" : ""}`}
+            aria-expanded={queueOpen}
+            title="작업이 끝나면 차례로 보낼 지시"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => setQueueOpen((open) => !open)}
+          >
+            다음 지시
+          </button>
+        )}
         <button className="btn ghost icon-btn" aria-label="세션 삭제" onClick={props.onDelete}>
           <TrashIcon />
         </button>
       </div>
+      {queueable && queueOpen && <NextQueue sessionId={session.id} />}
       <ConflictBanner files={props.conflictFiles ?? []} onOpenChanges={props.onOpenChanges ?? (() => {})} />
       {isWaiting && live.request !== "" && (
         <div className="approve-row" role="group" aria-label="승인 선택">

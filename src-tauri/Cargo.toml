@@ -1,6 +1,6 @@
 [package]
 name = "lmux"
-version = "0.1.0"
+version = "0.2.1"
 description = "Windows용 가벼운 AI 코딩 에이전트 멀티플렉서"
 default-run = "lmux"
 authors = ["Lmux contributors"]
@@ -46,6 +46,8 @@ sha2 = "0.10"
 hex = "0.4"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 base64 = { version = "0.22", features = ["std"] }
+# Codex config.toml 읽기(Cargo.lock에 이미 있던 버전)
+toml = "=0.8.2"
 tokio-stream = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 

@@ -41,6 +41,53 @@ pub(crate) fn read_json(path: &Path) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|_| format!("{} 형식 오류", file_name(path)))
 }
 
+/// 토큰 사본이 쌓이지 않게 오래된 백업을 지운다. 이 코드가 만든 형식(숫자 이름의 폴더)만 대상이고(다른 폴더·파일은 그대로),
+/// 이번 교체의 백업(`keep`)은 어떤 경우에도 남긴다. 교체가 성공한 **뒤에만** 부른다(실패하면 그 백업으로 되돌린다).
+pub(crate) fn prune_backups(root: &Path, keep: &Path) {
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    let mut ours: Vec<(u128, PathBuf)> = rd
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.path() != keep)
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            (!name.is_empty() && name.bytes().all(|b| b.is_ascii_digit())).then(|| Some((name.parse().ok()?, e.path())))?
+        })
+        .collect();
+    ours.sort();
+    let extra = ours.len().saturating_sub(KEEP_BACKUPS - 1); // 이번 것(`keep`) 하나를 더해 모두 KEEP_BACKUPS개
+    ours.into_iter().take(extra).for_each(|(_, p)| drop(std::fs::remove_dir_all(p)));
+}
+
+/// 알림·화면에 보이는 이메일은 가린다(`ab***@x.com`). 이메일이 아니면 그대로.
+pub fn mask_email(s: &str) -> String {
+    match s.split_once('@') {
+        Some((local, domain)) => format!("{}***@{domain}", local.chars().take(2).collect::<String>()),
+        None => s.to_string(),
+    }
+}
+
+/// `\\wsl$\<배포판>\<경로>`(또는 `\\wsl.localhost\…`)를 (배포판, 리눅스 경로)로. WSL 경로가 아니면 None.
+pub fn wsl_linux_path(path: &Path) -> Option<(String, String)> {
+    let s = path.to_string_lossy().replace('/', "\\");
+    let rest = s.strip_prefix("\\\\wsl$\\").or_else(|| s.strip_prefix("\\\\wsl.localhost\\"))?;
+    let (distro, tail) = rest.split_once('\\')?;
+    (!distro.is_empty()).then(|| (distro.to_string(), format!("/{}", tail.replace('\\', "/"))))
+}
+
+/// WSL 안의 로그인 파일은 소유자만 읽게 한다(Windows에서 `\\wsl$`로 쓰면 기본 권한으로 만들어진다).
+pub fn wsl_owner_only(files: &[PathBuf]) -> Result<(), String> {
+    for f in files {
+        if let Some((distro, linux)) = wsl_linux_path(f) {
+            crate::wsl_tmux::exec(&distro, "chmod", &["600".to_string(), linux], None).map_err(|e| format!("로그인 파일 권한을 좁히지 못했어요: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
@@ -50,10 +97,17 @@ pub(crate) fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("lmux-tmp-{}-{seq}", std::process::id()));
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, bytes).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp); // 토큰이 든 임시 파일을 남기지 않는다
+    // 임시 파일은 새로 만들 때만 쓴다(같은 이름의 파일·링크가 이미 있으면 따라가 덮어쓰지 않고 멈춘다).
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| format!("{} 쓰기 실패: {e}", file_name(path)))?;
+    std::io::Write::write_all(&mut file, &bytes).and_then(|()| file.sync_all()).map_err(|e| {
+        drop(std::fs::remove_file(&tmp)); // 토큰이 든 임시 파일을 남기지 않는다
         format!("{} 쓰기 실패: {e}", file_name(path))
     })?;
+    drop(file);
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{} 바꾸기 실패: {e}", file_name(path))
@@ -68,6 +122,14 @@ fn claude_json_path(config_dir: &Path) -> Result<PathBuf, String> {
         .into_iter()
         .find(|p| read_json(p).is_ok_and(|j| j["oauthAccount"]["emailAddress"].as_str().is_some_and(|e| !e.is_empty())))
         .ok_or_else(|| "로그인 정보를 찾지 못했어요".to_string())
+}
+
+/// 교체 때 `oauthAccount`를 쓸 `.claude.json`. 로그아웃돼 이메일이 없는 상태에서도 바꿀 수 있어야 한다.
+fn switch_json_path(config_dir: &Path) -> Result<PathBuf, String> {
+    claude_json_path(config_dir).or_else(|e| {
+        let alt = config_dir.join(".claude.json");
+        if alt.is_file() { Ok(alt) } else { config_dir.parent().map(|p| p.join(".claude.json")).filter(|p| p.is_file()).ok_or(e) }
+    })
 }
 
 /// 토큰이 둘 다 비어 있지 않은 로그인만 쓸 수 있다(로그아웃 뒤 남은 빈 껍데기는 등록·전환 대상이 아니다).
@@ -124,7 +186,19 @@ impl Vault {
         m.insert("oauth".into(), login.oauth.clone());
         m.insert("account".into(), login.account.clone());
         m.insert("holder".into(), "vault".into());
-        write_json(&self.file(scope, &login.email), &Value::Object(m))
+        // 등록 시각은 처음 등록 때 정하고 다시 저장해도 그대로 둔다(자동 전환 후보의 "등록 순").
+        let path = self.file(scope, &login.email);
+        let registered = read_json(&path).ok().and_then(|e| e["registeredMs"].as_u64()).unwrap_or_else(now_ms);
+        m.insert("registeredMs".into(), registered.into());
+        write_json(&path, &Value::Object(m))
+    }
+
+    /// 자동 전환 후보 판단용: (보관 로그인을 쓸 수 있는가, 등록 시각 ms). 항목이 없으면 None.
+    /// 개별 세션(프로필)이 쥔 계정은 기본 로그인으로 바꿀 수 없으니 쓸 수 없다고 본다.
+    pub fn candidate_info(&self, scope: &str, email: &str) -> Option<(bool, u64)> {
+        let e = read_json(&self.file(scope, &email.to_lowercase())).ok()?;
+        let usable = usable(&e["oauth"]) && e["account"].is_object() && e["holder"].as_str() != Some("profile");
+        Some((usable, e["registeredMs"].as_u64().unwrap_or(0)))
     }
 
     /// 보관함 항목의 보관 위치(항목이 없으면 None, `holder`가 없으면 보관함).
@@ -134,6 +208,7 @@ impl Vault {
     }
 
     /// 이 범위에서 프로필이 로그인을 쥐고 있는 계정 이메일(정렬).
+    #[cfg(test)]
     pub fn profile_holds(&self, scope: &str) -> Vec<String> {
         self.list(scope).into_iter().filter(|e| self.holder(scope, e) == Some(Holder::Profile)).collect()
     }
@@ -258,23 +333,32 @@ impl Vault {
         emails
     }
 
-    fn backup(&self, scope: &str, config_dir: &Path, json: &Path) -> Result<PathBuf, String> {
+    /// `had_creds`: 원본 인증 파일이 있었는가(이미 확인한 값). 있었으면 복사하지 못할 때 실패한다(없는 것으로 넘기지 않는다).
+    /// 되돌릴 때 판단을 다시 하지 않게 `meta.json`에도 남긴다.
+    fn backup(&self, scope: &str, config_dir: &Path, json: &Path, had_creds: bool) -> Result<PathBuf, String> {
         let root = self.0.join("backup").join(sanitize(scope));
         let dir = root.join(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()).to_string());
         std::fs::create_dir_all(&dir).map_err(|e| format!("백업 폴더를 만들지 못했어요: {e}"))?;
+        write_json(&dir.join("meta.json"), &serde_json::json!({ "hadCredentials": had_creds }))?;
         // 로그아웃으로 인증 파일이 없을 수 있다(없으면 백업도 없다).
-        if config_dir.join(".credentials.json").is_file() {
+        if had_creds {
             std::fs::copy(config_dir.join(".credentials.json"), dir.join("credentials.json")).map_err(|e| format!("백업 실패: {e}"))?;
         }
         std::fs::copy(json, dir.join("claude.json")).map_err(|e| format!("백업 실패: {e}"))?;
-        // 토큰 사본이 쌓이지 않게 오래된 백업은 지운다.
-        if let Ok(rd) = std::fs::read_dir(&root) {
-            let mut all: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-            all.sort_by_key(|p| file_name(p).parse::<u128>().unwrap_or(0));
-            let extra = all.len().saturating_sub(KEEP_BACKUPS);
-            all.into_iter().take(extra).for_each(|p| { let _ = std::fs::remove_dir_all(p); });
-        }
         Ok(dir)
+    }
+
+    /// 세션을 멈추기 전에 부른다: 교체 때 실제로 쓸 두 파일(인증 JSON이 있으면 그것, 고를 `.claude.json`)을 읽어
+    /// 객체인지 본다. 읽을 수 없거나(쓰는 도중·손상) 형식이 다르면 그 이유.
+    pub fn precheck(&self, config_dir: &Path) -> Result<(), String> {
+        let creds = config_dir.join(".credentials.json");
+        if creds.try_exists().map_err(|e| format!(".credentials.json 확인 실패: {e}"))? && !read_json(&creds)?.is_object() {
+            return Err("인증 파일 형식 오류".into());
+        }
+        if !read_json(&switch_json_path(config_dir)?)?.is_object() {
+            return Err(".claude.json 형식 오류".into());
+        }
+        Ok(())
     }
 
     /// 보관한 `target` 계정으로 현재 로그인을 바꾼다. 바꾸기 전에 현재 로그인을 다시 보관하고(토큰 갱신 반영),
@@ -291,11 +375,7 @@ impl Vault {
         if !usable(&oauth) || !account.is_object() {
             return Err("보관된 계정 정보가 손상됐어요. 다시 등록해 주세요".into());
         }
-        let json_path = claude_json_path(config_dir).or_else(|e| {
-            // 로그아웃돼 이메일이 없는 상태에서도 바꿀 수 있어야 한다.
-            let alt = config_dir.join(".claude.json");
-            if alt.is_file() { Ok(alt) } else { config_dir.parent().map(|p| p.join(".claude.json")).filter(|p| p.is_file()).ok_or(e) }
-        })?;
+        let json_path = switch_json_path(config_dir)?;
         let creds_path = config_dir.join(".credentials.json");
         let cur = current_login(config_dir).ok();
         if cur.as_ref().is_some_and(|c| c.email == target) {
@@ -307,7 +387,7 @@ impl Vault {
         if creds_exist {
             read_json(&creds_path)?;
         }
-        let backup = self.backup(scope, config_dir, &json_path)?;
+        let backup = self.backup(scope, config_dir, &json_path, creds_exist)?;
         if let Some(cur) = cur.as_ref().filter(|c| self.holder(scope, &c.email) != Some(Holder::Profile)) {
             self.save(scope, cur)?; // profile이 쥔 계정은 프로필이 더 최신이라 덮어쓰지 않는다
         }
@@ -320,8 +400,13 @@ impl Vault {
             cj.as_object_mut().ok_or(".claude.json 형식 오류")?.insert("oauthAccount".into(), account.clone());
             write_json(&json_path, &cj)
         };
-        apply().map_err(|e| {
-            let a = if backup.join("credentials.json").is_file() {
+        apply().map(|()| {
+            if let Some(root) = backup.parent() {
+                prune_backups(root, &backup);
+            }
+        }).map_err(|e| {
+            // 원본이 있었으면 백업에서 되살리고, 원본이 없던 것이 확실할 때만 새로 쓴 파일을 지운다.
+            let a = if creds_exist {
                 std::fs::copy(backup.join("credentials.json"), &creds_path).map(|_| ())
             } else {
                 std::fs::remove_file(&creds_path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
@@ -486,6 +571,74 @@ mod tests {
         std::fs::remove_file(cfg.join(".credentials.json")).unwrap();
         vault.switch_to("default", &cfg, "a@x.com").unwrap();
         assert_eq!(read_json(&cfg.join(".credentials.json")).unwrap()["claudeAiOauth"]["accessToken"], "ta");
+    }
+
+    #[test]
+    fn registration_time_survives_re_saving_and_unusable_entries_are_not_candidates() {
+        let (tmp, cfg) = setup("a@x.com", "ta");
+        let v = Vault(tmp.path().join("vault"));
+        v.register_current("s", &cfg).unwrap();
+        let (ok, first) = v.candidate_info("s", "A@x.com").unwrap();
+        assert!(ok && first > 0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        set(&cfg, "a@x.com", "newer");
+        v.register_current("s", &cfg).unwrap();
+        assert_eq!(v.candidate_info("s", "a@x.com").unwrap().1, first, "다시 저장해도 등록 시각은 그대로");
+        hold_profile_in(&v, "s", "a@x.com");
+        assert!(!v.candidate_info("s", "a@x.com").unwrap().0, "개별 세션이 쥔 계정");
+        assert!(v.candidate_info("s", "none@x.com").is_none());
+    }
+
+    fn hold_profile_in(v: &Vault, scope: &str, email: &str) {
+        let p = v.file(scope, email);
+        let mut e = read_json(&p).unwrap();
+        e["holder"] = "profile".into();
+        write_json(&p, &e).unwrap();
+    }
+
+    #[test]
+    fn backup_pruning_keeps_foreign_folders_and_temp_files_are_created_fresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        for n in ["1", "2", "3", "4", "restore-me", "12x"] {
+            std::fs::create_dir_all(tmp.path().join(n)).unwrap();
+        }
+        // 이번 백업("1")은 가장 오래된 이름이어도(시계가 뒤로 간 경우) 남는다.
+        prune_backups(tmp.path(), &tmp.path().join("1"));
+        let mut left: Vec<String> = std::fs::read_dir(tmp.path()).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["1", "12x", "3", "4", "restore-me"]);
+        // 임시 파일 자리에 이미 무엇이 있으면 덮어쓰지 않는다.
+        let target = tmp.path().join("auth.json");
+        // 다른 시험도 같은 순번을 쓰므로 앞으로 쓸 순번 여럿을 미리 차지해 둔다.
+        let seq = TMP_SEQ.load(std::sync::atomic::Ordering::Relaxed);
+        let squats: Vec<PathBuf> = (seq..seq + 500).map(|n| target.with_extension(format!("lmux-tmp-{}-{n}", std::process::id()))).collect();
+        squats.iter().for_each(|q| std::fs::write(q, "keep").unwrap());
+        assert!(write_json(&target, &json!({"a": 1})).is_err());
+        assert!(squats.iter().all(|q| std::fs::read_to_string(q).unwrap() == "keep"));
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn precheck_stops_on_an_unreadable_login_before_any_session_is_stopped() {
+        let (tmp, cfg) = setup("a@x.com", "ta");
+        let v = Vault(tmp.path().join("vault"));
+        assert!(v.precheck(&cfg).is_ok());
+        std::fs::write(cfg.join(".credentials.json"), b"{ half").unwrap();
+        assert!(v.precheck(&cfg).unwrap_err().contains(".credentials.json"));
+        std::fs::write(cfg.join(".credentials.json"), b"[1]").unwrap();
+        assert!(v.precheck(&cfg).is_err(), "객체가 아닌 인증");
+        std::fs::remove_file(cfg.join(".credentials.json")).unwrap();
+        assert!(v.precheck(&cfg).is_ok(), "로그아웃(파일 없음)은 괜찮다");
+    }
+
+    #[test]
+    fn emails_are_masked_and_wsl_paths_map_to_linux() {
+        assert_eq!(mask_email("abcdef@x.com"), "ab***@x.com");
+        assert_eq!(mask_email("a@x.com"), "a***@x.com");
+        assert_eq!(mask_email("API 키 …1234"), "API 키 …1234");
+        assert_eq!(wsl_linux_path(Path::new(r"\\wsl$\Ubuntu\home\me\.codex\auth.json")), Some(("Ubuntu".into(), "/home/me/.codex/auth.json".into())));
+        assert_eq!(wsl_linux_path(Path::new(r"\\wsl.localhost\U\root")), Some(("U".into(), "/root".into())));
+        assert_eq!(wsl_linux_path(Path::new(r"C:\Users\me")), None);
     }
 
     #[test]

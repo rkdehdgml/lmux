@@ -13,16 +13,18 @@ import {
 } from "./api";
 import { LiveAccountsPanel, LiveUsageCluster, usagesFor } from "./AccountsPanel";
 import ClaudeSwitch from "./ClaudeSwitch";
+import CodexSwitch from "./CodexSwitch";
 import ChangesPanel from "./ChangesPanel";
 import SettingsPanel, { type Tab as SettingsTab } from "./SettingsPanel";
 import { Dialog } from "./Dialog";
 import SkillPrompt from "./SkillPrompt";
 import { GearIcon, Logo, PhoneIcon } from "./icons";
-import { layoutShortcut } from "./keys";
+import { appShortcut, focusOf, nextIn } from "./keys";
 import { LayoutBar, LayoutDialog } from "./LayoutBar";
 import { describeDrop, dropOnto, groupOf } from "./groups";
 import {
   drop,
+  equalize,
   forSessions,
   leaves,
   MAX_PANES,
@@ -43,8 +45,10 @@ import { AccountRestart } from "./AccountRestart";
 import { EditSession } from "./EditSession";
 import { NewSession } from "./NewSession";
 import { PaneGrid } from "./PaneGrid";
+import QuickSwitch, { sidebarOrder } from "./QuickSwitch";
 import { SessionPanel } from "./SessionPanel";
 import { Sidebar, shellName } from "./Sidebar";
+import type { SessionStalled } from "./AttentionList";
 import { coalesced, latestOnly } from "./serial";
 import { applyTheme } from "./theme";
 import { setTerminalPrefs } from "./terminalPrefs";
@@ -62,7 +66,8 @@ type Modal =
   | { type: "edit-session"; session: SessionRecord }
   | { type: "accounts" }
   | { type: "changes"; project: Project }
-  | { type: "settings"; tab?: SettingsTab };
+  | { type: "settings"; tab?: SettingsTab }
+  | { type: "quick" };
 
 /** 패널을 나눠도 두 쪽이 쓸 만한 크기인지. 아니면 안내를 띄운다. */
 function fits(index: number, dir: "row" | "col"): boolean {
@@ -102,6 +107,7 @@ export default function App() {
   // 저장 파일에 있는 배치. 읽은 직후에는 다시 저장하지 않는다.
   const savedTree = useRef<Node>(EMPTY.tree);
   const [modal, setModal] = useState<Modal>();
+  const [sidebarHidden, setSidebarHidden] = useState(false); // Ctrl+B. 저장하지 않는다.
   const [switchInfos, setSwitchInfos] = useState<ClaudeSwitchInfo[]>([]);
   useEffect(() => {
     // 응답이 뒤바뀌어 도착해도 가장 나중에 요청한 것만 반영한다.
@@ -124,6 +130,8 @@ export default function App() {
   // 한도 이벤트가 잦아도 조회는 한 번에 하나씩, 도는 동안의 요청은 하나로 합친다(응답 순서가 뒤바뀌지 않는다).
   const loadUsages = useRef(coalesced((stale) => api.accountList().then((list) => stale() || setUsages(list)))).current;
   const [conflicts, setConflicts] = useState<Map<string, string[]>>(new Map());
+  // 멈춤(작업 중인데 출력 없음)으로 표시된 세션 → 그 실행 번호(`session-stalled`).
+  const [stalls, setStalls] = useState<Record<string, number>>({});
   const [mobileActive, setMobileActive] = useState(false);
   const [pairRequest, setPairRequest] = useState<{ pairId: string; deviceName: string; code6: string } | null>(null);
 
@@ -281,6 +289,17 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const unlisten = listen<SessionStalled>("session-stalled", ({ payload }) =>
+      setStalls((all) => {
+        const { [payload.id]: shown, ...rest } = all;
+        if (payload.stalled) return shown === payload.run ? all : { ...rest, [payload.id]: payload.run }; // 10초마다 다시 오는 같은 값은 그대로
+        return shown === payload.run ? rest : all; // 다른 실행의 해제는 무시한다
+      }),
+    );
+    return () => { void unlisten.then((f) => f()); };
+  }, []);
+
+  useEffect(() => {
     api.mobileStatus().then((s) => setMobileActive(s.serverRunning)).catch(() => {});
     const unlisten = listen<{ pairId: string; deviceName: string; code6: string }>(
       "mobile-pair-request",
@@ -385,30 +404,100 @@ export default function App() {
     },
   );
 
-  // 터미널보다 먼저 받아, 앱 단축키는 셸에 보내지 않는다.
+  // 승인 단추·Alt+1~3 공통. 답한 요청은 다음 훅을 기다리지 않고 화면에서도 바로 대기를 푼다.
+  const approve = useCallback((id: string, run: number, request: string, choice: 1 | 2 | 3) => {
+    api
+      .approve(id, run, request, choice)
+      .then(() =>
+        setHooks((all) => {
+          const h = all[id];
+          if (h?.run !== run || h.live?.type !== "waiting" || h.live.request !== request) return all;
+          return { ...all, [id]: { ...h, live: undefined } };
+        }),
+      )
+      .catch((error) => setNotice(String(error)));
+  }, []);
+
+  // 터미널보다 먼저 받아, 앱 단축키는 셸에 보내지 않는다. 판정은 설정 화면의 표와 같은 `appShortcut`이다.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key === "," && !document.querySelector("dialog[open]")) {
-        e.preventDefault();
-        e.stopPropagation();
-        setModal({ type: "settings" });
-        return;
-      }
-      if (e.ctrlKey && e.shiftKey && e.key === "G" && state && !document.querySelector("dialog[open]")) {
-        e.preventDefault();
-        e.stopPropagation();
-        const sessionId = leaves(view.tree)[view.focus];
-        const session = state.sessions.find((s) => s.id === sessionId);
-        const project = state.projects.find((p) => p.id === session?.projectId);
-        if (project) setModal({ type: "changes", project });
-        return;
-      }
-      const shortcut = layoutShortcut(e);
+      // 터미널과 겹치는 키(표의 terminalFirst)는 터미널에 포커스가 있으면 터미널로 보낸다.
+      const shortcut = appShortcut(e, focusOf(document.activeElement));
       // 저장한 배치를 읽기 전에는 바꾸지 않는다.
       if (!shortcut || !state || document.querySelector("dialog[open]")) return;
+      const focusedId = leaves(view.tree)[view.focus] ?? undefined;
+      // 실행 중인 세션의 지금 실행 훅 상태만 본다(이전 실행·끝난 세션의 승인 대기는 무효).
+      const liveOf = (id: string | undefined) =>
+        id && hooks[id] && sessionStatus(runs[id]) === "running" && hooks[id].run === runs[id]?.started?.run
+          ? hooks[id].live
+          : undefined;
+      // Lmux가 답할 수 있는 승인 대기(요청 식별자가 있음)가 아니면 Alt+1~3은 터미널로 보낸다.
+      if (shortcut.type === "approve") {
+        const live = liveOf(focusedId);
+        if (live?.type !== "waiting" || !live.request) return;
+      }
+      // Claude 세션이 아니면 Ctrl+Shift+K도 터미널로 보낸다.
+      if (shortcut.type === "compact" && state.sessions.find((s) => s.id === focusedId)?.agent !== "claude") return;
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat) return;
+      const session = state.sessions.find((s) => s.id === focusedId);
+      const order = () => sidebarOrder(state).map((s) => s.id);
+      const reveal = (id: string | undefined) => {
+        if (!id) return;
+        setView((v) => show(v, id));
+        setFocusTick((n) => n + 1);
+        if (sessionStatus(runs[id]) === "idle") void start(id);
+      };
+      switch (shortcut.type) {
+        case "settings":
+          return setModal({ type: "settings" });
+        case "changes": {
+          const project = state.projects.find((p) => p.id === session?.projectId);
+          if (project) setModal({ type: "changes", project });
+          return;
+        }
+        case "newSession": {
+          const project = state.projects.find((p) => p.id === session?.projectId) ?? state.projects[0];
+          return setModal(project ? { type: "session", projectId: project.id } : { type: "project" });
+        }
+        case "quickSwitch":
+          return setModal({ type: "quick" });
+        case "sidebar":
+          return setSidebarHidden((h) => !h);
+        case "closePane":
+          // 화면에서만 뺀다. 세션은 숨김으로 계속 돈다.
+          if (!focusedId) return;
+          setView((v) => ({ ...v, tree: prune(v.tree, state.sessions.map((s) => s.id).filter((id) => id !== focusedId)) }));
+          return setFocusTick((n) => n + 1);
+        case "cycle":
+          return reveal(nextIn(order(), focusedId, shortcut.step));
+        case "nextWaiting": {
+          const waiting = order().filter((id) => liveOf(id)?.type === "waiting");
+          if (!waiting.length) return setNotice("승인을 기다리는 세션이 없어요");
+          return reveal(nextIn(waiting, focusedId, 1));
+        }
+        case "equalize":
+          setView((v) => ({ ...v, tree: equalize(v.tree) }));
+          return setFocusTick((n) => n + 1);
+        case "approve": {
+          // 승인 단추(onApprove)와 같은 호출.
+          const live = liveOf(focusedId);
+          const run = runs[focusedId!]?.started?.run;
+          if (live?.type !== "waiting" || !run) return;
+          approve(focusedId!, run, live.request, shortcut.choice);
+          return;
+        }
+        case "compact": {
+          if (!session) return;
+          // 다음 지시 대기열로 넣는다. 쉬는 중 확인·세션별 잠금·승인 질문 시 Enter 거절을 그 경로가 맡는다.
+          api
+            .queueAdd(session.id, "/compact")
+            .then(() => setNotice("/compact를 다음 지시로 넣었어요(쉬는 중이 되면 보내요)"))
+            .catch((error) => setNotice(String(error)));
+          return;
+        }
+      }
       const count = leaves(view.tree).length;
       if (shortcut.type === "leave" && document.activeElement?.closest(".pane")) {
         // 레이아웃 단추로 나간다. 거기서 Tab으로 경계선·사이드바에 갈 수 있다.
@@ -442,7 +531,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [state, view, focusPane]);
+  }, [state, view, focusPane, hooks, runs, start, approve]);
 
   if (!state) {
     return (
@@ -532,6 +621,7 @@ export default function App() {
     const adopted = setState(next); // 다음 끌어놓기가 삭제 전 상태를 읽지 않게 바로 반영한다(옛 응답이면 더 새 상태)
     setRuns((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))));
     setHooks((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))));
+    setStalls((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))));
     const left = adopted.sessions.map((s) => s.id);
     setView((v) => ({ ...v, tree: prune(v.tree, left) }));
   };
@@ -574,9 +664,7 @@ export default function App() {
           const h = hooks[session.id];
           const run = runs[session.id]?.started?.run;
           if (!h || !run || h.live?.type !== "waiting" || !h.live.request) return;
-          api
-            .approve(session.id, run, h.live.request, choice)
-            .catch((error) => setNotice(String(error)));
+          approve(session.id, run, h.live.request, choice);
         }}
         conflictFiles={conflictFiles}
         onOpenChanges={() => setModal({ type: "changes", project })}
@@ -618,11 +706,12 @@ export default function App() {
           </button>
         </div>
       )}
-      <div className="workspace">
+      <div className={`workspace${sidebarHidden ? " no-sidebar" : ""}`}>
         <Sidebar
           state={state}
           runs={runs}
           hooks={hooks}
+          stalls={stalls}
           shells={shells}
           selected={selected}
           visible={visible}
@@ -636,6 +725,7 @@ export default function App() {
           onDeleteGroup={deleteGroup}
           onRenameGroup={renameGroup}
           onAddProject={() => setModal({ type: "project" })}
+          onQuickSwitch={() => setModal({ type: "quick" })}
           onNewSession={(projectId) => setModal({ type: "session", projectId })}
           onRemoveProject={(project) => setModal({ type: "remove-project", project })}
           onDeleteSession={(session) => setModal({ type: "delete-session", session })}
@@ -786,12 +876,24 @@ export default function App() {
           onRefresh={() => api.accountRefresh().catch(() => loadUsages())}
         >
           <ClaudeSwitch onNotice={setNotice} />
+          <CodexSwitch onNotice={setNotice} />
         </LiveAccountsPanel>
       )}
       {modal?.type === "changes" && (
         <ChangesPanel
           project={modal.project}
           sessions={state.sessions.filter((s) => s.projectId === modal.project.id)}
+          onClose={close}
+        />
+      )}
+      {modal?.type === "quick" && (
+        <QuickSwitch
+          sessions={sidebarOrder(state)}
+          projects={state.projects}
+          onPick={(id) => {
+            close();
+            open(id);
+          }}
           onClose={close}
         />
       )}
