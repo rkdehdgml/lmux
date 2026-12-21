@@ -320,3 +320,10 @@ D141. 바뀐 파일: src/workflow.ts, workflowLaunch.ts, WorkflowEditor.tsx, New
 - 한 일: D142. 첫 지시 폐지, 시스템 지침 주입(`agent.rs`·`workspace.rs`·`store.rs`), `lmuxctl context`(`workflow.rs` `context_text`·`control/wf_api.rs`·`bin/lmuxctl.rs`), 홈 `wf_send`·`run_confirm`(`control/host.rs`·`wf_cmd.rs`·`HomeView.tsx`), NewSession 세션 이름만, 연결선(`edgeRoute.ts`·`WorkflowEditor.tsx`), `skills/lmux-cli/SKILL.md`.
 - 검증: tsc 0, vitest 46파일 363, cargo lib 656(무시 12), lmuxctl 29, clippy 깨끗. Codex 20차 통과.
 - 남은 문제: 실제 Claude·Codex가 규칙대로 `context`·`handoff`를 쓰는지, Windows cmd·Git Bash에서 호출문 동작, 연결선 화면 확인은 미리보기에서 사용자 확인 필요.
+
+## handoff 방어 시험과 23차 검토 지시문 (2026-12-21, 커밋 안 함, 잠정)
+- 한 일: 방어 시험 2개 추가(`control/wf_api.rs` 유효 Run 일치, `control/app_api.rs` 비구성원 403·쓰기 없음), `docs/reviews/workflow-brief-r23.md` 작성. 제품 코드·정책 변경 없음(Run 밖 handoff 403 유지, 사용자 결정 없음).
+- 실제 검증: `cargo test --locked --lib` 663 통과·0 실패·12 무시(종료 0), `--bin lmuxctl` 29 통과(종료 0), `cargo clippy --locked -- -D warnings` 경고 0(종료 0). 시험이 드러낸 결함 없음.
+- 프런트: `npm ci --offline --no-audit --no-fund` 113개 설치, `npm run build`(tsc + vite) 종료 0(500kB 초과 청크 경고 1건), `npm test` 46파일 363 통과(종료 0). 처음에 `npm ci`를 다른 명령과 묶어 실행했을 때는 승인 필요로 거절됐고, 단독 실행은 통과.
+- 검증 범위: 지정한 clippy 명령은 `--all-targets`가 없어 시험 코드는 린트하지 않음(시험 빌드의 rustc 경고는 없음). `package.json`에 lint 스크립트 없음.
+- 안 함: Codex 23차 검토, 미리보기 빌드, 실제 앱 화면 확인.

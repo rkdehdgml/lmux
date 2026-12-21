@@ -572,6 +572,7 @@ pub fn guide_text(run: Option<&Run>) -> String {
         out.push_str("\n\n(이 세션에는 워크플로가 없어요)");
         return out;
     };
+    out.push_str("\n· 이 세션은 워크플로 구성원이에요. 넘길 때는 종류 이름 대신 `lmuxctl context`가 알려 준 세션 id를 쓰세요: lmuxctl handoff <세션 id> -");
     let wf = &run.workflow;
     let done = wf.nodes.iter().filter(|n| run.node_state.get(&n.id).is_some_and(|s| s == "done")).count();
     out.push_str(&format!("\n\n워크플로: {} · {}회차/최대 {} · 완료 {}/{}", wf.name, run.round, wf.max_rounds, done, wf.nodes.len()));
@@ -718,7 +719,7 @@ pub fn next_step_text(ns: &NextStep, cli: &str, multi: bool) -> String {
 }
 
 /// 홈 "다음 단계 보내기" 대상 확인: 화면이 본 단계(`no`)가 지금도 다음 단계이고 선행이 모두 끝났는지 보고,
-/// (담당 세션 id, 보낼 본문)을 돌려준다. `live`는 지금 살아 있는 구성원 id(묶음이면 현재 구성원과의 교집합). `shell_of`는 세션 셸.
+/// (담당 세션 id, 보낼 본문)을 돌려준다. `live`는 Run의 `sessions` 중 지금 남아 있는 세션 id(묶음 밖 구성원 포함). `shell_of`는 세션 셸.
 pub fn plan_send(run: &Run, no: usize, round: u32, live: &[String], shell_of: impl Fn(&str) -> Option<String>) -> Result<(String, String), String> {
     if round != run.round {
         return Err(STALE_VIEW.into());
@@ -738,6 +739,47 @@ pub fn plan_send(run: &Run, no: usize, round: u32, live: &[String], shell_of: im
     let shell = shell_of(id).ok_or("담당 세션을 찾을 수 없어요(묶음이 바뀌었거나 세션이 지워졌어요)")?;
     let text = next_step_text(&ns, cli_call(&run.workflow.env, &shell), combos(&run.workflow).len() > 1);
     Ok((id.clone(), text))
+}
+
+/// 홈 전송을 정한 순간의 값. 첫 쓰기 직전에 최신 상태로 다시 만든 값과 같아야 보낸다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SendStamp {
+    pub key: String,
+    pub started_at: u64,
+    pub workflow_id: String,
+    pub no: usize,
+    pub round: u32,
+    pub id: String,
+    pub text: String,
+}
+
+/// 홈 전송의 대상·본문을 정한다. `sessions`는 지금 있는 (세션 id, 셸), `groups`는 지금 있는 (묶음 id, 구성원).
+pub fn plan_home_send(runs: &[Run], key: &str, no: usize, round: u32, sessions: &[(String, String)], groups: &[(String, Vec<String>)]) -> Result<SendStamp, String> {
+    let run = runs.iter().find(|r| r.key == key).ok_or("진행 중인 워크플로를 찾을 수 없어요")?;
+    // 구성원은 Run의 `sessions`로 정한다(화면 묶음은 4칸까지라 5~8번째 세션은 묶음 밖이다). 묶음 Run은 묶음이 살아 있어야 한다.
+    if let Some(g) = key.strip_prefix("g:")
+        && !groups.iter().any(|(i, _)| i == g)
+    {
+        return Err("묶음이 해체됐어요".into());
+    }
+    let shell_of = |id: &str| sessions.iter().find(|(i, _)| i == id).map(|(_, sh)| sh.clone());
+    let live: Vec<String> = run.sessions.iter().filter(|id| shell_of(id).is_some()).cloned().collect();
+    let (id, text) = plan_send(run, no, round, &live, shell_of)?;
+    // 받는 세션의 `lmuxctl context`가 해석하는 Run(구성원인 최신 Run 먼저, 없으면 묶음·단독 키)이 이 Run일 때만 보낸다.
+    let group = groups.iter().find(|(_, m)| m.contains(&id)).map(|(g, _)| g.as_str());
+    if effective_run_key(runs, group, &id).as_deref() != Some(key) {
+        return Err(STALE_VIEW.into());
+    }
+    Ok(SendStamp { key: key.into(), started_at: run.started_at, workflow_id: run.workflow.id.clone(), no, round, id, text })
+}
+
+/// 첫 쓰기 직전 확인: 지금 상태로 다시 정한 값이 `stamp`와 같아야 한다(같은 Run·단계·회차·대상·본문).
+pub fn recheck_home_send(stamp: &SendStamp, runs: &[Run], sessions: &[(String, String)], groups: &[(String, Vec<String>)]) -> Result<(), String> {
+    let now = plan_home_send(runs, &stamp.key, stamp.no, stamp.round, sessions, groups)?;
+    if now != *stamp {
+        return Err(STALE_VIEW.into());
+    }
+    Ok(())
 }
 
 /// 지침서 경로를 에이전트가 읽을 수 있는 경로로. WSL 환경이면 `D:\x\y.md` → `/mnt/d/x/y.md`.
@@ -887,6 +929,56 @@ mod tests {
     }
     fn run_of(w: &Workflow) -> Run {
         new_run("g:g1", w, "p1", vec!["s1".into(), "s2".into()], true, 100).unwrap()
+    }
+
+    type Sessions = Vec<(String, String)>;
+    type Groups = Vec<(String, Vec<String>)>;
+
+    /// 1단계가 끝나 2단계(세션 s2)를 보낼 수 있는 상태.
+    fn home_state() -> (Vec<Run>, Sessions, Groups) {
+        let mut run = run_of(&chain());
+        apply_step(&mut run, 1, true, 200).unwrap();
+        let sessions = ["s1", "s2"].map(|s| (s.to_string(), "wsl:Ubuntu".to_string())).to_vec();
+        let groups = vec![("g1".to_string(), vec!["s1".to_string(), "s2".to_string()])];
+        (vec![run], sessions, groups)
+    }
+
+    #[test]
+    fn a_home_send_stamp_names_the_exact_recipient_and_passes_an_unchanged_recheck() {
+        let (runs, sessions, groups) = home_state();
+        let stamp = plan_home_send(&runs, "g:g1", 2, 1, &sessions, &groups).unwrap();
+        assert_eq!((stamp.id.as_str(), stamp.started_at, stamp.workflow_id.as_str()), ("s2", 100, "w1"));
+        assert!(stamp.text.starts_with("2단계를 시작하세요"), "{}", stamp.text);
+        assert_eq!(recheck_home_send(&stamp, &runs, &sessions, &groups), Ok(()));
+    }
+
+    #[test]
+    fn a_home_send_is_refused_when_stage_round_run_or_session_info_changed() {
+        let (runs, sessions, groups) = home_state();
+        let stamp = plan_home_send(&runs, "g:g1", 2, 1, &sessions, &groups).unwrap();
+        let changed_run = |change: &dyn Fn(&mut Run)| {
+            let mut runs = runs.clone();
+            change(&mut runs[0]);
+            recheck_home_send(&stamp, &runs, &sessions, &groups)
+        };
+        assert!(changed_run(&|r| { apply_step(r, 2, true, 300).unwrap(); }).is_err(), "단계가 넘어감");
+        assert_eq!(changed_run(&|r| r.round = 2), Err(STALE_VIEW.to_string()), "회차");
+        assert_eq!(changed_run(&|r| r.started_at = 101), Err(STALE_VIEW.to_string()), "다시 시작한 Run");
+        assert_eq!(changed_run(&|r| r.workflow.id = "w2".into()), Err(STALE_VIEW.to_string()), "워크플로");
+        assert_eq!(changed_run(&|r| r.sessions = vec!["s1".into(), "s9".into()]).is_err(), true, "담당 세션");
+        assert!(recheck_home_send(&stamp, &[], &sessions, &groups).is_err(), "Run 삭제");
+
+        let mut newer = runs.clone();
+        newer.push(Run { key: "g:g2".into(), started_at: 500, ..runs[0].clone() });
+        assert_eq!(recheck_home_send(&stamp, &newer, &sessions, &groups), Err(STALE_VIEW.to_string()), "대상이 최신 Run으로");
+        assert!(recheck_home_send(&stamp, &runs, &sessions[..1], &groups).is_err(), "세션 삭제");
+        assert!(recheck_home_send(&stamp, &runs, &sessions, &[]).is_err(), "묶음 해체");
+        let mut windows = sessions.clone();
+        windows[1].1 = "cmd".into();
+        let mut run_windows = runs.clone();
+        run_windows[0].workflow.env = "Windows".into();
+        let stamp_windows = plan_home_send(&run_windows, "g:g1", 2, 1, &sessions, &groups).unwrap();
+        assert_eq!(recheck_home_send(&stamp_windows, &run_windows, &windows, &groups), Err(STALE_VIEW.to_string()), "셸이 바뀌어 본문이 달라짐");
     }
 
     #[test]
@@ -1119,7 +1211,7 @@ mod tests {
         assert_eq!(r2.node_state["a"], "run");
         assert_eq!(r2.node_state["u"], "ask");
         assert!(!r2.node_state.contains_key("c"));
-        // 조합 0개, 5개 이상, 개수 불일치, 키 모양
+        // 조합 0개, 9개 이상, 개수 불일치, 키 모양
         assert!(new_run("g:1", &wf(vec![node("u", "user")], vec![]), "p", vec![], false, 0).is_err());
         let mk = |k: usize| wf((0..k).map(|i| node(&format!("n{i}"), "claude")).collect(), vec![]);
         assert!(new_run("g:1", &mk(8), "p", (0..8).map(|i| i.to_string()).collect(), false, 0).is_ok());

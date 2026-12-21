@@ -219,35 +219,37 @@ pub fn queue_remove(app: AppHandle, id: String, item_id: u64) -> Result<QueueVie
 /// 세션이 쉬는 중일 때만 보낸다(`lmuxctl send`와 같은 상태 검사). 본문은 `control.log`에 남기지 않는다. 사람이 버튼을 눌렀을 때만 부른다(자동 전송 없음).
 #[tauri::command(async)]
 pub fn wf_send(app: AppHandle, key: String, no: usize, round: u32) -> Result<(), String> {
-    use super::api::ControlApi;
+    use super::api::ApiError;
     let dir = app.state::<crate::wf_cmd::WfDir>();
-    let run = crate::wf_store::find_run(&dir.0, &key)?.ok_or("진행 중인 워크플로를 찾을 수 없어요")?;
-    let (live, shells, groups) = {
-        let ws = app.state::<std::sync::Mutex<crate::workspace::Workspace>>();
-        let ws = ws.lock().map_err(|_| "저장 상태를 읽을 수 없어요".to_string())?;
-        let st = ws.store.state();
-        // 구성원은 Run의 `sessions`로 정한다(화면 묶음은 4칸까지라 5~8번째 세션은 묶음 밖이다). 묶음 Run은 묶음이 살아 있어야 한다.
-        if let Some(g) = key.strip_prefix("g:")
-            && !st.groups.iter().any(|x| x.id == g)
-        {
-            return Err("묶음이 해체됐어요".into());
-        }
-        let live: Vec<String> = run.sessions.iter().filter(|id| st.sessions.iter().any(|s| &s.id == *id)).cloned().collect();
-        let shells: Vec<(String, String)> = st.sessions.iter().map(|s| (s.id.clone(), s.shell.clone())).collect();
-        let groups: Vec<(String, Vec<String>)> = st.groups.iter().map(|g| (g.id.clone(), g.members.clone())).collect();
-        (live, shells, groups)
-    };
-    let shell_of = |id: &str| shells.iter().find(|(i, _)| i == id).map(|(_, sh)| sh.clone());
-    let (id, text) = crate::workflow::plan_send(&run, no, round, &live, shell_of)?;
-    // 받는 세션의 `lmuxctl context`가 해석하는 Run(묶음 먼저, 없으면 단독)이 이 Run일 때만 보낸다.
-    let group = groups.iter().find(|(_, m)| m.contains(&id)).map(|(g, _)| g.as_str());
+    // 읽기만 한다. 작업 공간 잠금을 풀고 나서 Run 저장 잠금을 잡고, 둘 다 풀고 돌아온다.
     // 조회 오류는 다른 Run으로 넘어가지 않고 전송 거절로 처리한다.
-    let runs = crate::wf_store::run_list(&dir.0, |_| true, false)?;
-    let effective = crate::workflow::effective_run_key(&runs, group, &id);
-    if effective.as_deref() != Some(key.as_str()) {
-        return Err(crate::workflow::STALE_VIEW.into());
-    }
-    app_control(&app)?.send_unlogged(None, &id, &text, None).map_err(|e| e.message)
+    let read = || -> Result<HomeState, String> {
+        let (sessions, groups) = {
+            let ws = app.state::<Mutex<Workspace>>();
+            let ws = ws.lock().map_err(|_| "저장 상태를 읽을 수 없어요".to_string())?;
+            let st = ws.store.state();
+            let sessions = st.sessions.iter().map(|s| (s.id.clone(), s.shell.clone())).collect();
+            let groups = st.groups.iter().map(|g| (g.id.clone(), g.members.clone())).collect();
+            (sessions, groups)
+        };
+        let runs = crate::wf_store::run_list(&dir.0, |_| true, false)?;
+        Ok(HomeState { runs, sessions, groups })
+    };
+    let now = read()?;
+    let stamp = crate::workflow::plan_home_send(&now.runs, &key, no, round, &now.sessions, &now.groups)?;
+    // 대상이 쉬는 것을 확인한 뒤, 첫 쓰기 직전에 최신 상태로 한 번 더 확인한다.
+    let gate = || {
+        let now = read().map_err(|m| ApiError::new(500, m))?;
+        crate::workflow::recheck_home_send(&stamp, &now.runs, &now.sessions, &now.groups).map_err(|m| ApiError::new(409, m))
+    };
+    app_control(&app)?.send_gated(&stamp.id, &stamp.text, &gate).map_err(|e| e.message)
+}
+
+/// 홈 전송이 판단에 쓰는 지금 상태.
+struct HomeState {
+    runs: Vec<crate::workflow::Run>,
+    sessions: Vec<(String, String)>,
+    groups: Vec<(String, Vec<String>)>,
 }
 
 /// 화면에서 사람이 세션에 입력했다(`session_write`). 자동 전송이 쓰다 만 글 뒤에 붙지 않게 기록한다.

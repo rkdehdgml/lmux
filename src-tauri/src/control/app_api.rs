@@ -369,6 +369,30 @@ impl<H: Host> Control<H> {
     ) -> Result<(String, u64, u64), ApiError> {
         let text = sanitize(text).map_err(|m| ApiError::new(400, m))?;
         let target = self.resolve(id, caller)?;
+        self.deliver_to(caller, &target, &text, wait, pin, log, &|| Ok(()))
+    }
+
+    /// 홈 전송: 정확한 세션 id로 기록 없이 바로 보내되, 첫 쓰기 직전에 `gate`가 다시 확인한다.
+    pub(super) fn send_gated(&self, id: &str, text: &str, gate: &dyn Fn() -> Result<(), ApiError>) -> Result<(), ApiError> {
+        let text = sanitize(text).map_err(|m| ApiError::new(400, m))?;
+        let target = self.resolve(id, None)?;
+        self.deliver_to(None, &target, &text, None, None, false, gate).map(|_| ())
+    }
+
+    /// 이미 정한 대상(`target`)에게 보낸다. 대상 이름을 다시 풀지 않는다. `text`는 `sanitize`한 글이다.
+    /// `gate`는 기다림이 끝난 뒤 첫 쓰기 직전에 대상의 전송 잠금 안에서 부른다. 거절하면 아무것도 쓰거나 기록하지 않는다.
+    /// `gate` 뒤에 바뀐 상태(붙여넣고 Enter를 보내기까지)는 다시 보지 않는다.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_to(
+        &self,
+        caller: Option<&str>,
+        target: &SessionRow,
+        text: &str,
+        wait: Option<u64>,
+        pin: Option<u64>,
+        log: bool,
+        gate: &dyn Fn() -> Result<(), ApiError>,
+    ) -> Result<(String, u64, u64), ApiError> {
         if caller == Some(target.id.as_str()) {
             return Err(ApiError::new(409, "자기 자신에게는 지시를 보낼 수 없어요"));
         }
@@ -400,7 +424,7 @@ impl<H: Host> Control<H> {
                 }
                 _ => pinned = Some(act.run),
             }
-            let state = self.send_state(&target, &act);
+            let state = self.send_state(target, &act);
             if state == AgentState::Idle {
                 let snap = self.same_run_snapshot(&target.id, act.run).ok_or_else(not_running)?;
                 if !snap.bracketed_paste && text.contains('\n') {
@@ -414,19 +438,20 @@ impl<H: Host> Control<H> {
                 // 잠금 안에서 보내기 직전에 잡는다(--wait 동안 앞 작업의 훅이 섞이지 않게).
                 let mark = self.work_mark(&target.id);
                 let seen = self.input_gen(&target.id);
+                gate()?;
                 // 여기부터의 실패는 입력창에 글이 남았을 수 있다(같은 글을 다시 보내면 겹친다).
-                self.paste_and_submit(&target, act.run, &text, snap.bracketed_paste, marker_before, seen)
+                self.paste_and_submit(target, act.run, text, snap.bracketed_paste, marker_before, seen)
                     .map_err(|e| {
                         self.note_leftover(&target.id, act.run);
                         e.after_paste()
                     })?;
                 // 사람이 넣은 대기열 본문은 기록에 남기지 않는다.
-                self.host.log_send(caller, &target.id, if log { &text } else { "[본문 기록 안 함: 대기열·handoff]" });
+                self.host.log_send(caller, &target.id, if log { text } else { "[본문 기록 안 함: 대기열·handoff]" });
                 return Ok((target.id.clone(), act.run, mark));
             }
             drop(guard);
             if Instant::now() >= deadline {
-                return Err(busy_error(self.refine_for_message(&target, pinned, state)));
+                return Err(busy_error(self.refine_for_message(target, pinned, state)));
             }
             std::thread::sleep(self.poll);
         }
@@ -535,11 +560,15 @@ impl<H: Host> ControlApi for Control<H> {
 
     fn send_unlogged(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<(), ApiError> {
         // handoff(호출 세션이 있는 비기록 전송): 워크플로 구성원은 같은 Run 구성원에게만 넘길 수 있다.
-        if caller.is_some() {
-            let target = self.resolve(id, caller)?;
-            self.wf_check_handoff(caller, &target.id)?;
+        // 대상은 한 번만 정하고, 처음 본 워크플로 범위를 기다린 뒤 첫 쓰기 직전에 다시 확인한다.
+        if caller.is_none() {
+            return self.deliver(caller, id, text, wait, None, false).map(|_| ());
         }
-        self.deliver(caller, id, text, wait, None, false).map(|_| ())
+        let target = self.resolve(id, caller)?;
+        let scope = self.wf_check_handoff(caller, &target.id)?;
+        let text = sanitize(text).map_err(|m| ApiError::new(400, m))?;
+        let gate = || self.wf_recheck_handoff(caller, &target.id, &scope);
+        self.deliver_to(caller, &target, &text, wait, None, false, &gate).map(|_| ())
     }
 
     fn send_notify(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<Option<String>, ApiError> {
@@ -794,6 +823,20 @@ pub(super) mod test_support {
         /// 워크플로 시험용 데이터 폴더와 프로젝트 목록(없으면 기본값).
         pub data_dir: Option<std::path::PathBuf>,
         pub projects: Option<Vec<ProjectRow>>,
+        /// 기다리는 사이의 상태 변화를 흉내 낸다: 남은 호출 횟수가 0이 되는 `rows`·`activity`에서 한 번 실행한다.
+        pub on_rows: Option<(usize, Change)>,
+        pub on_activity: Option<(usize, Change)>,
+    }
+
+    pub type Change = Box<dyn FnOnce(&mut HashMap<String, Fake>) + Send>;
+
+    fn fire(slot: &mut Option<(usize, Change)>, sessions: &mut HashMap<String, Fake>) {
+        let Some((left, change)) = slot.take() else { return };
+        if left > 1 {
+            *slot = Some((left - 1, change));
+        } else {
+            change(sessions);
+        }
     }
 
     #[derive(Clone, Default)]
@@ -817,7 +860,9 @@ pub(super) mod test_support {
 
     impl Host for FakeHost {
         fn rows(&self) -> Vec<SessionRow> {
-            let inner = self.0.lock().unwrap();
+            let mut guard = self.0.lock().unwrap();
+            let inner = &mut *guard;
+            fire(&mut inner.on_rows, &mut inner.sessions);
             let mut rows: Vec<SessionRow> = inner
                 .sessions
                 .iter()
@@ -853,7 +898,9 @@ pub(super) mod test_support {
             self.0.lock().unwrap().sessions.get(id).and_then(|f| f.hook.clone())
         }
         fn activity(&self, id: &str) -> Option<Activity> {
-            let inner = self.0.lock().unwrap();
+            let mut guard = self.0.lock().unwrap();
+            let inner = &mut *guard;
+            fire(&mut inner.on_activity, &mut inner.sessions);
             let f = inner.sessions.get(id)?;
             f.running.then(|| Activity { run: f.run, exited: f.exit_code.is_some(), idle_ms: f.idle_ms })
         }
@@ -1156,6 +1203,159 @@ mod tests {
         let err = control(&host).send(Some("s1"), "s2", "지시", None).unwrap_err();
         assert_eq!(err.status, 409);
         assert!(host.writes().iter().all(|(_, d)| d != b"\r"), "Enter를 보내면 안 된다");
+    }
+
+    /// 워크플로 구성원이 Run 밖 세션으로 넘기면 403이고 아무것도 쓰지 않는다.
+    #[test]
+    fn handoff_to_a_session_outside_the_run_is_403_and_writes_nothing() {
+        use crate::workflow::{Edge, Node, Workflow};
+        let d = tempfile::tempdir().unwrap();
+        let node = |id: &str| Node { id: id.into(), title: id.into(), agent: "codex".into(), model: String::new(), account: String::new(), skills: vec![], readonly: false, prompt: String::new(), guide: String::new(), x: 0.0, y: 0.0 };
+        let wf = Workflow {
+            id: "w".into(),
+            name: "w".into(),
+            env: "WSL".into(),
+            max_rounds: 3,
+            nodes: vec![node("a"), node("b")],
+            edges: vec![Edge { from: "a".into(), to: "b".into(), is_loop: false }],
+            imported: false,
+        };
+        crate::wf_store::run_start(d.path(), "g:g1", &wf, "p1", vec!["s1".into(), "s2".into()], true).unwrap();
+        let host = FakeHost::with(&[("s1", Fake::codex(IDLE_SCREEN)), ("s2", Fake::codex(IDLE_SCREEN)), ("s3", Fake::codex(IDLE_SCREEN))]);
+        host.0.lock().unwrap().data_dir = Some(d.path().to_path_buf());
+        let c = control(&host);
+
+        let err = c.send_unlogged(Some("s1"), "s3", "다음 단계", None).unwrap_err();
+        assert_eq!(err.status, 403);
+        assert!(err.message.contains("구성원이 아닌"), "{}", err.message);
+        assert!(host.writes().is_empty());
+
+        c.send_unlogged(Some("s1"), "s2", "다음 단계", None).unwrap();
+        assert_eq!(host.writes()[0].0, "s2", "같은 Run 구성원에게는 전달된다");
+    }
+
+    fn save_run(dir: &std::path::Path, key: &str, sessions: [&str; 2], started_at: u64) {
+        use crate::workflow::{Edge, Node, Workflow};
+        let node = |id: &str| Node { id: id.into(), title: id.into(), agent: "codex".into(), model: String::new(), account: String::new(), skills: vec![], readonly: false, prompt: String::new(), guide: String::new(), x: 0.0, y: 0.0 };
+        let wf = Workflow { id: "w".into(), name: "w".into(), env: "WSL".into(), max_rounds: 3, nodes: vec![node("a"), node("b")], edges: vec![Edge { from: "a".into(), to: "b".into(), is_loop: false }], imported: false };
+        crate::wf_store::run_start(dir, key, &wf, "p1", sessions.iter().map(|s| s.to_string()).collect(), true).unwrap();
+        crate::wf_store::with_runs(dir, |runs| {
+            runs.iter_mut().filter(|r| r.key == key).for_each(|r| r.started_at = started_at);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    type Handoff = (FakeHost, Control<FakeHost>, Result<(), ApiError>);
+
+    /// s1이 바쁜 s2에게 `--wait`로 넘긴다. 두 번째 상태 확인 때 `change`를 적용하고 s2가 쉬게 만든다.
+    fn handoff_after_waiting(in_run: bool, change: impl FnOnce(&std::path::Path) + Send + 'static) -> Handoff {
+        let d = tempfile::tempdir().unwrap();
+        if in_run {
+            save_run(d.path(), "g:g1", ["s1", "s2"], 10);
+        }
+        let host = FakeHost::with(&[("s1", Fake::codex(IDLE_SCREEN)), ("s2", Fake::codex(WORKING_SCREEN))]);
+        let dir = d.path().to_path_buf();
+        {
+            let mut inner = host.0.lock().unwrap();
+            inner.data_dir = Some(dir.clone());
+            inner.on_activity = Some((2, Box::new(move |sessions| {
+                change(&dir);
+                sessions.get_mut("s2").unwrap().screen = IDLE_SCREEN.into();
+            })));
+        }
+        let c = control(&host);
+        let result = c.send_unlogged(Some("s1"), "s2", "다음 단계", Some(5));
+        (host, c, result)
+    }
+
+    fn assert_refused_before_writing((host, c, result): Handoff, want: u16) {
+        let err = result.unwrap_err();
+        assert_eq!((err.status, err.pasted), (want, false), "{}", err.message);
+        assert!(host.writes().is_empty());
+        assert!(host.0.lock().unwrap().logs.is_empty());
+        assert_eq!(c.queue_add("s2", "다음").unwrap().held, None, "남은 글 표시가 생기지 않는다");
+    }
+
+    #[test]
+    fn a_handoff_is_refused_when_the_callers_run_is_removed_while_waiting() {
+        let done = handoff_after_waiting(true, |d| {
+            crate::wf_store::run_remove(d, "g:g1").unwrap();
+        });
+        assert_refused_before_writing(done, 409);
+    }
+
+    #[test]
+    fn a_handoff_is_refused_when_the_callers_run_is_restarted_while_waiting() {
+        let done = handoff_after_waiting(true, |d| {
+            crate::wf_store::run_remove(d, "g:g1").unwrap();
+            save_run(d, "g:g1", ["s1", "s2"], 20);
+        });
+        assert_refused_before_writing(done, 409);
+    }
+
+    /// 처음 속한 Run이 달라진 것은 새 Run에 대상이 없어도 "바뀌었다"(409)로 알린다.
+    #[test]
+    fn a_changed_run_is_reported_as_changed_even_if_the_new_one_excludes_the_recipient() {
+        assert_refused_before_writing(handoff_after_waiting(true, |d| save_run(d, "g:g2", ["s1", "s9"], 20)), 409);
+    }
+
+    #[test]
+    fn a_handoff_is_refused_when_the_recipient_moves_to_a_newer_run_while_waiting() {
+        assert_refused_before_writing(handoff_after_waiting(true, |d| save_run(d, "g:g2", ["s2", "s9"], 20)), 403);
+    }
+
+    #[test]
+    fn a_caller_that_joins_a_run_while_waiting_gets_that_runs_restriction() {
+        assert_refused_before_writing(handoff_after_waiting(false, |d| save_run(d, "g:g1", ["s1", "s9"], 20)), 403);
+        let (host, _c, result) = handoff_after_waiting(false, |d| save_run(d, "g:g1", ["s1", "s2"], 20));
+        result.unwrap();
+        assert_eq!(host.writes().len(), 2);
+    }
+
+    #[test]
+    fn a_handoff_with_an_unchanged_scope_is_sent_after_waiting() {
+        for in_run in [true, false] {
+            let (host, _c, result) = handoff_after_waiting(in_run, |_| {});
+            result.unwrap();
+            assert!(host.writes().iter().all(|(id, _)| id == "s2"), "{:?}", host.writes());
+            assert_eq!(host.writes().len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_handoff_by_kind_name_keeps_the_recipient_it_checked() {
+        let d = tempfile::tempdir().unwrap();
+        let stopped = Fake { running: false, ..Fake::codex(IDLE_SCREEN) };
+        let host = FakeHost::with(&[("s1", Fake::codex(IDLE_SCREEN)), ("s2", Fake::codex(IDLE_SCREEN)), ("s3", stopped)]);
+        {
+            let mut inner = host.0.lock().unwrap();
+            inner.data_dir = Some(d.path().to_path_buf());
+            // 대상을 정한 뒤 s2가 꺼지고 s3가 켜진다.
+            inner.on_rows = Some((2, Box::new(|sessions| {
+                sessions.get_mut("s2").unwrap().running = false;
+                sessions.get_mut("s3").unwrap().running = true;
+            })));
+        }
+        let result = control(&host).send_unlogged(Some("s1"), "codex", "다음 단계", None);
+        assert_eq!(result.unwrap_err().status, 409);
+        assert!(host.writes().is_empty(), "검사하지 않은 세션에는 쓰지 않는다: {:?}", host.writes());
+    }
+
+    #[test]
+    fn a_gated_send_refused_by_the_gate_writes_and_records_nothing() {
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
+        let c = control(&host);
+        let result = c.send_gated("s2", "지시", &|| Err(ApiError::new(409, "바뀜")));
+        assert_refused_before_writing((host, c, result), 409);
+    }
+
+    #[test]
+    fn a_gated_send_that_passes_goes_to_the_exact_session() {
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN)), ("s3", Fake::codex(IDLE_SCREEN))]);
+        control(&host).send_gated("s3", "지시", &|| Ok(())).unwrap();
+        assert_eq!(host.writes().len(), 2);
+        assert!(host.writes().iter().all(|(id, _)| id == "s3"));
     }
 
     #[test]

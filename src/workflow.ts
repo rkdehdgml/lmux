@@ -343,7 +343,7 @@ export function graphLayout(w: Workflow): GraphLayout {
 }
 
 // ── 편집기 ──
-/** 편집 칸 크기에 맞춘 배율(스크롤 없이 모두 보이게). 0.35~1. */
+/** 편집 칸 크기에 맞춘 배율(스크롤 없이 모두 보이게). 0.1~1. */
 export function fitScale(boxW: number, boxH: number, nodes: Pick<WfNode, "x" | "y">[]): number {
   if (!nodes.length) return 1;
   const mx = Math.max(...nodes.map((n) => n.x)) + NODE_W + 30;

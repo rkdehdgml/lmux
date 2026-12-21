@@ -1,5 +1,5 @@
 //! 워크플로 제어: `lmuxctl step`·`guide`·`lessons`의 서버 쪽 규칙.
-//! 호출 세션(`X-Lmux-Session`)이 속한 묶음의 Run, 없으면 그 세션 단독 Run만 대상이다(다른 묶음·프로젝트를 고르는 인자는 없다).
+//! 대상은 호출 세션(`X-Lmux-Session`)이 구성원(`sessions`)인 Run 중 가장 최근에 시작한 것이고, 없을 때만 묶음·단독 키로 찾는다(`workflow::run_index`). 다른 묶음·프로젝트를 고르는 인자는 없다.
 //! 노트 원문·지시문 본문은 응답 문구와 로그에 쓰지 않는다(`log_send` 경로를 거치지 않는다).
 
 use super::api::ApiError;
@@ -9,6 +9,27 @@ use crate::{vault, wf_store};
 use std::path::PathBuf;
 
 const NOT_MEMBER: &str = "이 세션은 이 워크플로를 시작할 때의 구성원이 아니에요";
+
+/// 같은 Run인지 구별하는 값(같은 키로 다시 시작하면 시작 시각이 다르다).
+#[derive(Debug, PartialEq)]
+pub(super) struct RunIdentity {
+    key: String,
+    started_at: u64,
+    workflow_id: String,
+}
+
+/// 호출 세션이 속한 Run. `None`이면 워크플로 제한이 없다.
+pub(super) type HandoffScope = Option<RunIdentity>;
+
+struct HandoffView {
+    scope: HandoffScope,
+    allowed: bool,
+    target_present: bool,
+}
+
+fn outside_run() -> ApiError {
+    ApiError::new(403, "이 워크플로의 구성원이 아닌 세션에는 handoff할 수 없어요. `context`가 알려 준 세션 id로 넘기세요")
+}
 
 impl<H: Host> Control<H> {
     fn wf_dir(&self) -> Result<PathBuf, ApiError> {
@@ -30,24 +51,50 @@ impl<H: Host> Control<H> {
         Ok(run_index(&runs, row.group.as_deref(), &row.id).map(|i| runs[i].clone()))
     }
 
-    /// handoff 검사: 호출 세션이 어떤 Run의 구성원이면 대상은 같은 Run 구성원이어야 한다(다른 Run의 같은 번호 세션으로 오발송 방지).
-    /// 호출 세션이 워크플로 구성원이 아니면 제한하지 않는다.
-    pub(super) fn wf_check_handoff(&self, caller: Option<&str>, target_id: &str) -> Result<(), ApiError> {
-        let (Some(c), Some(dir)) = (caller, self.host.data_dir()) else { return Ok(()) };
-        let Ok(row) = self.wf_caller(Some(c)) else { return Ok(()) };
+    /// 호출 세션의 범위와 대상 상태. 세션 목록과 Run 목록을 한 번씩만 읽어 같은 모습에서 본다.
+    fn wf_handoff_view(&self, caller: Option<&str>, target_id: &str) -> Result<HandoffView, ApiError> {
+        let rows = self.host.rows();
+        let target = rows.iter().find(|r| r.id == target_id);
+        let free = HandoffView { scope: None, allowed: true, target_present: target.is_some() };
+        let (Some(c), Some(dir)) = (caller, self.host.data_dir()) else { return Ok(free) };
+        let Some(row) = rows.iter().find(|r| r.id == c) else { return Ok(free) };
         let runs = wf_store::run_list(&dir, |_| true, false).map_err(|m| ApiError::new(500, m))?;
-        let Some(i) = run_index(&runs, row.group.as_deref(), &row.id) else { return Ok(()) };
-        if !runs[i].sessions.contains(&row.id) {
-            return Ok(());
+        let Some(i) = run_index(&runs, row.group.as_deref(), &row.id) else { return Ok(free) };
+        let run = &runs[i];
+        if !run.sessions.contains(&row.id) {
+            return Ok(free);
         }
         // 대상도 같은 Run 구성원이어야 하고, 대상의 `context`가 해석하는 Run(여러 Run에 겹치면 최신)도 이 Run이어야 한다.
-        let target_group = self.host.rows().into_iter().find(|r| r.id == target_id).and_then(|r| r.group);
-        let same = runs[i].sessions.iter().any(|s| s == target_id) && run_index(&runs, target_group.as_deref(), target_id) == Some(i);
-        if same {
-            Ok(())
-        } else {
-            Err(ApiError::new(403, "이 워크플로의 구성원이 아닌 세션에는 handoff할 수 없어요. `context`가 알려 준 세션 id로 넘기세요"))
+        let target_group = target.and_then(|r| r.group.as_deref());
+        let allowed = run.sessions.iter().any(|s| s == target_id) && run_index(&runs, target_group, target_id) == Some(i);
+        let scope = Some(RunIdentity { key: run.key.clone(), started_at: run.started_at, workflow_id: run.workflow.id.clone() });
+        Ok(HandoffView { scope, allowed, ..free })
+    }
+
+    /// handoff 검사: 호출 세션이 어떤 Run의 구성원이면 대상은 같은 Run 구성원이어야 한다(다른 Run의 같은 번호 세션으로 오발송 방지).
+    /// 호출 세션이 워크플로 구성원이 아니면 제한하지 않는다. 통과하면 호출 세션의 지금 범위를 돌려준다.
+    pub(super) fn wf_check_handoff(&self, caller: Option<&str>, target_id: &str) -> Result<HandoffScope, ApiError> {
+        let view = self.wf_handoff_view(caller, target_id)?;
+        if !view.allowed {
+            return Err(outside_run());
         }
+        Ok(view.scope)
+    }
+
+    /// 기다린 뒤 다시 확인한다. 처음에 속했던 Run이 사라졌거나 달라졌으면(대상 조건보다 먼저) 409,
+    /// 대상이 없어졌으면 409, 지금 범위의 대상 제한을 어기면 403.
+    pub(super) fn wf_recheck_handoff(&self, caller: Option<&str>, target_id: &str, initial: &HandoffScope) -> Result<(), ApiError> {
+        let view = self.wf_handoff_view(caller, target_id)?;
+        if initial.is_some() && view.scope != *initial {
+            return Err(ApiError::new(409, "기다리는 동안 워크플로가 바뀌어 보내지 않았어요. `context`를 다시 확인하세요"));
+        }
+        if !view.target_present {
+            return Err(ApiError::new(409, "기다리는 동안 대상 세션이 없어져 보내지 않았어요"));
+        }
+        if !view.allowed {
+            return Err(outside_run());
+        }
+        Ok(())
     }
 
     pub(super) fn wf_step(&self, caller: Option<&str>, no: usize, done: bool) -> Result<serde_json::Value, ApiError> {
@@ -205,6 +252,18 @@ mod tests {
     }
 
     #[test]
+    fn the_guide_tells_workflow_members_to_hand_off_by_session_id() {
+        let (_d, host) = setup(true);
+        let c = control(&host);
+        let hint = "lmuxctl handoff <세션 id> -";
+        let member = c.wf_guide(Some("s1")).unwrap();
+        assert!(member.contains(hint) && member.contains("lmuxctl context"), "{member}");
+        for outside in [c.wf_guide(Some("s3")).unwrap(), c.wf_guide(None).unwrap()] {
+            assert!(!outside.contains(hint) && outside.contains("lmuxctl handoff <codex|claude> -"), "{outside}");
+        }
+    }
+
+    #[test]
     fn context_is_for_start_members_only_and_follows_progress() {
         let (_d, host) = setup(true);
         let c = control(&host);
@@ -269,5 +328,32 @@ mod tests {
         assert_eq!(c.wf_check_handoff(Some("s5"), "s2").unwrap_err().status, 403);
         assert_eq!(c.wf_check_handoff(Some("s1"), "s6").unwrap_err().status, 403);
         assert!(c.wf_check_handoff(None, "s6").is_ok(), "호출 세션이 없으면(홈 전송) 검사하지 않는다");
+    }
+
+    /// s2가 두 Run(A: s1·s2, B: s2·s9)에 겹치면 최근 Run B가 유효하다. 보내는 쪽과 받는 쪽의 유효 Run이 같아야 handoff된다.
+    #[test]
+    fn handoff_requires_the_same_effective_run_for_sender_and_recipient() {
+        let (d, host) = setup(true);
+        let wf = wf_store::workflow_list(d.path()).unwrap().remove(0);
+        wf_store::run_start(d.path(), "g:b", &wf, "p1", vec!["s2".into(), "s9".into()], true).unwrap();
+        host.0.lock().unwrap().sessions.insert("s9".into(), Fake::codex(IDLE_SCREEN));
+        // 시작 시각을 고정하고 B를 앞에 둔다(저장 순서가 아니라 started_at으로 골라야 한다).
+        wf_store::with_runs(d.path(), |runs| {
+            for r in runs.iter_mut() {
+                r.started_at = if r.key == "g:b" { 20 } else { 10 };
+            }
+            runs.sort_by_key(|r| std::cmp::Reverse(r.started_at));
+            Ok(())
+        })
+        .unwrap();
+        let runs = wf_store::run_list(d.path(), |_| true, false).unwrap();
+        let effective = |id: &str| run_index(&runs, Some("g1"), id).map(|i| runs[i].key.as_str());
+        assert_eq!((effective("s1"), effective("s2"), effective("s9")), (Some("g:g1"), Some("g:b"), Some("g:b")));
+
+        let c = control(&host);
+        assert_eq!(c.wf_check_handoff(Some("s1"), "s2").unwrap_err().status, 403);
+        assert!(c.wf_check_handoff(Some("s9"), "s2").is_ok());
+        assert_eq!(c.wf_check_handoff(Some("s2"), "s1").unwrap_err().status, 403);
+        assert_eq!(c.wf_check_handoff(Some("s1"), "s3").unwrap_err().status, 403, "s3은 어느 Run의 구성원도 아니다");
     }
 }

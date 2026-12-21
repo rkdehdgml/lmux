@@ -158,7 +158,7 @@ fn rules_for(dir: &std::path::Path, run: &Run, project: Option<&str>) -> Vec<Str
         .unwrap_or_default()
 }
 
-/// 시작 지시문(첫 지시로 넘긴다). 길이는 `MAX_BRIEF` 이하.
+/// 시작 지시문(`workflow::brief`)을 돌려준다. 길이는 `MAX_BRIEF` 이하. 첫 지시 전달은 폐지해(D142) 지금 화면은 부르지 않는다.
 #[tauri::command(async)]
 pub fn run_brief(dir: State<'_, WfDir>, workspace: Shared<'_>, key: String) -> Result<String, String> {
     let run = wf_store::find_run(&dir.0, &key)?.ok_or("진행 중인 워크플로를 찾을 수 없어요")?;
