@@ -271,3 +271,52 @@
 - 바뀐 파일(주요): `control/delegate.rs`(새)·`app_api.rs`·`api.rs`·`server.rs`·`host.rs`, `stall.rs`(새), `codex_switch.rs`(새), `claude_switch.rs`·`acct_switch.rs`·`rates.rs`·`account.rs`·`store.rs`·`events.rs`·`lib.rs`·`mobile.rs`, `src/NextQueue`·`AttentionList`·`CodexSwitch`·`QuickSwitch`(새), `keys.ts`·`SetKeys.tsx`·`SetNotify.tsx`·`ClaudeSwitch.tsx`·`App.tsx`, 시험·SKILL.md 두 벌.
 - 검증: `cargo test --lib` 545 통과, `cargo test --bin lmuxctl` 24, clippy `-D warnings` 0(기존 5건도 정리), tsc 0, vitest 35파일 245. Codex 교차검증은 트랙별 2~3라운드(`docs/reviews/v0.2.0.md`).
 - 남은 문제: 실제 두 계정 전환·자동 전환·단축키 전달(WebView2)은 재설치 후 사용자 확인 필요.
+
+## v0.2.2 (2026-12-17, 커밋 안 함)
+- 한 일:
+  1. 계정 전환·세션 계정 오류 전수 수정(D125·D126, `docs/reviews/account-session-audit.md`), 읽은 결과의 `[lmux] … 작업이 끝났어요` 회신 생략.
+  2. 설치기에서 스킬 설치 훅 제거(D127): `tauri.conf.json` resources·installerHooks 삭제, `installer/hooks.nsh` 삭제. 스킬은 첫 실행 모달로만 안내.
+  3. WSL 세션 worktree(D128): WSL git으로 만들고 `.git`을 상대 경로로 바꿔 Windows git과 공유, 잠금으로 prune 보호. 삭제는 pane을 먼저 닫고 시작 잠금과 동기화, 남의 잠금·변경(무시 파일 포함)이 있으면 지우지 않음.
+  4. 새 세션 창에서 묶음 지정(D129), 사이드바 트리(접기 표시·묶음 안내선·에이전트 표시, D130).
+  5. 버전 0.2.2.
+- 바뀐 파일(주요): `session_worktree.rs`·`workspace.rs`·`lib.rs`·`control/host.rs`, `acct_switch.rs`·`session_profile.rs`·`claude_switch.rs`·`store.rs`·`wsl_tmux.rs`·`control/delegate.rs`·`app_api.rs`, `src/NewSession.tsx`·`App.tsx`·`Sidebar.tsx`·`icons.tsx`·`styles.css`, 시험(`NewSessionGroup.test.tsx` 새), e2e `scripts/e2e/account-fix.sh`·`wsl-worktree.sh`(새).
+- 검증: `cargo test --lib` 564(WSL worktree 실제 실행 포함), `--bin lmuxctl` 24, clippy 0, tsc 0, vitest 255. 격리 앱 e2e: `wsl-worktree.sh` 12/12, `account-fix.sh` 22/22. Codex 5라운드, 최종 높음·중간 0(`docs/reviews/stage2.md`).
+- 남은 문제: WSL worktree는 배포판에 git 필요. Windows `git worktree list`에 WSL 작업 폴더가 "locked"로 보임(의도). 사이드바 호버 카드·안 읽은 완료 표시·고정 구역은 범위 밖. vitest `SetSkills` 1건이 전체 실행 중 한 번 실패, 이후 6회 재현 안 됨(관찰 중).
+
+## 사이드바 A안·새 기능·사용량 취합 (2026-12-17, 커밋 안 함)
+- 한 일: 사이드바 트리를 A안(묶음에만 왼쪽 막대+옅은 바탕)으로(D131), 고정 구역·안 읽은 완료·정보 카드(D132), 사용량 머리줄에 세션별 계정(프로필)도 모으고 Claude를 Codex 앞에(D133), 복사된 대화 기록 중복 집계 제거.
+- 바뀐 파일: `src/Sidebar.tsx`, `src/Sidebar.test.tsx`, `src/styles.css`, `src/icons.tsx`, `src/App.tsx`, `src-tauri/src/account.rs`, `src-tauri/src/usage.rs`, `src-tauri/src/lib.rs`, `docs/mockups/Sidebar-tree.html`, `docs/decisions.md`, `docs/reviews/sidebar-usage*.md`.
+- 검증: vitest 258, cargo test --lib·lmuxctl, clippy, 격리 앱 화면 캡처, Codex 3회(높음·중간 0).
+- 남은 문제: 카드의 "마지막 출력 줄"·브랜치 이름은 뺐음, 프로필→기본으로 되돌린 대화의 토큰 귀속(D133).
+
+## 세션 계정 고정 수정 (2026-12-18, 커밋 안 함)
+- 계기: WSL 세션 일부를 gmail 계정으로 돌리고 있었는데 모두 기본 계정(klic)으로 돌아감(사용자 신고). 원인: 고른 계정이 그 순간 기본 로그인과 같으면 지정 없음으로 저장돼 기본 로그인을 따라감(`account_change`). `docs/reviews/session-account-reset.md`.
+- 한 일: D134(고정 의미·기록 이동·자가 복구·원자적 복사), D135(계정 전환 칸 세션 수), D136(변경 기록 `diag/account-changes.log`).
+- 바뀐 파일: `src-tauri/src/lib.rs`, `claude_switch.rs`, `session_profile.rs`, `workspace.rs`, `src/sessionAccounts.ts`, `EditSession.tsx`, `AccountRestart.tsx`, `NewSession.tsx`, `Sidebar.tsx`, `ClaudeSwitch.tsx`, `App.tsx`, `api.ts`, 시험(`SessionAccounts.test.tsx`, `ClaudeSwitch.test.tsx`), `scripts/e2e/account-fix.sh`(P 단계), `docs/reviews/session-account-*.md`.
+- 검증: 아래 "최종 검증" 줄, Codex 10회(높음·중간 0) `docs/reviews/session-account-fix-verify.md`.
+- 남은 문제: 실제 두 계정으로 기본 로그인을 바꿨을 때 고정 세션이 같은 대화로 이어지는지는 사람 확인 필요. 지금 WSL 세션 4개는 지정이 없으므로 gmail로 쓸 세션은 재설치 뒤 세션 수정 창에서 다시 골라야 함.
+- 최종 검증(12-18 10:07): tsc 0, vitest 260, `cargo test --lib` 568(무시 12), `--bin lmuxctl` 24, clippy 경고 0, 격리 e2e `account-fix.sh` 25 PASS·`wsl-worktree.sh` 12 PASS, 설치 파일 `Lmux_0.2.2_x64-setup.exe` 다시 만듦.
+
+## 워크플로·홈·옵시디언 (2026-12-21, 커밋 안 함)
+- 계기: AI 업무 OS 아이디어를 Lmux 확장으로 결정(D137), 화면 위치는 사용자 지시로 변경(D138).
+- 한 일: 노드 그래프 워크플로(되돌림 연결·최대 회차·조합별 세션 1개/묶음 2~4/5+ 차단), 홈의 진행·워크플로·옵시디언 메뉴와 편집 모달, 설정은 사용/미사용 토글만, `lmuxctl step|guide|lessons|handoff`, 세션 모델·읽기 전용 지정(claude `--model`, codex `-m`·`-s read-only`), 옵시디언 보관함 읽기 전용 보기와 실수 규칙 승인(내용 해시), 실수 기록 Obsidian 폴더(프로젝트별).
+- 바뀐 파일(주요): `src-tauri/src/{workflow,wf_store,vault,wf_cmd}.rs`, `control/wf_api.rs`, `agent.rs`, `store.rs`, `workspace.rs`, `lib.rs`, `bin/lmuxctl.rs`, `skills/lmux-cli/SKILL.md`, `src/{HomeView,HomeWorkflows,WorkflowEditor,WorkflowGraph,SetWorkflow,SetObsidian,workflow,workflowLaunch,obsidianMd}.ts(x)`, `NewSession.tsx`, `App.tsx`, `Sidebar.tsx`, `api.ts`, 문서(`docs/spec.md:39`·`CLAUDE.md:6` 문구, D137·D138, 설계·계약).
+- 검증: tsc 0, vitest 317, `cargo test --lib` 627(무시 12), `--bin lmuxctl` 29, clippy 0. 격리 앱(별도 식별자·데이터 폴더) 실행으로 명령 동작·경로 탈출 거절·홈 화면 확인. Codex 교차검증 5라운드(`docs/reviews/workflow-r1~r5.md`): 1차 높음 7·중간 11 → 5차 높음 1(수정, 재검토 전)·중간 0.
+- 남은 문제(알려진 한계): ① 손상 복구 뒤 새 세션을 만들면 존재하지 않는 세션의 진행 기록이 정리됨(H10) ② 전송 직후 같은 세션이 재시작되는 경합에서 handoff가 다음 실행 화면을 읽을 수 있음(M7-R4) ③ 프로젝트 이름 변경 후 다른 프로젝트가 옛 이름을 쓰면 규칙이 넘어갈 수 있음(H4-R2) ④ 보관함 경로 검사 후 읽기 사이 경합(H5, 단일 사용자 PC라 수용) ⑤ 실제 에이전트 시작 실패는 자동 판별 안 함(홈 카드 "진행 기록 지우기") ⑥ 실제 Claude·Codex로 워크플로 한 바퀴를 돌린 시험·다크/라이트/핑크 테마 모양·화면 레이아웃은 사람 확인 필요 ⑦ 설치본 아님: 미리보기 `D:\dev\lmux-preview\`.
+
+## 워크플로 추가 기능 (2026-12-21, 커밋 안 함)
+- 한 일: 노드 모델·스킬·계정 select(PC 실물 목록), 입력점 연결, 워크플로 JSON 내보내기·가져오기. D139.
+- 검증: tsc 0, vitest 328, cargo lib 632·lmuxctl 29, clippy 깨끗. Codex 6차(높음2·중간9)→수정→7차(높음0·중간4)→수정. **7차 수정분은 Codex 재검토 없이 시험만 통과.**
+- 못 한 것: 새 빌드 실제 실행 확인(첫 미리보기가 켜져 있어 단일 실행 제한에 걸림), `agent_options` 명령의 앱 안 실호출, 편집기 드래그·미리보기 화면 실물 확인. 5차 H11 수정은 Codex 재검토 없음.
+
+## 버전 0.3.0 (2026-12-21, 커밋 안 함)
+워크플로·홈·옵시디언 편집 기능 묶음을 0.2.2 → **0.3.0**으로 올림(사용자 지시). 바꾼 곳: package.json, package-lock.json, src-tauri/Cargo.toml, Cargo.lock. tauri.conf.json은 package.json을 따른다. 설치 파일은 아직 만들지 않음(사용자 확인 뒤 최종본으로).
+
+## 지침서(.md)·터미널 요청 입력 (2026-12-21, 커밋 안 함)
+D141. 바뀐 파일: src/workflow.ts, workflowLaunch.ts, WorkflowEditor.tsx, NewSession.tsx, workflowJson.ts, WorkflowShareDialogs.tsx, api.ts, src-tauri/src/workflow.rs·wf_store.rs·control/wf_api.rs, 시험. 미리보기 폴더 정리(1.8GB 삭제) 뒤 새로 빌드. 실제 에이전트가 대기 문구·handoff 규칙을 따르는지는 실기 미확인.
+
+
+## 워크플로 전달 방식 교체·연결선 (2026-12-21, 커밋 안 함)
+- 한 일: D142. 첫 지시 폐지, 시스템 지침 주입(`agent.rs`·`workspace.rs`·`store.rs`), `lmuxctl context`(`workflow.rs` `context_text`·`control/wf_api.rs`·`bin/lmuxctl.rs`), 홈 `wf_send`·`run_confirm`(`control/host.rs`·`wf_cmd.rs`·`HomeView.tsx`), NewSession 세션 이름만, 연결선(`edgeRoute.ts`·`WorkflowEditor.tsx`), `skills/lmux-cli/SKILL.md`.
+- 검증: tsc 0, vitest 46파일 363, cargo lib 656(무시 12), lmuxctl 29, clippy 깨끗. Codex 20차 통과.
+- 남은 문제: 실제 Claude·Codex가 규칙대로 `context`·`handoff`를 쓰는지, Windows cmd·Git Bash에서 호출문 동작, 연결선 화면 확인은 미리보기에서 사용자 확인 필요.

@@ -1,6 +1,6 @@
 //! 저장한 기록으로 세션을 어떻게 띄울지 정한다.
 
-use crate::agent::{Agent, command_line, resume_line};
+use crate::agent::{Agent, command_line_with, resume_line_with};
 use crate::hooks;
 use crate::session_worktree;
 use crate::shell;
@@ -18,6 +18,8 @@ pub struct Launch {
     pub cwd: String,
     /// 셸이 뜬 뒤 입력할 명령 줄.
     pub startup: Option<String>,
+    /// `startup`이 이어받는 대화 ID(이어받지 않으면 None).
+    pub resume: Option<String>,
     /// WSL 세션을 tmux pane에 매다는 계획. tmux·socat이 없으면 쓰지 않고 예전 방식(`startup`)으로 띄운다.
     pub tmux: Option<TmuxPlan>,
 }
@@ -51,12 +53,8 @@ pub struct TmuxCleanup {
 }
 
 impl TmuxCleanup {
-    /// pane을 닫고 중계 소켓을 지운다. 그 세션의 마지막 pane이면 tmux 세션도 함께 사라진다.
-    pub fn run(self) {
-        let _ = self.run_checked();
-    }
-
-    /// `run`과 같지만 실패를 알려 준다(계정 전환처럼 옛 프로세스가 남으면 안 되는 곳).
+    /// pane을 닫고 중계 소켓을 지운다. 그 세션의 마지막 pane이면 tmux 세션도 함께 사라진다. 실패를 알려 준다
+    /// (계정 전환·작업 폴더 삭제처럼 옛 프로세스가 남으면 안 되는 곳).
     pub fn run_checked(self) -> Result<(), String> {
         wsl_tmux::remove_pane(&self.distro, &self.pane_id, &self.sock, &self.owner)
     }
@@ -67,11 +65,26 @@ pub struct WorktreeCleanup {
     repo: PathBuf,
     dir: PathBuf,
     session_id: String,
+    shell: String,
 }
 
 impl WorktreeCleanup {
     pub fn run(self) -> bool {
-        session_worktree::remove_if_clean(&self.repo, &self.dir, &self.session_id)
+        session_worktree::remove_if_clean(&self.repo, &self.dir, &self.session_id, &self.shell)
+    }
+}
+
+/// 세션을 지운 뒤 정리: tmux pane을 **먼저** 닫고, 모두 닫혔을 때만 작업 폴더를 지운다.
+/// pane 안의 에이전트가 살아 있으면 확인(깨끗함)과 삭제 사이에 파일을 쓸 수 있어서다(닫지 못하면 폴더를 남긴다).
+pub fn close_then_clean(panes: Vec<TmuxCleanup>, cleanups: Vec<WorktreeCleanup>) {
+    let mut closed = true;
+    for pane in panes {
+        closed &= pane.run_checked().is_ok();
+    }
+    if closed {
+        for cleanup in cleanups {
+            cleanup.run();
+        }
     }
 }
 
@@ -82,6 +95,8 @@ pub struct Workspace {
     prompts: HashMap<String, String>,
     /// 훅 설정 파일을 보관하는 디렉터리.
     pub hooks_dir: PathBuf,
+    /// 워크플로 규칙(시스템 지침) 파일 폴더. 앱 데이터 폴더 안이라 프로젝트 폴더를 건드리지 않는다. 다시 시작해도 남는다.
+    rules_dir: PathBuf,
     /// 세션별 훅 토큰. HookServer에 등록된 것과 일치해야 한다.
     tokens: HashMap<String, String>,
     /// 훅 토큰을 만드는 이 데이터 폴더의 비밀값. 앱을 다시 켜도 같아서 토큰도 같다(살아 있는 claude가 쥔 옛 설정이 계속 통한다).
@@ -92,7 +107,9 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn open(dir: &Path) -> Workspace {
-        let (store, warning) = Store::open(dir);
+        let (mut store, warning) = Store::open(dir);
+        // 손상 복구로 카운터가 되돌아가도 옛 Run 키와 새 id가 겹치지 않게 한다.
+        store.raise_next_id(crate::wf_store::max_run_id(dir).saturating_add(1));
         let hooks_dir = dir.join("hooks");
         // 데이터 잠금을 가진 인스턴스만 이전 실행의 설정 파일을 정리한다.
         // 잠금을 갖지 못하면 다른 인스턴스의 훅 파일을 건드리지 않는다.
@@ -104,6 +121,7 @@ impl Workspace {
             warning,
             prompts: HashMap::new(),
             hooks_dir,
+            rules_dir: dir.join("wf-rules"),
             tokens: HashMap::new(),
             hook_secret: load_hook_secret(dir),
             instance: instance_id(dir),
@@ -142,10 +160,6 @@ impl Workspace {
             .find(|p| p.id == project_id)
             .filter(|p| p.worktree)
             .map(|p| PathBuf::from(&p.path));
-        // Windows Git이 만든 worktree의 .git 파일은 Windows 경로를 가리켜 WSL의 Git이 열지 못한다.
-        if worktree_repo.is_some() && shell_id.starts_with("wsl:") {
-            return Err("WSL 셸에서는 worktree 방식을 쓸 수 없어요. 다른 셸을 고르거나 프로젝트의 worktree 방식을 꺼 주세요".into());
-        }
         let session = self
             .store
             .add_session(project_id, name, shell_id, agent, custom_command)?;
@@ -153,6 +167,44 @@ impl Workspace {
             self.prompts.insert(session.id.clone(), prompt.into());
         }
         Ok((session, worktree_repo))
+    }
+
+    /// 워크플로 세션의 규칙(시스템 지침)을 저장한다. 빈 규칙이면 아무것도 하지 않는다. 시작 때마다 이 파일을 다시 읽어 전달한다.
+    pub fn set_rules(&mut self, session_id: &str, rules: &str) -> Result<(), String> {
+        let rules = crate::agent::check_rules(rules)?;
+        if rules.is_empty() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&self.rules_dir).map_err(|e| format!("규칙 폴더를 만들지 못했어요: {e}"))?;
+        std::fs::write(self.rules_file(session_id), rules).map_err(|e| format!("규칙 파일을 쓰지 못했어요: {e}"))?;
+        // "규칙 필요" 표시는 세션 저장 상태에 둔다: 규칙 폴더째 사라져도 남아, 규칙 파일을 못 읽으면 지침 없이 에이전트를 띄우지 않는다.
+        self.store.set_session_rules_needed(session_id, true)
+    }
+
+    fn rules_file(&self, session_id: &str) -> PathBuf {
+        self.rules_dir.join(format!("{session_id}.md"))
+    }
+
+    pub fn remove_rules(&self, session_id: &str) {
+        let _ = std::fs::remove_file(self.rules_file(session_id));
+    }
+
+    /// 시작 명령에 넣을 규칙: Claude는 파일 경로(WSL이면 WSL 경로), Codex는 본문. 규칙이 없으면 None.
+    fn rules_for_launch(&self, session_id: &str, agent: Agent, is_wsl: bool) -> Result<Option<String>, String> {
+        let file = self.rules_file(session_id);
+        let needed = self.store.state().sessions.iter().any(|s| s.id == session_id && s.rules_needed);
+        let text = std::fs::read_to_string(&file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        if needed && text.is_none() {
+            return Err("워크플로 규칙 파일을 찾지 못했어요. 세션을 다시 만드세요".into());
+        }
+        Ok(match agent {
+            Agent::Claude if text.is_some() => {
+                let win = file.to_string_lossy().into_owned();
+                Some(if is_wsl { windows_to_wsl_path(&win) } else { win })
+            }
+            Agent::Codex => text,
+            _ => None,
+        })
     }
 
     /// 3단계(잠금 안): `session_worktree::add`의 결과를 반영한다. 실패하면 세션과 첫 지시를 지우고,
@@ -175,9 +227,10 @@ impl Workspace {
                     let repo = repo.to_path_buf();
                     let dir = dir.clone();
                     let id = session.id.clone();
+                    let shell = session.shell.clone();
                     let _ = std::thread::Builder::new()
                         .spawn(move || {
-                            session_worktree::remove_if_clean(&repo, &dir, &id);
+                            session_worktree::remove_if_clean(&repo, &dir, &id, &shell);
                         });
                 })
         });
@@ -189,6 +242,7 @@ impl Workspace {
             Err(e) => {
                 let _ = self.store.remove_session(&session.id);
                 self.prompts.remove(&session.id);
+                self.remove_rules(&session.id);
                 Err(e)
             }
         }
@@ -210,7 +264,7 @@ impl Workspace {
         match repo {
             None => Ok(session),
             Some(repo) => {
-                let made = session_worktree::add(&repo, &session.id);
+                let made = session_worktree::add(&repo, &session.id, &session.shell);
                 self.finish_session(session, &repo, made)
             }
         }
@@ -247,18 +301,23 @@ impl Workspace {
             }
         });
         let kind = shell::kind(&session.shell)?;
+        let rules = self.rules_for_launch(id, session.agent, is_wsl)?;
         // 저장한 대화 ID가 있으면 이어받고, 없거나 쓸 수 없으면 새 대화로 시작한다.
         let resumed = session
             .agent_session
             .as_deref()
-            .and_then(|id| resume_line(kind, session.agent, id, settings_path.as_deref()));
+            .and_then(|id| resume_line_with(kind, session.agent, id, settings_path.as_deref(), &session.model, session.readonly, rules.as_deref()));
+        let resume = resumed.as_ref().and(session.agent_session.clone());
         let startup = resumed.or_else(|| {
-            command_line(
+            command_line_with(
                 kind,
                 session.agent,
                 &session.custom_command,
                 prompt,
                 settings_path.as_deref(),
+                &session.model,
+                session.readonly,
+                rules.as_deref(),
             )
         });
         let cwd = session
@@ -283,6 +342,7 @@ impl Workspace {
             shell: session.shell.clone(),
             cwd,
             startup,
+            resume,
             tmux,
         })
     }
@@ -335,6 +395,7 @@ impl Workspace {
             repo: PathBuf::from(&project.path),
             dir: PathBuf::from(dir),
             session_id: session_id.into(),
+            shell: session.shell.clone(),
         })
     }
 
@@ -382,6 +443,7 @@ impl Workspace {
     /// 세션·프로젝트 삭제 시 프롬프트와 훅 설정을 함께 지운다.
     pub fn forget(&mut self, id: &str) {
         self.prompts.remove(id);
+        self.remove_rules(id);
         self.remove_hook_settings(id);
     }
 }
@@ -447,6 +509,25 @@ fn load_hook_secret(dir: &Path) -> String {
 mod tests {
     use super::*;
     use crate::store;
+
+    #[test]
+    fn ids_skip_past_those_used_by_old_runs() {
+        let dir = std::env::temp_dir().join(format!("lmux-ws-{}-oldruns", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = r#"[{"key":"s:s7","workflowId":"w","workflow":{"id":"w","name":"n","env":"WSL","nodes":[]},"projectId":"p4","nodeState":{},"round":0,"hold":false,"lastReportAt":0,"startedAt":0,"lessonsOn":false,"sessions":["s7"]}]"#;
+        std::fs::write(dir.join("runs.json"), run).unwrap();
+        assert_eq!(crate::wf_store::max_run_id(&dir), 7);
+        let ws = Workspace::open(&dir);
+        assert!(ws.store.state().next_id >= 8);
+        std::fs::write(dir.join("runs.json"), "broken").unwrap();
+        assert_eq!(crate::wf_store::max_run_id(&dir), 0);
+        // 경계값(u64::MAX 근처)은 무시해 카운터가 넘치지 않는다.
+        std::fs::write(dir.join("runs.json"), run.replace("s7", "s18446744073709551615")).unwrap();
+        assert_eq!(crate::wf_store::max_run_id(&dir), 4); // 큰 값은 무시하고 projectId p4만 남는다
+        let ws = Workspace::open(&dir);
+        assert!(ws.store.state().next_id < 1_000_000_000);
+    }
 
     fn workspace(name: &str) -> (Workspace, String, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("lmux-ws-{}-{name}", std::process::id()));
@@ -699,14 +780,14 @@ mod tests {
     }
 
     #[test]
-    fn a_wsl_shell_cannot_use_a_windows_git_worktree() {
-        // Windows Git이 만든 worktree의 .git 파일은 Windows 경로를 가리켜 WSL의 Git이 열지 못한다.
+    fn a_wsl_shell_that_cannot_run_git_leaves_nothing_behind() {
+        // 없는 배포판: WSL git을 부르지 못하면 세션·폴더를 남기지 않는다.
         let (mut ws, project, dir) = git_workspace("wsl", true);
         ws.store.set_project_worktree(&project, true).unwrap();
         let err = ws
-            .create_session(&project, "", "wsl:Ubuntu", Agent::None, "", "x")
+            .create_session(&project, "", "wsl:No-Such-Distro-lmux", Agent::None, "", "x")
             .unwrap_err();
-        assert!(err.contains("WSL"), "{err}");
+        assert!(err.contains("worktree") || err.contains("git"), "{err}");
         assert!(ws.store.state().sessions.is_empty(), "세션이 남으면 안 된다");
         assert!(!dir.join("repo.worktrees").exists(), "폴더도 만들지 않는다");
         let _ = std::fs::remove_dir_all(dir);
@@ -723,7 +804,7 @@ mod tests {
         let repo = todo.expect("worktree를 만들어야 한다");
         assert_eq!(session.worktree_path, None, "아직 폴더가 없다");
         // 2단계(잠금 밖): git. 3단계(잠금 안): 성공이면 기록, 실패면 세션을 지운다.
-        let made = session_worktree::add(&repo, &session.id);
+        let made = session_worktree::add(&repo, &session.id, &session.shell);
         let done = ws.finish_session(session.clone(), &repo, made).unwrap();
         assert!(done.worktree_path.is_some());
 
@@ -791,6 +872,41 @@ mod tests {
         // 모양이 이상한 ID는 새 대화로 되돌린다.
         ws.store.set_agent_session(&codex.id, "x;calc").unwrap();
         assert_eq!(ws.launch(&codex.id).unwrap().startup.as_deref(), Some("codex"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn workflow_rules_are_kept_in_the_data_folder_and_survive_restarts() {
+        let (mut ws, project, dir) = workspace("rules");
+        let claude = ws.create_session(&project, "c", "gitbash", Agent::Claude, "", "").unwrap();
+        let codex = ws.create_session(&project, "x", "gitbash", Agent::Codex, "", "").unwrap();
+        let plain = ws.create_session(&project, "p", "gitbash", Agent::Codex, "", "").unwrap();
+        ws.set_rules(&claude.id, "규칙 A\n둘째 줄").unwrap();
+        ws.set_rules(&codex.id, "규칙 B").unwrap();
+        ws.set_rules(&plain.id, "  ").unwrap(); // 빈 규칙은 파일을 만들지 않는다
+        assert!(ws.set_rules(&plain.id, "a\0b").is_err());
+        let file = dir.join("data").join("wf-rules").join(format!("{}.md", claude.id));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "규칙 A\n둘째 줄");
+        let c = ws.launch(&claude.id).unwrap().startup.unwrap();
+        assert!(c.starts_with("claude --append-system-prompt-file '") && c.contains(&format!("{}.md", claude.id)), "{c}");
+        assert!(!c.contains("규칙 A"), "Claude는 본문이 아니라 파일 경로만 받는다: {c}");
+        let x = ws.launch(&codex.id).unwrap().startup.unwrap();
+        assert_eq!(x, r#"codex -c 'developer_instructions="규칙 B"'"#);
+        assert_eq!(ws.launch(&plain.id).unwrap().startup.as_deref(), Some("codex"));
+        // 이어받아도 규칙을 다시 전달한다
+        ws.store.set_agent_session(&codex.id, "x-1").unwrap();
+        assert_eq!(ws.launch(&codex.id).unwrap().startup.unwrap(), r#"codex resume -c 'developer_instructions="규칙 B"' x-1"#);
+        // 규칙 필요 표시가 있는데 규칙 파일이 없으면 지침 없이 띄우지 않고 실패한다
+        std::fs::remove_file(dir.join("data").join("wf-rules").join(format!("{}.md", codex.id))).unwrap();
+        let Err(err) = ws.launch(&codex.id) else { panic!("규칙 없이 시작하면 안 된다") };
+        assert!(err.contains("워크플로 규칙 파일을 찾지 못했어요"), "{err}");
+        // 규칙 폴더째 사라져도 저장 상태의 표시가 남아 막는다
+        std::fs::remove_dir_all(dir.join("data").join("wf-rules")).unwrap();
+        assert!(ws.launch(&claude.id).is_err() && ws.launch(&codex.id).is_err());
+        assert!(ws.launch(&plain.id).is_ok(), "규칙을 지정하지 않은 세션은 그대로 시작");
+        // 세션을 잊으면 파일도 지운다
+        ws.forget(&claude.id);
+        assert!(!file.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

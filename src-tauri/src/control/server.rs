@@ -82,6 +82,16 @@ struct SendBody {
     /// 대상이 끝나면 호출한 세션에 알린다.
     #[serde(default)]
     notify: bool,
+    /// 참이면 지시 본문을 `control.log`에 남기지 않는다(`handoff`).
+    #[serde(default)]
+    nolog: bool,
+}
+
+#[derive(Deserialize)]
+struct StepBody {
+    no: usize,
+    #[serde(default)]
+    done: bool,
 }
 
 #[derive(Deserialize)]
@@ -230,7 +240,8 @@ fn route(request: &mut Request, guard: &Guard, api: &dyn ControlApi) -> (u16, St
                     Err(e) => error(e),
                 };
             }
-            match api.send(caller, id, &body.text, wait) {
+            let sent = if body.nolog { api.send_unlogged(caller, id, &body.text, wait) } else { api.send(caller, id, &body.text, wait) };
+            match sent {
                 Ok(()) => json(200, serde_json::json!({"ok": true})),
                 Err(e) => error(e),
             }
@@ -249,6 +260,31 @@ fn route(request: &mut Request, guard: &Guard, api: &dyn ControlApi) -> (u16, St
                 Err(e) => error(e),
             }
         }
+        (Method::Post, ["v1", "workflow", "step"] | ["workflow", "step"]) => {
+            let body = match read_body(request) {
+                Ok(b) => b,
+                Err(e) => return e,
+            };
+            let Ok(body) = serde_json::from_slice::<StepBody>(&body) else {
+                return bad("요청 형식이 맞지 않아요");
+            };
+            match api.workflow_step(caller, body.no, body.done) {
+                Ok(v) => json(200, v),
+                Err(e) => error(e),
+            }
+        }
+        (Method::Get, ["v1", "workflow", "guide"] | ["workflow", "guide"]) => match api.workflow_guide(caller) {
+            Ok(text) => json(200, serde_json::json!({"text": text})),
+            Err(e) => error(e),
+        },
+        (Method::Get, ["v1", "workflow", "context"] | ["workflow", "context"]) => match api.workflow_context(caller) {
+            Ok(text) => json(200, serde_json::json!({"text": text})),
+            Err(e) => error(e),
+        },
+        (Method::Get, ["v1", "workflow", "lessons"] | ["workflow", "lessons"]) => match api.workflow_lessons(caller) {
+            Ok(v) => json(200, v),
+            Err(e) => error(e),
+        },
         _ => json(404, serde_json::json!({"error": "없는 경로예요"})),
     }
 }
@@ -311,6 +347,10 @@ mod tests {
             }
             Ok(())
         }
+        fn send_unlogged(&self, _caller: Option<&str>, id: &str, text: &str, _wait: Option<u64>) -> Result<(), ApiError> {
+            self.calls.lock().unwrap().push(format!("unlogged {id} text={text}"));
+            Ok(())
+        }
         fn wait(&self, _caller: Option<&str>, id: &str, idle: u64, timeout: u64) -> Result<WaitResult, ApiError> {
             self.calls.lock().unwrap().push(format!("wait {id} idle={idle} timeout={timeout}"));
             Ok(WaitResult { ended: false, timed_out: false })
@@ -324,10 +364,40 @@ mod tests {
             };
             Ok(SpawnResult { info: info("s9"), prompt: prompt.map(|_| "first"), notify, warning })
         }
+        fn workflow_step(&self, caller: Option<&str>, no: usize, done: bool) -> Result<serde_json::Value, ApiError> {
+            self.calls.lock().unwrap().push(format!("step {no} done={done} caller={caller:?}"));
+            if caller.is_none() {
+                return Err(ApiError::new(400, "세션 안에서만"));
+            }
+            Ok(serde_json::json!({"ok": true, "message": "기록"}))
+        }
+        fn workflow_guide(&self, caller: Option<&str>) -> Result<String, ApiError> {
+            self.calls.lock().unwrap().push(format!("guide caller={caller:?}"));
+            Ok("안내".into())
+        }
+        fn workflow_context(&self, caller: Option<&str>) -> Result<String, ApiError> {
+            self.calls.lock().unwrap().push(format!("context caller={caller:?}"));
+            Ok("지금 할 단계".into())
+        }
+        fn workflow_lessons(&self, caller: Option<&str>) -> Result<serde_json::Value, ApiError> {
+            self.calls.lock().unwrap().push(format!("lessons caller={caller:?}"));
+            Ok(serde_json::json!({"enabled": true, "rules": []}))
+        }
         fn send_notify(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<Option<String>, ApiError> {
             self.calls.lock().unwrap().push(format!("notify {id} text={text} wait={wait:?} caller={caller:?}"));
             Ok(if caller.is_some() { None } else { Some("호출자 없음".into()) })
         }
+    }
+
+    #[test]
+    fn nolog_send_takes_the_unlogged_path() {
+        let (server, fake) = start(Fake::default());
+        let p = server.port();
+        let hdr = [("X-Lmux-Session", "s7")];
+        let (s, _) = http(p, "POST", "/v1/sessions/codex/send", Some(&bearer()), &hdr, r#"{"text":"hi","nolog":true}"#.as_bytes());
+        assert_eq!(s, 200);
+        let calls = fake.calls.lock().unwrap().clone();
+        assert_eq!(calls, vec!["unlogged codex text=hi".to_string()], "{calls:?}");
     }
 
     #[test]
@@ -352,6 +422,30 @@ mod tests {
         assert_eq!(calls.iter().filter(|c| c.starts_with("notify")).count(), 2, "{calls:?}");
         assert!(calls.contains(&format!("spawn codex project=None caller=Some(\"s7\") prompt=Some(\"검증\") wait=Some({MAX_TIMEOUT_SEC}) notify=true")), "{calls:?}");
         assert!(calls.contains(&"send s2 text=hi wait=None caller=Some(\"s7\")".to_string()), "notify 없으면 보통 send: {calls:?}");
+    }
+
+    #[test]
+    fn workflow_routes_need_auth_pass_the_caller_and_validate_the_body() {
+        let (server, fake) = start(Fake::default());
+        let p = server.port();
+        let hdr = [("X-Lmux-Session", "s7")];
+        assert_eq!(http(p, "POST", "/v1/workflow/step", None, &hdr, br#"{"no":1}"#).0, 404);
+        let (s, body) = http(p, "POST", "/v1/workflow/step", Some(&bearer()), &hdr, br#"{"no":2,"done":true}"#);
+        assert_eq!((s, serde_json::from_str::<serde_json::Value>(&body).unwrap()["message"].as_str().map(str::to_string)), (200, Some("기록".into())));
+        assert_eq!(http(p, "POST", "/workflow/step", Some(&bearer()), &hdr, br#"{"no":1}"#).0, 200, "접두사 없는 경로도 받는다");
+        assert_eq!(http(p, "POST", "/v1/workflow/step", Some(&bearer()), &[], br#"{"no":1}"#).0, 400, "호출 세션이 없으면 거절");
+        assert_eq!(http(p, "POST", "/v1/workflow/step", Some(&bearer()), &hdr, br#"{"no":-1}"#).0, 400);
+        assert_eq!(http(p, "POST", "/v1/workflow/step", Some(&bearer()), &hdr, b"x").0, 400);
+        assert_eq!(http(p, "GET", "/v1/workflow/guide", Some(&bearer()), &hdr, b"").0, 200);
+        assert_eq!(http(p, "GET", "/v1/workflow/lessons", Some(&bearer()), &hdr, b"").0, 200);
+        let (s, body) = http(p, "GET", "/v1/workflow/context", Some(&bearer()), &hdr, b"");
+        assert_eq!((s, serde_json::from_str::<serde_json::Value>(&body).unwrap()["text"].as_str().map(str::to_string)), (200, Some("지금 할 단계".into())));
+        let calls = fake.calls.lock().unwrap().clone();
+        assert_eq!(calls[0], "step 2 done=true caller=Some(\"s7\")");
+        assert_eq!(calls[1], "step 1 done=false caller=Some(\"s7\")");
+        assert_eq!(calls[2], "step 1 done=false caller=None");
+        assert!(calls.contains(&"guide caller=Some(\"s7\")".to_string()) && calls.contains(&"lessons caller=Some(\"s7\")".to_string()));
+        assert!(calls.contains(&"context caller=Some(\"s7\")".to_string()));
     }
 
     fn start(fake: Fake) -> (ControlServer, Arc<Fake>) {

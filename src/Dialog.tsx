@@ -6,6 +6,10 @@ type Props = {
   description?: ReactNode;
   submit: string;
   danger?: boolean;
+  /** 큰 편집 창(노드 편집기 등). */
+  wide?: boolean;
+  /** 화면을 거의 꽉 채우는 창(워크플로 편집기). */
+  full?: boolean;
   /** 오류를 던지면 창을 닫지 않고 보여 준다. */
   onSubmit: () => Promise<void>;
   onClose: () => void;
@@ -42,7 +46,7 @@ export function Dialog(props: Props) {
   return (
     <dialog
       ref={ref}
-      className="dialog"
+      className={`dialog${props.wide ? " wide" : ""}${props.full ? " full" : ""}`}
       aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault();

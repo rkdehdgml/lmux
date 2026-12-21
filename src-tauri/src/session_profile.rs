@@ -44,6 +44,30 @@ fn locs(scope: &str, default_dir: &Path, data_dir: &Path, email: &str) -> Result
     }
 }
 
+/// 고정 세션을 열기 직전: 이어받을 대화 기록이 열릴 폴더에 없고 다른 쪽(기본 폴더↔프로필)에 있으면 옮긴다.
+/// 기본 로그인이 바뀐 뒤(전환 중 늦게 저장된 대화 ID 포함) 같은 대화로 이어지게 한다. 실패는 무시한다(이어받기만 실패).
+pub fn heal_transcript(app: &AppHandle, shell_id: &str, account: &str, conversation: &str) {
+    let scope = rates::key_for_shell(shell_id);
+    let (Ok(here), Ok(profile)) = (config_dir_of(app, shell_id, Some(account)), profile_dir(app, &scope, account)) else { return };
+    // 열릴 폴더에 기록이 있으면 손대지 않는다(살아 있는 pane에 다시 붙는 경우 그 기록을 쓰는 중일 수 있다).
+    // 복사는 임시 파일을 거쳐 이름을 바꾸므로 반쯤 복사된 기록은 남지 않는다.
+    if crate::acct_switch::transcript_exists(&here, conversation) {
+        return;
+    }
+    let other = if here == profile { app.state::<ClaudeDirs>().dir(&scope) } else { Some(profile) };
+    if let Some(other) = other {
+        let _ = copy_transcript(&other, &here, conversation);
+    }
+}
+
+/// 이 위치에서 이 계정의 개별 프로필 폴더(Windows 쪽 경로). 만들지는 않는다.
+pub fn profile_dir(app: &AppHandle, scope: &str, email: &str) -> Result<PathBuf, String> {
+    let dirs: State<'_, ClaudeDirs> = app.state();
+    let vault_dir: State<'_, VaultDir> = app.state();
+    let default_dir = dirs.dir_or_refresh(scope, crate::account::scan_claude_dirs).ok_or("이 위치의 Claude 설정 폴더를 하나로 정할 수 없어요")?;
+    Ok(locs(scope, &default_dir, data_dir(&vault_dir)?, &email.to_lowercase())?.1.host)
+}
+
 fn data_dir(vault_dir: &VaultDir) -> Result<&Path, String> {
     vault_dir.0.parent().ok_or_else(|| "데이터 폴더를 찾지 못했어요".to_string())
 }
@@ -90,14 +114,18 @@ pub fn prepare(app: &AppHandle, shell_id: &str, account: &str) -> Result<Option<
         Some(distro) => profiles::prepare(&profile, &default, &WslSymlink(distro))?,
         None => profiles::prepare(&profile, &default, &Junction)?,
     };
-    vault.move_to_profile(&scope, &account, &profile.host)?;
+    let note = vault.move_to_profile(&scope, &account, &profile.host)?;
     let key = rates::key_for_session(shell_id, Some(&account));
     dirs.replace(vec![(key.clone(), profile.host.clone())]);
-    Ok(Some(Plan { key, config_dir: profile.claude, warnings: done.warnings }))
+    let mut warnings = done.warnings;
+    warnings.extend(note);
+    Ok(Some(Plan { key, config_dir: profile.claude, warnings }))
 }
 
 /// 이 위치에서 이 계정의 개별 세션이 지금 돌고 있는 수.
 pub fn running_profile_sessions(app: &AppHandle, scope: &str, email: &str) -> usize {
+    // 지금 기본 로그인과 같은 계정에 고정된 세션(기본 폴더로 돈다)도 센다: 밖에서 기본 로그인을 바꿨다면 프로필로 돌고
+    // 있을 수 있어, 회수를 막는 쪽(덜 위험한 쪽)으로 센다.
     let workspace: Shared<'_> = app.state();
     let running: State<'_, Sessions> = app.state();
     // WSL 세션은 화면 중계가 끊겨도 tmux pane 안의 Claude가 살아 있을 수 있어 pane도 본다.
@@ -123,12 +151,22 @@ pub fn running_profile_sessions(app: &AppHandle, scope: &str, email: &str) -> us
         .count()
 }
 
+/// 이 계정의 개별 프로필에 그 계정의 쓸 수 있는 로그인이 있는가(되찾을 수 있는가).
+pub fn profile_login_ok(app: &AppHandle, scope: &str, email: &str) -> bool {
+    let dirs: State<'_, ClaudeDirs> = app.state();
+    let vault_dir: State<'_, VaultDir> = app.state();
+    let (Some(default_dir), Ok(data)) = (dirs.dir(scope), data_dir(&vault_dir)) else { return false };
+    locs(scope, &default_dir, data, email).is_ok_and(|(_, p)| crate::acct_switch::profile_has_login(&p.host, email))
+}
+
 /// 이 계정을 기본 로그인으로 쓰기 전에: 개별 세션이 쓰는 중이면 막고, 아니면 로그인을 보관함으로 되돌린다.
 pub fn release(app: &AppHandle, scope: &str, email: &str) -> Result<(), String> {
     let vault_dir: State<'_, VaultDir> = app.state();
     let vault = Vault(vault_dir.0.clone());
     let _starts_wait = guard();
-    if vault.holder(scope, email) != Some(Holder::Profile) {
+    // 프로필이 쥐었거나, 낡은 사본만 남은 뒤 프로필에서 다시 로그인했으면(그 최신 로그인을) 되찾는다.
+    let held = vault.holder(scope, email) == Some(Holder::Profile);
+    if !held && !(vault.is_stale_entry(scope, email) && profile_login_ok(app, scope, email)) {
         return Ok(());
     }
     if running_profile_sessions(app, scope, email) > 0 {
@@ -142,32 +180,67 @@ pub fn release(app: &AppHandle, scope: &str, email: &str) -> Result<(), String> 
 
 /// 대화 기록(`projects/*/<id>.jsonl`) 하나를 다른 설정 폴더로 복사한다(같은 대화를 다른 계정으로 잇기 위해).
 /// 복사했거나 이미 있으면 true, 원본이 없으면 false.
+/// `short` 파일 내용이 `long` 파일의 앞부분과 같은가.
+fn is_prefix_of(short: &Path, long: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let short = std::fs::read(short)?;
+    let mut head = Vec::with_capacity(short.len());
+    std::fs::File::open(long)?.take(short.len() as u64).read_to_end(&mut head)?;
+    Ok(head == short)
+}
+
 pub fn copy_transcript(from: &Path, to: &Path, conversation: &str) -> Result<bool, String> {
     let safe = !conversation.is_empty() && conversation.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     if !safe {
         return Ok(false);
     }
     let file = format!("{conversation}.jsonl");
-    let has = |root: &Path| root.join("projects").read_dir().is_ok_and(|rd| rd.flatten().any(|d| d.path().join(&file).is_file()));
-    let Ok(rd) = std::fs::read_dir(from.join("projects")) else {
-        return Ok(has(to));
+    // 읽지 못했을 뿐이면(WSL 연결 등) 기록이 없다고 단정하지 않는다: 오류로 멈춰 대화 ID를 지우지 않게 한다.
+    // 없는 것(NotFound)만 "없음"이다.
+    let read_err = |e: std::io::Error| format!("대화 기록 폴더를 읽지 못했어요: {e}");
+    let len_of = |p: &Path| match std::fs::metadata(p) {
+        Ok(m) if m.is_file() => Ok(Some(m.len())),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(read_err(e)),
     };
-    for entry in rd.flatten() {
-        let src = entry.path().join(&file);
-        if !src.is_file() {
-            continue;
+    let projects = |root: &Path| -> Result<Vec<std::ffi::OsString>, String> {
+        match std::fs::read_dir(root.join("projects")) {
+            Ok(rd) => rd.map(|d| d.map(|d| d.file_name()).map_err(read_err)).collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(read_err(e)),
         }
-        let dir = to.join("projects").join(entry.file_name());
+    };
+    let has = |root: &Path| -> Result<bool, String> {
+        for p in projects(root)? {
+            if len_of(&root.join("projects").join(p).join(&file))?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    for project in projects(from)? {
+        let src = from.join("projects").join(&project).join(&file);
+        let Some(src_len) = len_of(&src)? else { continue };
+        let dir = to.join("projects").join(&project);
         let dest = dir.join(&file);
-        let (src_len, dest_len) = (std::fs::metadata(&src).map_or(0, |m| m.len()), std::fs::metadata(&dest).map_or(0, |m| m.len()));
-        if dest.is_file() && dest_len >= src_len {
-            return Ok(true);
+        match len_of(&dest)? {
+            Some(dest_len) if dest_len >= src_len => return Ok(true),
+            // 짧은 사본은 원본의 앞부분일 때만 바꾼다(내용이 갈렸으면 그쪽 기록을 지킨다).
+            Some(_) if !is_prefix_of(&dest, &src).map_err(read_err)? => return Ok(true),
+            _ => {}
         }
         std::fs::create_dir_all(&dir).map_err(|e| format!("대화 기록 폴더를 만들지 못했어요: {e}"))?;
-        std::fs::copy(&src, &dest).map_err(|e| format!("대화 기록을 옮기지 못했어요: {e}"))?;
+        // 임시 파일에 다 쓴 뒤 이름을 바꾼다: 중간에 실패해도 반쯤 복사된 기록이 남지 않는다.
+        let tmp = dir.join(format!("{conversation}.jsonl.lmux-tmp"));
+        let copied = std::fs::copy(&src, &tmp).and_then(|_| std::fs::rename(&tmp, &dest));
+        if let Err(e) = copied {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("대화 기록을 옮기지 못했어요: {e}"));
+        }
         return Ok(true);
     }
-    Ok(has(to))
+    has(to)
 }
 
 #[cfg(test)]
@@ -209,10 +282,29 @@ mod tests {
         transcript(&from, "proj-1", "abc-123", "line1\nline2\n");
         assert!(copy_transcript(&from, &to, "abc-123").unwrap());
         assert_eq!(std::fs::read_to_string(to.join("projects/proj-1/abc-123.jsonl")).unwrap(), "line1\nline2\n");
+        assert_eq!(std::fs::read_dir(to.join("projects/proj-1")).unwrap().count(), 1, "임시 파일이 남지 않는다");
+        // 원본의 앞부분인 짧은 사본은 다시 복사한다(이름 바꾸기가 있는 파일을 바꾼다).
+        std::fs::write(to.join("projects/proj-1/abc-123.jsonl"), "line1\n").unwrap();
+        assert!(copy_transcript(&from, &to, "abc-123").unwrap());
+        assert_eq!(std::fs::read_to_string(to.join("projects/proj-1/abc-123.jsonl")).unwrap(), "line1\nline2\n");
+        // 내용이 갈린 짧은 기록은 지킨다.
+        std::fs::write(to.join("projects/proj-1/abc-123.jsonl"), "other\n").unwrap();
+        assert!(copy_transcript(&from, &to, "abc-123").unwrap());
+        assert_eq!(std::fs::read_to_string(to.join("projects/proj-1/abc-123.jsonl")).unwrap(), "other\n");
         // 대상이 더 길면(그쪽에서 더 이어 썼으면) 덮어쓰지 않는다.
         std::fs::write(to.join("projects/proj-1/abc-123.jsonl"), "longer longer longer\n").unwrap();
         assert!(copy_transcript(&from, &to, "abc-123").unwrap());
         assert_eq!(std::fs::read_to_string(to.join("projects/proj-1/abc-123.jsonl")).unwrap(), "longer longer longer\n");
+    }
+
+    /// 원본 기록 폴더가 있는데 읽지 못하면(파일 자리 등) "기록 없음"으로 보지 않고 실패한다(대화 ID를 지우지 않게).
+    #[test]
+    fn an_unreadable_source_is_an_error_not_a_missing_transcript() {
+        let t = tempfile::tempdir().unwrap();
+        let (from, to) = (t.path().join("a"), t.path().join("b"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("projects"), "not a folder").unwrap();
+        assert!(copy_transcript(&from, &to, "abc").is_err());
     }
 
     #[test]

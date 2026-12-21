@@ -21,5 +21,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
   if (l.trim() === "q") process.exit(0);
   if (/^\d+$/.test(l.trim())) status(l.trim());
   if (l.trim() === "w") run(s.hooks.UserPromptSubmit[0].hooks[0].command, {});
-  if (l.trim() === "s") run(s.hooks.Stop[0].hooks[0].command, {});
+  // `s <대화 ID>`는 Stop에 대화 ID를 실어 보낸다(재시작 때 이어받기 확인용).
+  const stop = l.trim().match(/^s(?: (\S+))?$/);
+  if (stop) run(s.hooks.Stop[0].hooks[0].command, stop[1] ? { session_id: stop[1] } : {});
 });

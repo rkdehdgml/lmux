@@ -20,3 +20,6 @@ Thumbs.db
 
 # 구현 진행 장부(작업 중 임시 기록)
 .superpowers/
+
+# Obsidian 설정(로컬 전용)
+.obsidian/

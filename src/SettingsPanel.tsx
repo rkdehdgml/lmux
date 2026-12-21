@@ -10,14 +10,17 @@ import SetKeys from "./SetKeys";
 import SetMobile from "./SetMobile";
 import SetSkills from "./SetSkills";
 import SetAbout from "./SetAbout";
+import SetWorkflow from "./SetWorkflow";
 
 type Props = {
   onClose: () => void;
   shells?: { id: string; name: string }[];
   initialTab?: Tab;
+  /** 저장에 성공하면 저장한 설정을 알린다(App이 워크플로 사용 여부를 따라가도록). */
+  onSaved?: (s: AppSettings) => void;
 };
 
-export type Tab = "shells" | "notify" | "look" | "perf" | "keys" | "mobile" | "skills" | "about";
+export type Tab = "shells" | "notify" | "look" | "perf" | "keys" | "mobile" | "skills" | "workflow" | "about";
 
 const NAV_ITEMS: { id: Tab; label: string }[] = [
   { id: "shells", label: "셸 프로필" },
@@ -27,10 +30,11 @@ const NAV_ITEMS: { id: Tab; label: string }[] = [
   { id: "keys", label: "단축키" },
   { id: "mobile", label: "모바일 · 휴대폰" },
   { id: "skills", label: "스킬" },
+  { id: "workflow", label: "워크플로" },
   { id: "about", label: "정보 · 업데이트" },
 ];
 
-export default function SettingsPanel({ onClose, shells = [], initialTab }: Props) {
+export default function SettingsPanel({ onClose, shells = [], initialTab, onSaved }: Props) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [activeTab, setActiveTab] = useState<Tab>(initialTab ?? "shells");
   const [saving, setSaving] = useState(false);
@@ -77,6 +81,7 @@ export default function SettingsPanel({ onClose, shells = [], initialTab }: Prop
     try {
       await api.saveSettings(settings);
       applyTheme(settings.theme);
+      onSaved?.(settings);
       setTerminalPrefs(settings); // 열려 있는 터미널의 글꼴·크기·커서가 바로 바뀐다
       clearTimeout(savedTimer.current);
       setSaved(true);
@@ -156,6 +161,7 @@ export default function SettingsPanel({ onClose, shells = [], initialTab }: Prop
           {activeTab === "keys" && <SetKeys />}
           {activeTab === "mobile" && <SetMobile />}
           {activeTab === "skills" && <SetSkills />}
+          {activeTab === "workflow" && <SetWorkflow settings={settings} onChange={patch} />}
           {activeTab === "about" && <SetAbout />}
         </div>
       </div>

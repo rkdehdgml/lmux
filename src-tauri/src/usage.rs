@@ -262,10 +262,25 @@ const MAX_DEPTH: u8 = 6;
 /// root/.claude 폴더의 대화 로그(하위 에이전트 포함)를 시간 창별로 합산한다.
 /// "오늘"은 `utc_offset_min`만큼 떨어진 현지 자정부터다.
 pub fn aggregate_folder(root: &Path, now_ms: u64, utc_offset_min: i64) -> WindowUsage {
+    aggregate_folders(&[root.to_path_buf()], now_ms, utc_offset_min, &mut std::collections::HashSet::new())
+}
+
+/// 한 계정의 여러 설정 폴더(기본·세션 프로필)를 메시지 id로 겹치지 않게 합산한다.
+/// 계정을 바꿔 이은 대화는 기록이 폴더 사이에 복사되므로, `claimed`(앞 계정이 이미 센 id)는 세지 않고 이번에 센 id를 더한다.
+pub fn aggregate_folders(
+    roots: &[std::path::PathBuf],
+    now_ms: u64,
+    utc_offset_min: i64,
+    claimed: &mut std::collections::HashSet<String>,
+) -> WindowUsage {
     let (start_of_today, five_h_start, seven_d_start) = window_starts(now_ms, utc_offset_min);
 
     let mut messages = Messages::default();
-    collect(&root.join("projects"), seven_d_start, &mut messages, 0);
+    for root in roots {
+        collect(&root.join("projects"), seven_d_start, &mut messages, 0);
+    }
+    messages.by_id.retain(|id, _| !claimed.contains(id));
+    claimed.extend(messages.by_id.keys().cloned());
 
     let mut result = WindowUsage::default();
     for (at, tokens) in messages.by_id.values().chain(&messages.without_id) {

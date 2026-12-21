@@ -83,8 +83,9 @@ export function AccountSwitch({ kind, onNotice }: { kind: SwitchKind; onNotice: 
 
   useEffect(() => {
     load();
-    const off = listen<void>(k.changed, load);
-    return () => void off.then((f) => f());
+    // 세션이 시작·종료되면 세션 수가 바뀐다.
+    const offs = [k.changed, "session-spawned", "session-exit"].map((e) => listen<unknown>(e, load));
+    return () => offs.forEach((off) => void off.then((f) => f()));
   }, [k, load]);
 
   useEffect(() => {
@@ -97,11 +98,10 @@ export function AccountSwitch({ kind, onNotice }: { kind: SwitchKind; onNotice: 
     );
   }, [k]);
 
-  // 대기·전환 중에는 2초마다 새로 읽어 남은 대화 수와 진행 상태를 맞춘다.
+  // 대기·전환 중에는 2초마다, 평소에는 5초마다 새로 읽어 세션 수를 맞춘다(화면에서 연 세션은 따로 알리지 않는다).
   const active = infos.some((i) => i.pending || i.switching);
   useEffect(() => {
-    if (!active) return;
-    const t = setInterval(load, 2000);
+    const t = setInterval(load, active ? 2000 : 5000);
     return () => clearInterval(t);
   }, [active, load]);
 
@@ -160,7 +160,9 @@ export function AccountSwitch({ kind, onNotice }: { kind: SwitchKind; onNotice: 
               <span className="usage-platform">{scopeLabel(info.scope)}</span>
               <span className="mono">{info.current ? name(info.current) : "로그아웃됨"}</span>
               <span className="muted">
-                · {k.name} 세션 {info.sessions}개
+                · 기본 계정 {k.name} 세션 {info.sessions}개
+                {(info.pinned ?? []).map((p) => ` · ${name(p.email)} 고정 ${p.count}개`).join("")}
+                {(info.unlinked ?? 0) > 0 && ` · 화면 연결 끊김 ${info.unlinked}개(살아 있는지 미확인)`}
               </span>
             </div>
             {info.blocked ? (

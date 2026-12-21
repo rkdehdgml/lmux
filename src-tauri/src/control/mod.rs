@@ -11,6 +11,7 @@ pub mod screen;
 pub mod send;
 pub mod server;
 pub mod state;
+mod wf_api;
 
 use std::path::PathBuf;
 

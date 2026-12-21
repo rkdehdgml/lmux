@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Lmux 워크플로·홈 화면 시안</title>
+<style>
+:root{--bg:#0e1014;--surface:#14171d;--surface-2:#161a21;--control:#1f242e;--term:#0b0d10;--text:#e8eaf0;--muted:#a0a8b8;--dim:#8a93a5;--accent:#2f6fe4;--working:#6ea8ff;--waiting:#f2b54a;--done:#4cc79a;--error:#f27a82;--shown:#a78bfa;--new:#f2b54a;color-scheme:dark}
+[data-theme=light]{--bg:#f4f5f7;--surface:#fff;--surface-2:#eff0f3;--control:#e4e6ea;--term:#f6f7f9;--text:#1a1d23;--muted:#636a7a;--dim:#6f778a;--working:#2f6fe4;--done:#1f8a5f;--waiting:#b7791f;--shown:#7c5cd6;--new:#b7791f;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.5 "Noto Sans KR","Malgun Gothic",sans-serif}
+.mono,code,pre{font-family:"JetBrains Mono",Consolas,monospace}
+header.top{padding:18px 28px 6px;display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}
+header.top h1{font-size:18px;margin:0}
+header.top p{margin:0;color:var(--muted)}
+.themes button{font:inherit;padding:4px 10px;border-radius:8px;border:1px solid var(--control);background:var(--surface);color:var(--text);cursor:pointer}
+.themes button[aria-pressed=true]{background:var(--control)}
+.legend{margin:8px 28px;padding:10px 14px;background:var(--surface);border-radius:12px;color:var(--muted);display:flex;gap:18px;flex-wrap:wrap;align-items:center}
+section.s{margin:26px 28px 0}
+section.s>h2{font-size:15px;margin:0 0 4px}
+section.s>p.lead{margin:0 0 12px;color:var(--muted);max-width:980px}
+.tag{display:inline-block;font-size:10.5px;font-weight:700;border-radius:5px;padding:0 6px;line-height:17px;vertical-align:middle}
+.tag.old{background:color-mix(in srgb,var(--done) 22%,transparent);color:var(--done)}
+.tag.new{background:color-mix(in srgb,var(--new) 25%,transparent);color:var(--new)}
+.tag.open{background:color-mix(in srgb,var(--error) 22%,transparent);color:var(--error)}
+.n{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:var(--new);color:#14171d;font-size:11px;font-weight:800;flex:none}
+.frame{background:var(--bg);border:1px solid var(--control);border-radius:14px;overflow:hidden}
+.notes{margin:10px 0 0;padding:12px 16px;background:var(--surface);border-radius:12px;color:var(--muted);max-width:1180px}
+.notes ol{margin:6px 0 0;padding-left:0;list-style:none}
+.notes li{margin:5px 0;display:flex;gap:8px;align-items:flex-start}
+.notes b{color:var(--text)}
+/* app mock */
+.app{display:grid;grid-template-rows:44px 1fr;height:600px;min-width:1100px}
+.bar{display:flex;align-items:center;gap:14px;padding:0 14px;background:var(--bg)}
+.logo{font-weight:800;display:flex;align-items:center;gap:8px}
+.logo i{width:22px;height:22px;border-radius:7px;background:var(--accent);display:inline-block}
+.search{flex:0 1 320px;background:var(--surface-2);color:var(--dim);border-radius:8px;padding:5px 12px}
+.usage{margin-left:auto;display:flex;gap:14px;color:var(--muted);font-size:12px;align-items:center}
+.usage b{display:inline-block;height:5px;width:60px;border-radius:3px;background:var(--control);vertical-align:middle;margin-left:6px;overflow:hidden}
+.usage b i{display:block;height:100%;background:var(--working)}
+.body{display:grid;grid-template-columns:290px 1fr;gap:10px;padding:0 10px 10px;min-height:0}
+.side{background:var(--surface);border-radius:12px;padding:10px 8px;overflow:hidden;position:relative}
+.homebtn{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:9px;font-weight:700}
+.homebtn.on{background:var(--control)}
+.homebtn .cnt{margin-left:auto;font-size:11px;padding:0 7px;border-radius:999px;background:color-mix(in srgb,var(--waiting) 25%,transparent);color:var(--waiting)}
+.sep{height:1px;background:var(--control);margin:8px 6px}
+.proj{display:flex;align-items:center;gap:6px;padding:6px;font-weight:700}
+.proj .t{margin-left:auto;font-size:10.5px;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--shown) 22%,transparent);color:var(--shown)}
+.grp{margin:2px 0 4px 6px;border-left:2px solid var(--working);padding-left:6px}
+.grp.shown{border-color:var(--shown)}
+.gh{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px;padding:2px 4px}
+.chip{font-size:10.5px;padding:0 7px;border-radius:999px;line-height:17px;background:color-mix(in srgb,var(--accent) 24%,transparent);color:var(--working);white-space:nowrap}
+.row{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:8px}
+.row.on{background:var(--control)}
+.mark{width:22px;height:22px;border-radius:7px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:11px;position:relative;flex:none}
+.mark.c{background:color-mix(in srgb,#e58a5b 30%,transparent);color:#e58a5b}
+.mark.x{background:color-mix(in srgb,#4cc79a 26%,transparent);color:#4cc79a}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.dot.working{background:var(--working)}.dot.done{background:var(--done)}.dot.waiting{background:var(--waiting)}.dot.idle{background:var(--dim)}
+.sm{font-size:11px;color:var(--dim)}
+.main{background:var(--surface);border-radius:12px;padding:16px 18px;overflow:hidden;display:flex;flex-direction:column;gap:12px;min-height:0}
+.main h3{margin:0;font-size:15px;display:flex;align-items:center;gap:8px}
+.grid{display:grid;grid-template-columns:1.5fr 1fr;gap:12px;min-height:0}
+.card{background:var(--surface-2);border-radius:12px;padding:12px 14px}
+.card h4{margin:0 0 8px;font-size:12.5px;display:flex;align-items:center;gap:8px;color:var(--muted)}
+.wf{padding:10px 0;border-top:1px solid var(--control)}
+.wf:first-of-type{border-top:0}
+.wfh{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.wfh b{font-size:13px}
+.steps{display:flex;align-items:center;gap:0}
+.step{display:flex;flex-direction:column;align-items:center;gap:3px;width:96px;text-align:center}
+.step .c{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;border:2px solid var(--control);color:var(--dim)}
+.step.done .c{background:var(--done);border-color:var(--done);color:#0b0d10}
+.step.now .c{border-color:var(--working);color:var(--working);box-shadow:0 0 0 4px color-mix(in srgb,var(--working) 22%,transparent)}
+.step.ask .c{border-color:var(--waiting);color:var(--waiting);border-style:dashed}
+.step .l{font-size:11.5px}.step .w{font-size:10.5px;color:var(--dim)}
+.link{flex:1;height:2px;background:var(--control);min-width:14px;margin-bottom:26px}
+.link.on{background:var(--done)}
+.att{display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--control)}
+.att:first-of-type{border-top:0}
+.bar2{height:6px;border-radius:3px;background:var(--control);overflow:hidden;flex:1}
+.bar2 i{display:block;height:100%}
+.rule{padding:6px 8px;border-radius:8px;background:var(--surface);margin:5px 0;font-size:12px}
+.rule .sm{display:block}
+.warn{color:var(--waiting)}
+/* pane header */
+.pane{background:var(--surface);border-radius:12px;overflow:hidden;max-width:860px}
+.ph{display:flex;align-items:center;gap:12px;padding:12px 14px 10px;flex-wrap:wrap}
+.ph .nm{font-weight:700}
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:11px;border-radius:7px;padding:1px 8px;line-height:18px}
+.badge.wf{background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--working)}
+.badge.ls{background:color-mix(in srgb,var(--new) 22%,transparent);color:var(--new)}
+.term{background:var(--term);padding:10px 16px;font:12.5px/20px "JetBrains Mono",Consolas,monospace;color:var(--muted);white-space:pre-wrap}
+.tg{color:var(--done)}.ty{color:var(--waiting)}.tb{color:var(--working)}
+/* dialog */
+.dlgwrap{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
+.dlg{background:var(--surface);border-radius:14px;padding:18px 20px;width:520px}
+.dlg h3{margin:0 0 12px;font-size:15px}
+.f{margin:10px 0}.f label{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+.in{background:var(--surface-2);border-radius:8px;padding:7px 11px;display:flex;align-items:center;gap:8px}
+.in .r{margin-left:auto;color:var(--dim)}
+.menu{background:var(--surface-2);border-radius:10px;margin-top:4px;padding:4px;box-shadow:0 6px 22px rgba(0,0,0,.35)}
+.mi{padding:7px 10px;border-radius:8px;display:flex;gap:8px;align-items:center}
+.mi.sel{background:var(--control)}
+.btns{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.b{padding:7px 14px;border-radius:8px;background:var(--control)}
+.b.p{background:var(--accent);color:#fff;font-weight:600}
+.toggle{width:34px;height:19px;border-radius:999px;background:var(--control);position:relative;flex:none}
+.toggle.on{background:var(--accent)}
+.toggle i{position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff}
+.toggle.on i{left:17px}
+.prev{background:var(--surface-2);border-radius:10px;padding:10px 12px;width:380px}
+/* settings */
+.cols2{display:flex;gap:18px;flex-wrap:wrap}
+.set{background:var(--surface);border-radius:14px;padding:16px 18px;width:540px}
+.set h3{margin:0 0 4px;font-size:14px;display:flex;gap:8px;align-items:center}
+.set .box{background:var(--surface-2);border-radius:10px;padding:10px 12px;margin:10px 0}
+.set .rowx{display:flex;align-items:center;gap:10px;padding:5px 0}
+.set .rowx .r{margin-left:auto}
+.cap{font-size:11px;color:var(--dim);margin-bottom:6px;font-weight:700}
+pre.cli{white-space:pre-wrap;margin:0;background:var(--term);border-radius:12px;padding:12px 16px;font-size:12.5px;line-height:1.6;color:var(--muted);overflow:auto;max-width:940px}
+pre.cli .p{color:var(--done)}pre.cli .h{color:var(--working)}pre.cli .w{color:var(--waiting)}
+.clis{display:grid;grid-template-columns:repeat(auto-fit,minmax(430px,1fr));gap:12px}
+.clis h4{margin:0 0 6px;font-size:12.5px}
+</style>
+</head>
+<body data-theme="dark">
+<header class="top">
+  <h1>Lmux 워크플로·홈 화면 시안</h1>
+  <p>설계 초안 <code>docs/superpowers/specs/2026-12-18-workflow-home-design.md</code>와 함께 보세요. 이 파일은 시안일 뿐이고 앱 코드는 아직 바뀌지 않았습니다.</p>
+  <span class="themes"><button data-t="dark" aria-pressed="true">다크</button> <button data-t="light">라이트</button></span>
+</header>
+
+<div class="legend">
+  <span><span class="tag old">기존 데이터</span> Lmux가 이미 가지고 있는 값</span>
+  <span><span class="tag new">새 데이터</span> 이번에 새로 저장·기록해야 하는 값</span>
+  <span><span class="tag open">미확인</span> 실제로 되는지 아직 확인 못 한 것</span>
+  <span><span class="n">1</span> 바뀌는 곳 번호 (아래 설명과 같음)</span>
+  <span>화면의 이름·수치는 모두 <b>가짜 샘플</b>입니다.</span>
+</div>
+
+<!-- ===== 1. 메인 + 홈 ===== -->
+<section class="s">
+  <h2>① 메인 화면에 "홈" 추가 — 사이드바 맨 위 항목을 누르면 오른쪽 영역이 홈 화면으로 바뀝니다</h2>
+  <p class="lead">터미널(분할 화면)은 그대로 살아 있고, 홈은 그 영역을 잠깐 덮는 보기입니다. 홈 항목을 다시 누르거나 세션을 누르면 터미널로 돌아옵니다. 단축키는 <code>Alt+0</code>(제안).</p>
+  <div class="frame"><div class="app">
+    <div class="bar"><span class="logo"><i></i>Lmux</span><span class="search">Ctrl+K 세션·프로젝트 검색</span>
+      <span class="usage"><span>Claude 5시간 42%<b><i style="width:42%"></i></b></span><span>Codex 5시간 36%<b><i style="width:36%"></i></b></span></span></div>
+    <div class="body">
+      <div class="side">
+        <div class="homebtn on"><span class="n">1</span> ⌂ 홈 <span class="cnt">확인 필요 2</span></div>
+        <div class="sep"></div>
+        <div class="proj">▾ portal-web <span class="t">SVN</span></div>
+        <div class="grp"><div class="gh">묶음 · 로그인 오류 수정 <span class="n">2</span><span class="chip">버그 수정 · 2/4</span></div>
+          <div class="row"><span class="mark c">C</span><span>claude</span><span class="dot working" style="margin-left:auto"></span></div>
+          <div class="row"><span class="mark x">X</span><span>codex</span><span class="dot idle" style="margin-left:auto"></span></div></div>
+        <div class="grp"><div class="gh">묶음 · 보고서 작성 <span class="chip">보고서 · 1/3</span></div>
+          <div class="row"><span class="mark c">C</span><span>claude</span><span class="dot waiting" style="margin-left:auto"></span></div></div>
+        <div class="proj">▾ admin-site <span class="t">Git</span></div>
+        <div class="grp shown"><div class="gh">묶음 · lmux 개선 <span class="sm">(워크플로 없음)</span></div>
+          <div class="row"><span class="mark c">C</span><span>claude</span><span class="dot done" style="margin-left:auto"></span></div>
+          <div class="row"><span class="mark x">X</span><span>codex</span><span class="dot done" style="margin-left:auto"></span></div></div>
+      </div>
+      <div class="main">
+        <h3>홈 <span class="sm">· 지금 진행 중인 일을 한 화면에서</span></h3>
+        <div class="grid">
+          <div class="card"><h4><span class="n">3</span> 진행 중인 워크플로 <span class="tag new">새 데이터</span> 단계 위치 · <span class="tag old">기존 데이터</span> 세션 상태</h4>
+            <div class="wf"><div class="wfh"><b>버그 수정</b><span class="sm">portal-web · 로그인 오류 수정 · 경과 14분</span></div>
+              <div class="steps">
+                <div class="step done"><div class="c">✓</div><span class="l">원인 분석</span><span class="w">Claude · 계정A</span></div><div class="link on"></div>
+                <div class="step now"><div class="c">2</div><span class="l">수정</span><span class="w">Claude · WSL</span></div><div class="link"></div>
+                <div class="step"><div class="c">3</div><span class="l">교차검증</span><span class="w">Codex · 읽기전용</span></div><div class="link"></div>
+                <div class="step ask"><div class="c">4</div><span class="l">사용자 확인</span><span class="w">멈추고 물음</span></div>
+              </div></div>
+            <div class="wf"><div class="wfh"><b>유지보수 보고서</b><span class="sm">portal-web · 보고서 작성 · 경과 3분</span></div>
+              <div class="steps">
+                <div class="step ask"><div class="c">1</div><span class="l">건수 집계</span><span class="w warn">승인 대기</span></div><div class="link"></div>
+                <div class="step"><div class="c">2</div><span class="l">초안 작성</span><span class="w">Claude</span></div><div class="link"></div>
+                <div class="step"><div class="c">3</div><span class="l">Obsidian 기록</span><span class="w">Claude</span></div>
+              </div></div>
+            <div class="sm" style="margin-top:6px">※ 선은 워크플로 파일에 적힌 <b>순서</b>입니다. 실제로 지시가 오갔다는 기록이 아닙니다(그 기록은 앱 메모리에만 있고 재시작하면 사라집니다).</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <div class="card"><h4><span class="n">4</span> 확인 필요 <span class="tag old">기존 데이터</span></h4>
+              <div class="att"><span class="dot waiting"></span><span>보고서 작성 · claude</span><span class="sm" style="margin-left:auto">승인 대기 2분</span></div>
+              <div class="att"><span class="dot waiting"></span><span>lmux 개선 · codex</span><span class="sm" style="margin-left:auto">멈춤 7분</span></div></div>
+            <div class="card"><h4>계정 사용량 <span class="tag old">기존 데이터</span></h4>
+              <div class="att"><span>Claude 계정A</span><div class="bar2"><i style="width:42%;background:var(--working)"></i></div><span class="sm">42%</span></div>
+              <div class="att"><span>Claude 계정B</span><div class="bar2"><i style="width:8%;background:var(--working)"></i></div><span class="sm">8%</span></div>
+              <div class="att"><span>Codex</span><div class="bar2"><i style="width:36%;background:var(--done)"></i></div><span class="sm">36%</span></div></div>
+            <div class="card"><h4><span class="n">5</span> 이번 작업에 적용된 실수 기록 <span class="tag new">새 데이터</span></h4>
+              <div class="rule">엑셀 건수를 셀 때 제목만 보고 분류하지 않는다<span class="sm">portal-web · 재발 0회 · 사용자 확인됨</span></div>
+              <div class="rule">운영 DB 접속 정보를 출력에 넣지 않는다<span class="sm">전체 · 재발 0회 · 사용자 확인됨</span></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div></div>
+  <div class="notes"><b>바뀌는 곳</b>
+    <ol>
+      <li><span class="n">1</span><span><b>사이드바 맨 위 "홈" 항목.</b> 확인 필요 개수를 함께 보여 줍니다. 기존 "확인 필요" 목록(<code>AttentionList</code>)의 개수를 그대로 씁니다.</span></li>
+      <li><span class="n">2</span><span><b>묶음 이름 옆 워크플로 이름표와 단계(2/4).</b> 워크플로는 <b>묶음 단위</b>로 고릅니다(이미 묶음에 Claude+Codex가 함께 있으므로). 워크플로가 없는 묶음은 지금과 똑같이 보입니다.</span></li>
+      <li><span class="n">3</span><span><b>진행 중인 워크플로 카드.</b> 단계 순서는 워크플로 파일에서, 현재 단계는 에이전트가 <code>lmuxctl step</code>으로 알려 준 값, 상태 점은 기존 세션 상태를 씁니다.</span></li>
+      <li><span class="n">4</span><span><b>확인 필요·계정 사용량.</b> 이미 있는 값을 한곳에 모아 보여 줄 뿐입니다.</span></li>
+      <li><span class="n">5</span><span><b>적용된 실수 기록.</b> 이 묶음을 시작할 때 에이전트에게 넘긴 규칙을 보여 줍니다. 사용자가 확인한 규칙만 넘어갑니다.</span></li>
+    </ol>
+    <div style="margin-top:8px"><b>홈을 두는 방식 후보</b> — (가) 위 시안처럼 오른쪽 영역 전체를 덮는 보기(추천: 터미널은 계속 실행되고 돌아오면 그대로). (나) 지금의 <b>계정·변경 사항 창</b>처럼 떠 있는 창(가장 단순하지만 일하는 중에는 가림). 지금 Lmux는 탭 줄이 없고 계정·변경 창은 모두 떠 있는 창이라, "탭"이 아니라 이 두 가지 중 하나가 됩니다.</div>
+  </div>
+</section>
+
+<!-- ===== 2. 패널 헤더 ===== -->
+<section class="s">
+  <h2>② 터미널 패널 머리줄에 단계 이름표</h2>
+  <p class="lead">터미널에서 평소처럼 요청을 쓰는 방식은 그대로입니다. 머리줄에서만 지금 어느 단계인지, 어떤 실수 기록이 적용됐는지 볼 수 있습니다.</p>
+  <div class="pane">
+    <div class="ph"><span class="dot working"></span><span class="nm">claude</span><span class="sm">portal-web · WSL · Ubuntu · 컨텍스트 16%</span>
+      <span class="badge wf"><span class="n">6</span> 버그 수정 · 2/4 수정</span>
+      <span class="badge ls"><span class="n">7</span> 실수 기록 2건 적용</span></div>
+    <div class="term"><span class="tb">[워크플로 · 버그 수정]</span> 단계 2/4 <b>수정</b> 시작
+<span class="sm">$</span> lmuxctl step 2 --note "LoginService 수정"
+<span class="tg">✓</span> 3단계에서 Codex 교차검증을 요청합니다(읽기 전용, 결과는 파일로 저장).</div>
+  </div>
+  <div class="notes"><ol>
+    <li><span class="n">6</span><span><b>워크플로 이름표.</b> 누르면 단계 목록과 현재 위치가 펼쳐집니다. <span class="tag new">새 데이터</span></span></li>
+    <li><span class="n">7</span><span><b>실수 기록 이름표.</b> 누르면 적용된 규칙 문장이 보입니다. 규칙을 에이전트가 실제로 지켰는지는 이 이름표로 알 수 없고, 어긴 경우는 사용자가 기록에서 "재발"로 표시합니다.</span></li>
+  </ol></div>
+</section>
+
+<!-- ===== 3. 새 세션 ===== -->
+<section class="s">
+  <h2>③ 새 세션(묶음) 만들기에 "워크플로" 선택 줄 추가</h2>
+  <p class="lead">고르지 않으면(기본 "없음") 지금과 똑같이 동작합니다. 고르면 시작할 때 그 워크플로의 순서가 에이전트에게 전달됩니다.</p>
+  <div class="dlgwrap">
+    <div class="dlg">
+      <h3>새 묶음</h3>
+      <div class="f"><label>프로젝트</label><div class="in">portal-web <span class="tag old">SVN</span><span class="r">▾</span></div></div>
+      <div class="f"><label>이름 · 첫 지시</label><div class="in">로그인 오류 수정</div></div>
+      <div class="f"><label><span class="n">8</span> 워크플로</label><div class="in">버그 수정 → 교차검증 <span class="r">▾</span></div>
+        <div class="menu">
+          <div class="mi">없음 <span class="sm">지금처럼 자유롭게</span></div>
+          <div class="mi sel">버그 수정 → 교차검증 <span class="sm">4단계 · Claude+Codex</span></div>
+          <div class="mi">유지보수 보고서 <span class="sm">3단계 · Claude</span></div>
+          <div class="mi sm">＋ 워크플로 파일 열기…</div>
+        </div></div>
+      <div class="f"><label>에이전트 · 셸</label><div class="in">Claude + Codex · WSL Ubuntu <span class="r">▾</span></div></div>
+      <div class="f"><div class="in"><div class="toggle on"><i></i></div> <span class="n">9</span> 이 프로젝트의 실수 기록을 시작할 때 전달 <span class="r sm">2건</span></div></div>
+      <div class="btns"><span class="b">취소</span><span class="b p">시작</span></div>
+    </div>
+    <div class="prev">
+      <div class="cap">선택한 워크플로 미리보기 <span class="tag new">새 데이터</span></div>
+      <div class="steps" style="flex-direction:column;align-items:stretch;gap:6px">
+        <div class="rule">1 원인 분석 — Claude · 계정A</div>
+        <div class="rule">2 수정 — Claude</div>
+        <div class="rule">3 교차검증 — Codex · 읽기 전용 · 결과 파일 저장</div>
+        <div class="rule">4 사용자 확인 — 멈추고 물음 → 통과하면 Obsidian 기록</div>
+      </div>
+      <div class="sm" style="margin-top:8px">계정과 셸은 워크플로 파일에 적힌 <b>고정 값</b>입니다. 한도가 차면 다른 계정으로 <b>자동 전환하지 않습니다</b>(약관 확인 전까지 기존 자동 전환 설정은 꺼 둔 상태 유지).</div>
+    </div>
+  </div>
+  <div class="notes"><ol>
+    <li><span class="n">8</span><span><b>워크플로 선택 줄.</b> 목록은 프로젝트 폴더의 <code>.lmux/workflows/</code>를 먼저, 없으면 Lmux 전역 폴더를 읽습니다(제안 기본값).</span></li>
+    <li><span class="n">9</span><span><b>실수 기록 전달 스위치.</b> 켜면 이 프로젝트와 "전체" 범위 중 사용자가 확인한 규칙만 시작 지시에 붙습니다.</span></li>
+  </ol></div>
+</section>
+
+<!-- ===== 4. 설정 ===== -->
+<section class="s">
+  <h2>④ 설정 &gt; "스킬" 화면이 "에이전트 안내"로 바뀝니다</h2>
+  <p class="lead">지금은 <code>lmux-cli</code> 스킬 파일을 Windows·WSL 설정 폴더에 설치·제거하는 화면입니다. 안내문을 <code>lmuxctl guide</code> 명령 안으로 옮기면 파일을 깔 필요가 없어지므로, 이 화면은 "옛 스킬 정리"와 "시작 때 안내 한 줄 주입" 두 가지만 남습니다.</p>
+  <div class="cols2">
+    <div class="set">
+      <div class="cap">지금 (설정 &gt; 스킬) <span class="tag old">기존 화면</span></div>
+      <h3>스킬</h3>
+      <div class="box"><b>lmux-cli</b> <span class="sm">· Claude용 스킬</span>
+        <div class="sm">Claude가 Lmux 안의 다른 에이전트에게 일을 맡기게 해 주는 스킬이에요.</div>
+        <div class="rowx"><span>Windows</span><span class="sm">설치됨</span><span class="r b">제거</span></div>
+        <div class="rowx"><span>WSL · Ubuntu</span><span class="sm">설치 안 됨</span><span class="r b p">설치</span></div></div>
+    </div>
+    <div class="set">
+      <div class="cap"><span class="n">10</span> 바뀐 뒤 (설정 &gt; 에이전트 안내) <span class="tag new">새 화면</span></div>
+      <h3>에이전트 안내</h3>
+      <div class="box"><b>안내문은 <code>lmuxctl guide</code>가 직접 출력합니다.</b>
+        <div class="sm">에이전트가 이 명령을 읽으면 사용법·거절 시 대처·워크플로 규칙을 알게 됩니다. lmuxctl을 고치면 안내문도 같은 버전으로 함께 바뀝니다.</div>
+        <div class="rowx"><div class="toggle on"><i></i></div><span>세션 시작 때 "먼저 <code>lmuxctl guide</code>를 읽어라" 한 줄 전달</span></div>
+        <div class="sm">Claude: 시작 인자 <code>--append-system-prompt-file</code>(파일 경로라 따옴표 문제 없음) <span class="tag open">Codex 방식 미확인</span></div></div>
+      <div class="box"><b>옛 스킬 정리</b> <span class="sm">· 이전 방식의 <code>lmux-cli</code> 스킬 파일</span>
+        <div class="rowx"><span>Windows</span><span class="sm">남아 있음</span><span class="r b">제거</span></div>
+        <div class="rowx"><span>WSL · Ubuntu</span><span class="sm">없음</span></div>
+        <div class="sm">사용자가 직접 제거를 눌러야 합니다. 몰래 지우지 않습니다.</div></div>
+    </div>
+  </div>
+  <div class="notes"><ol><li><span class="n">10</span><span><b>설정 화면 한 개 교체.</b> 화면 코드(<code>SetSkills.tsx</code>)와 백엔드(<code>skills.rs</code>)가 바뀝니다. 스킬을 설치한 적 있는 사용자(친구·동생 포함)를 위해 옛 스킬 정리 줄을 한동안 남깁니다.</span></li></ol></div>
+</section>
+
+<!-- ===== 5. CLI ===== -->
+<section class="s">
+  <h2>⑤ 명령줄(<code>lmuxctl</code>) 출력 샘플 — 화면이 아니라 글자로 바뀌는 부분</h2>
+  <p class="lead">아래는 설계대로 만들었을 때 에이전트가 보게 될 출력의 모양입니다. 지금 존재하는 명령은 <span class="tag old">기존</span>, 새로 만드는 명령은 <span class="tag new">새로</span>로 표시했습니다.</p>
+  <div class="clis">
+    <div><h4><span class="tag new">새로</span> <code>lmuxctl guide</code> — 스킬을 대체하는 안내문</h4>
+<pre class="cli"><span class="p">$</span> lmuxctl guide
+<span class="h">Lmux 에이전트 안내 (lmuxctl 0.3.0)</span>
+· 다른 에이전트에게 맡길 때: lmuxctl handoff &lt;codex|claude&gt; -
+· 워크플로가 있으면 단계를 넘길 때마다: lmuxctl step &lt;번호&gt;
+· 시작 전에 이 프로젝트의 실수 기록 확인: lmuxctl lessons
+· 승인 대기 중인 대상에는 보내지 않습니다. 직접 승인하지 마세요.
+...</pre></div>
+    <div><h4><span class="tag new">새로</span> <code>lmuxctl handoff</code> — 보내기+기다리기+결과 저장을 한 번에</h4>
+<pre class="cli"><span class="p">$</span> lmuxctl handoff codex - --readonly --out result.md &lt; brief.txt
+보냄: s135 (codex, 쉬는 중이었음)
+기다림: 작업이 끝났어요 (3분 12초)
+결과: result.md 에 저장 (214줄)   <span class="w">← 화면이 아니라 로그에서 읽어야 함</span>
+출처: ~/.codex/sessions/2026/12/18/….jsonl</pre>
+<div class="sm" style="margin-top:6px"><span class="tag open">미확인</span> 오늘 겪은 "화면 기록 위쪽이 잘려 사라지는 문제"는 화면을 읽는 방식으로는 못 고칩니다. 에이전트가 남기는 로그(Lmux가 사용량 집계에 이미 읽고 있는 파일)에서 마지막 답변을 읽을 수 있는지, 200줄이 넘는 답변으로 시험해 봐야 합니다.</div></div>
+    <div><h4><span class="tag new">새로</span> <code>lmuxctl step</code> — 홈 화면 진행 표시용</h4>
+<pre class="cli"><span class="p">$</span> lmuxctl step 3 --note "교차검증 요청"
+단계 3/4 기록: 교차검증 (버그 수정)
+<span class="w">경고</span>: 3단계는 다른 에이전트 호출이 필요한데 최근 위임 기록이 없습니다</pre></div>
+    <div><h4><span class="tag new">새로</span> <code>lmuxctl lessons</code> — 사용자가 확인한 실수 기록만 출력</h4>
+<pre class="cli"><span class="p">$</span> lmuxctl lessons --project portal-web
+(확인됨 2건, 이 프로젝트 1 + 전체 1)
+1. [엑셀 집계] 제목만 보고 게시판 건을 분류하지 않는다. 분류 불가는 보고.
+2. [공통] 운영 DB 접속 정보를 출력에 넣지 않는다.
+출처: Obsidian 업무/AI작업법/실수기록/</pre></div>
+  </div>
+</section>
+
+<section class="s" style="margin-bottom:40px">
+  <h2>이 시안이 보여 주지 않는 것 (아직 모릅니다)</h2>
+  <div class="notes" style="margin-top:0"><ol>
+    <li><span class="tag open">미확인</span><span>Codex에 워크플로·안내를 시작 때 넣는 방법. Claude는 <code>--append-system-prompt-file</code> 옵션이 있음을 확인했지만, Codex 쪽은 첫 지시로 넣는 방법만 확실합니다.</span></li>
+    <li><span class="tag open">미확인</span><span>WSL에서 Windows용 <code>lmuxctl.exe</code>를 부를 때 <code>--out</code> 같은 파일 경로를 어느 쪽 기준으로 읽는지. 설계는 표준입력·표준출력을 기본으로 하고 경로는 변환 규칙을 정하는 쪽입니다.</span></li>
+    <li><span class="tag open">미확인</span><span>"에이전트가 워크플로 순서를 지키는가". 글로 된 지시라서 건너뛸 수 있고, <code>step</code> 경고는 다른 에이전트를 부르는 단계에서만 잡아냅니다.</span></li>
+  </ol></div>
+</section>
+
+<script>
+document.querySelectorAll('.themes button').forEach(b=>b.onclick=()=>{
+  document.body.dataset.theme=b.dataset.t;
+  document.querySelectorAll('.themes button').forEach(x=>x.setAttribute('aria-pressed',x===b));
+});
+</script>
+</body>
+</html>

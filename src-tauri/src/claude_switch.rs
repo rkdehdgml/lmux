@@ -63,6 +63,50 @@ pub struct SwitchInfo {
     switching: bool,
     /// 예약 대기 중 아직 끝나지 않은(끝남·새로 시작이 아닌) 세션 수.
     waiting: usize,
+    /// 기본 로그인이 아닌 계정으로 고정돼 돌고 있는 세션 수(계정별). 기본 로그인을 바꿔도 이 세션들은 그대로다.
+    pinned: Vec<PinnedCount>,
+    /// 화면 중계가 끊긴 채 WSL pane만 기록된 세션 수(그 안의 Claude가 살아 있는지는 확인하지 않은 값).
+    unlinked: usize,
+}
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct PinnedCount {
+    email: String,
+    count: usize,
+}
+
+/// 범위의 Claude 세션 중 (기본 로그인이 아닌 계정으로 고정돼 돌고 있는 것의 계정별 수, 중계가 끊긴 세션 수).
+/// wsl.exe를 부르지 않는다(목록은 자주 다시 읽는다).
+fn pinned_and_unlinked(app: &AppHandle, scope: &str, current: Option<&str>) -> (Vec<PinnedCount>, usize) {
+    let workspace: Shared<'_> = app.state();
+    let sessions: State<'_, Sessions> = app.state();
+    let Ok(ws) = lock(&workspace) else { return (Vec::new(), 0) };
+    let rows: Vec<(Option<String>, bool, bool)> = ws
+        .store
+        .state()
+        .sessions
+        .iter()
+        .filter(|s| s.agent == Agent::Claude && rates::key_for_shell(&s.shell) == scope)
+        .map(|s| (s.account.clone(), sessions.running(&s.id).is_some(), ws.tmux_target(&s.id).is_some()))
+        .collect();
+    count_pinned(&rows, current)
+}
+
+/// (지정 계정, 중계 실행 중, pane 기록 있음) 목록에서 수를 센다.
+fn count_pinned(rows: &[(Option<String>, bool, bool)], current: Option<&str>) -> (Vec<PinnedCount>, usize) {
+    let mut pinned: Vec<PinnedCount> = Vec::new();
+    for (account, _, _) in rows.iter().filter(|r| r.1) {
+        let Some(a) = account.as_deref().map(str::to_lowercase) else { continue };
+        if current.is_some_and(|c| c.eq_ignore_ascii_case(&a)) {
+            continue; // 지금 기본 로그인과 같은 고정은 `sessions`(기본으로 도는 세션)에 들어간다
+        }
+        match pinned.iter_mut().find(|p| p.email == a) {
+            Some(p) => p.count += 1,
+            None => pinned.push(PinnedCount { email: a, count: 1 }),
+        }
+    }
+    let unlinked = rows.iter().filter(|(_, running, pane)| !running && *pane).count();
+    (pinned, unlinked)
 }
 
 fn vault(dir: &VaultDir) -> Vault {
@@ -137,8 +181,12 @@ pub fn claude_switch_list(
             let now = targets(&app, &scope);
             // 예약 대기 중에만 확인한다(wsl.exe를 부른다): 중계가 끊긴 채 살아 있는 pane도 기다리는 대상이다.
             let unclear = if plans.contains_key(&scope) { unclear_panes(&app, &scope_sessions(&app, &scope)) } else { 0 };
+            let current = dirs.email(&scope);
+            let (pinned, unlinked) = pinned_and_unlinked(&app, &scope, current.as_deref());
             SwitchInfo {
-                current: dirs.email(&scope),
+                pinned,
+                unlinked,
+                current,
                 saved: vault(&vault_dir).list(&scope),
                 pending: plans.get(&scope).cloned(),
                 sessions: now.len(),
@@ -430,7 +478,7 @@ fn auto_tick(app: &AppHandle) {
             .list(&scope)
             .into_iter()
             .filter_map(|id| {
-                let (usable, registered_ms) = v.candidate_info(&scope, &id)?;
+                let (usable, registered_ms) = candidate(app, &v, &scope, &id)?;
                 let used = claude_limits(app, &id).as_ref().and_then(rates::peak);
                 let paused = settings.auto_switch_paused.contains(&paused_key("claude", &scope, &id));
                 Some(rates::Candidate { id, used, registered_ms, usable, paused })
@@ -453,6 +501,17 @@ fn auto_tick(app: &AppHandle) {
             }
         }
     }
+}
+
+/// 자동 전환 후보 판단: (쓸 수 있는가, 등록 시각). 개별 세션이 쥔 계정도 그 세션이 모두 닫혔으면 쓸 수 있다
+/// (전환할 때 `run`이 `release`로 프로필의 최신 로그인을 되찾는다).
+fn candidate(app: &AppHandle, v: &Vault, scope: &str, id: &str) -> Option<(bool, u64)> {
+    let (usable, registered_ms) = v.candidate_info(scope, id)?;
+    let free = !usable
+        && (v.holder(scope, id) == Some(acct_switch::Holder::Profile) || v.is_stale_entry(scope, id))
+        && crate::session_profile::running_profile_sessions(app, scope, id) == 0
+        && crate::session_profile::profile_login_ok(app, scope, id);
+    Some((usable || free, registered_ms))
 }
 
 /// 이 Claude 계정의 최근 한도(초기화 시각이 지난 창은 뺌).
@@ -617,7 +676,7 @@ pub fn tick(app: &AppHandle) {
         let auto = auto_plan("claude", &scope, &email);
         if let Some(plan) = &auto {
             let settings = auto_settings(app).unwrap_or_default();
-            let usable = vault(&app.state::<VaultDir>()).candidate_info(&scope, &email).is_some_and(|i| i.0);
+            let usable = candidate(app, &vault(&app.state::<VaultDir>()), &scope, &email).is_some_and(|i| i.0);
             let paused = settings.auto_switch_paused.contains(&paused_key("claude", &scope, &email));
             let current = dirs.email(&scope);
             let limits = current.as_deref().and_then(|c| claude_limits(app, c));
@@ -658,6 +717,8 @@ fn run(app: &AppHandle, scope: &str, email: &str, force: bool, strict: bool) -> 
     let workspace: Shared<'_> = app.state();
     let pending: State<'_, Pending> = app.state();
     let Some(dir) = dirs.dir(scope) else { return Some("Claude 설정 폴더를 찾지 못해 계정을 바꾸지 못했어요".into()) };
+    // 바꾸기 전 로그인: 이 계정에 고정된 세션은 지금 기본 폴더에 기록하고 있고, 바꾼 뒤에는 프로필로 열린다.
+    let old_login = dirs.email(scope);
     // 목록을 잡기 전에 그 범위의 Claude 세션 시작을 막는다(잡은 뒤에 막으면 그 사이 시작된 세션이 빠진다).
     let swap_flag = Flag::set(&pending.swapping, scope);
     // 이 계정의 로그인이 개별 세션(프로필)에 있으면 보관함으로 되돌린다. 그 세션이 돌고 있으면 아무것도 멈추지 않고 알린다.
@@ -709,36 +770,71 @@ fn run(app: &AppHandle, scope: &str, email: &str, force: bool, strict: bool) -> 
     };
     // WSL 안의 로그인 파일은 소유자만 읽게 한다(실패하면 안내에 덧붙인다).
     let perm_note = swapped.as_ref().ok().and_then(|()| acct_switch::wsl_owner_only(&[dir.join(".credentials.json")]).err());
-    drop(swap_flag);
+    // 고정 세션 중 실제 설정 폴더가 바뀌는 것의 대화 기록을 옮긴다(돌지 않는 세션 포함). 전환 표시를 쥔 채로 해서
+    // 그사이 세션이 새 폴더로 먼저 열리지 않게 한다.
+    let Carry { failed: mut carry_failed, moves, unforgotten } =
+        if swapped.is_ok() { carry_pinned(app, scope, &dir, old_login.as_deref(), email) } else { Carry::default() };
     // 3) 같은 대화로 다시 연다. 대화 기록이 없으면 이어받을 수 없으니 새 대화로 시작한다.
-    let convs: Vec<(String, Option<String>)> = {
+    // 기록은 그 세션이 실제로 열릴 폴더에서 찾는다(고정 세션은 바꾼 뒤 프로필로 열릴 수 있다).
+    // (세션, 대화 ID, (셸, 지정 계정))
+    type Conv = (String, Option<String>, Option<(String, Option<String>)>);
+    let convs: Vec<Conv> = {
         let ws = lock(&workspace).ok();
         ids.iter()
             .map(|id| {
-                let conv = ws.as_ref().and_then(|ws| ws.store.state().sessions.iter().find(|s| &s.id == id).and_then(|s| s.agent_session.clone()));
-                (id.clone(), conv)
+                let s = ws.as_ref().and_then(|ws| ws.store.state().sessions.iter().find(|s| &s.id == id).cloned());
+                let conv = s.as_ref().and_then(|s| s.agent_session.clone());
+                (id.clone(), conv, s.map(|s| (s.shell, s.account)))
             })
             .collect()
     };
     // 기록 확인은 작업 공간 잠금 밖에서 한다(WSL 경로는 느릴 수 있다).
-    let (mut fresh, mut lost, mut stale) = (0, 0, 0);
-    for (id, conv) in convs {
+    // 기록이 없는데 ID를 지우지 못한 세션(세션마다 마지막 결과로 한 번만 센다).
+    let mut stale_ids: std::collections::HashSet<String> = unforgotten.into_iter().collect();
+    let (mut fresh, mut lost) = (0, 0);
+    for (id, conv, launch) in convs {
+        if carry_failed.contains(&id) {
+            continue; // 기록을 옮기지 못한 세션은 대화 ID를 지우지 않고 다시 열지도 않는다(아래)
+        }
+        // 옮긴 뒤 늦게 온 Stop으로 대화 ID가 바뀌었을 수 있다: 세션마다 지금 ID를 다시 읽어 한 번 더 옮긴다(이미 있으면 바로 끝난다).
+        let conv = match lock(&workspace) {
+            Ok(ws) => ws.store.state().sessions.iter().find(|s| s.id == id).and_then(|s| s.agent_session.clone()),
+            Err(_) => conv,
+        };
+        if let (Some(c), Some((_, from, to))) = (&conv, moves.iter().find(|m| m.0 == id))
+            && crate::session_profile::copy_transcript(from, to, c).is_err()
+        {
+            carry_failed.push(id);
+            continue;
+        }
+        stale_ids.remove(&id); // 아래 결과로 다시 정한다
+        let home = launch
+            .and_then(|(shell, account)| crate::session_profile::config_dir_of(app, &shell, account.as_deref()).ok())
+            .unwrap_or_else(|| dir.clone());
         match conv {
             None => fresh += 1,
-            Some(c) if !acct_switch::transcript_exists(&dir, &c) => {
-                // ID를 실제로 지웠을 때만 새 대화로 센다(못 지웠으면 이전 ID로 다시 열린다).
-                if let Ok(mut ws) = lock(&workspace)
-                    && ws.store.owns_lock()
-                    && ws.store.clear_agent_session(&id).is_ok()
-                {
-                    lost += 1;
-                } else {
-                    stale += 1;
+            Some(c) if !acct_switch::transcript_exists(&home, &c) => {
+                // ID를 실제로 지웠을 때만 새 대화로 센다. 그사이 새 ID로 바뀌었으면 세지 않고(그 대화로 열린다),
+                // 지우지 못했으면 이전 ID로 다시 열려 이어받기가 실패할 수 있다고 알린다.
+                let forgot = match lock(&workspace) {
+                    Ok(mut ws) if ws.store.owns_lock() => ws.store.forget_agent_session(&id, &c),
+                    _ => Err(String::new()),
+                };
+                match forgot {
+                    Ok(true) => lost += 1,
+                    Ok(false) => {}
+                    Err(_) => {
+                        stale_ids.insert(id.clone());
+                    }
                 }
             }
             Some(_) => {}
         }
     }
+    let stale = stale_ids.len();
+    // 기록 확인·정리가 끝난 뒤 전환 표시를 푼다(그사이 세션이 열리지 않게).
+    drop(swap_flag);
+    let ids: Vec<String> = ids.into_iter().filter(|id| !carry_failed.contains(id)).collect();
     let (failed, first_error) = reopen(app, &ids);
     let n = ids.len();
     Some(match swapped {
@@ -750,6 +846,9 @@ fn run(app: &AppHandle, scope: &str, email: &str, force: bool, strict: bool) -> 
             if stale > 0 {
                 notes.push(format!("{stale}개는 대화 기록이 없는데 지우지 못해 이어받기에 실패할 수 있어요"));
             }
+            if !carry_failed.is_empty() {
+                notes.push(format!("계정을 고정한 세션 {}개는 대화 기록을 옮기지 못해 다시 열지 않았어요(사이드바에서 열면 이어받기에 실패할 수 있어요)", carry_failed.len()));
+            }
             if failed > 0 {
                 let why = first_error.as_deref().map(|e| format!(": {e}")).unwrap_or_default();
                 notes.push(format!("{failed}개는 다시 열지 못했어요(사이드바에서 직접 열어 주세요){why}"));
@@ -760,6 +859,70 @@ fn run(app: &AppHandle, scope: &str, email: &str, force: bool, strict: bool) -> 
         }
         Err(e) => format!("계정을 바꾸지 못했어요(원래 계정 그대로 {}개를 다시 열었어요): {e}", n - failed),
     })
+}
+
+/// 기본 로그인이 `old`에서 `new`로 바뀌면 고정 세션의 실제 설정 폴더가 바뀐다: `old`에 고정한 세션은 기본 폴더 → `old` 프로필,
+/// `new`에 고정한 세션은 `new` 프로필 → 기본 폴더로 열린다. 그 대화 기록을 옮겨 같은 대화로 이어지게 한다.
+/// 양쪽 어디에도 기록이 없으면 대화 ID를 지운다(다음에 새 대화로 연다).
+#[derive(Default)]
+struct Carry {
+    /// 옮기지 못한(오류) 세션.
+    failed: Vec<String>,
+    /// 폴더가 바뀌는 세션: (ID, 옛 폴더, 새 폴더).
+    moves: Vec<(String, std::path::PathBuf, std::path::PathBuf)>,
+    /// 기록이 없는데 대화 ID를 지우지 못한 세션.
+    unforgotten: Vec<String>,
+}
+
+fn carry_pinned(app: &AppHandle, scope: &str, default_dir: &std::path::Path, old: Option<&str>, new: &str) -> Carry {
+    let workspace: Shared<'_> = app.state();
+    let pinned: Vec<(String, String, Option<String>)> = match lock(&workspace) {
+        Ok(ws) => ws
+            .store
+            .state()
+            .sessions
+            .iter()
+            .filter(|s| s.agent == Agent::Claude && rates::key_for_shell(&s.shell) == scope)
+            .filter_map(|s| Some((s.id.clone(), s.account.clone()?.to_lowercase(), s.agent_session.clone())))
+            .collect(),
+        Err(_) => return Carry::default(),
+    };
+    // 기록 복사는 작업 공간 잠금 밖에서 한다(WSL 경로는 느릴 수 있다).
+    let mut out = Carry::default();
+    for (id, account, conv) in pinned {
+        let toward_profile = old.is_some_and(|o| o.eq_ignore_ascii_case(&account));
+        if !toward_profile && !new.eq_ignore_ascii_case(&account) {
+            continue; // 다른 계정의 고정 세션은 폴더가 그대로다
+        }
+        let Ok(profile) = crate::session_profile::profile_dir(app, scope, &account) else {
+            out.failed.push(id);
+            continue;
+        };
+        let (from, to) = if toward_profile { (default_dir.to_path_buf(), profile) } else { (profile, default_dir.to_path_buf()) };
+        // 대화 ID가 아직 없어도 경로는 남긴다(늦게 온 Stop이 ID를 저장하면 `run`이 그 ID로 옮긴다).
+        let Some(conv) = conv else {
+            out.moves.push((id, from, to));
+            continue;
+        };
+        match crate::session_profile::copy_transcript(&from, &to, &conv) {
+            Ok(true) => {}
+            Ok(false) => {
+                let forgot = match lock(&workspace) {
+                    Ok(mut ws) if ws.store.owns_lock() => ws.store.forget_agent_session(&id, &conv),
+                    _ => Err(String::new()),
+                };
+                if forgot.is_err() {
+                    out.unforgotten.push(id.clone());
+                }
+            }
+            Err(_) => {
+                out.failed.push(id);
+                continue;
+            }
+        }
+        out.moves.push((id, from, to));
+    }
+    out
 }
 
 /// 세션들을 멈추고 실제로 끝났는지 확인한다. 멈추지 못한 것이 하나라도 있으면 그 이유(이때는 로그인 파일을 바꾸면 안 된다:
@@ -944,6 +1107,22 @@ mod process_tests {
 
 #[cfg(test)]
 mod classify_tests {
+    #[test]
+    fn pinned_sessions_are_counted_per_account_and_unlinked_panes_separately() {
+        let row = |a: Option<&str>, running: bool, pane: bool| (a.map(str::to_string), running, pane);
+        let rows = [
+            row(Some("Me@x.com"), true, true),
+            row(Some("me@x.com"), true, true),
+            row(Some("work@x.com"), true, true), // 지금 기본 로그인과 같은 고정은 기본 쪽 수에 든다
+            row(None, true, true),
+            row(Some("me@x.com"), false, true), // 중계가 끊긴 세션은 고정 수가 아니라 끊김 수
+            row(None, false, false),            // 기록된 pane도 없으면 세지 않는다
+        ];
+        let (pinned, unlinked) = count_pinned(&rows, Some("WORK@x.com"));
+        assert_eq!(pinned, vec![PinnedCount { email: "me@x.com".into(), count: 2 }]);
+        assert_eq!(unlinked, 1);
+    }
+
     use super::*;
 
     #[test]

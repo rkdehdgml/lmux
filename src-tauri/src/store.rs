@@ -74,6 +74,19 @@ pub struct SessionRecord {
     /// 이 세션만 쓰는 Claude 계정(로그인 이메일, 소문자). 없으면 그 위치(Windows·WSL)의 기본 로그인.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// 워크플로가 지정한 모델(`--model`/`-m`). 비어 있으면 에이전트 기본값.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// Codex만: 읽기 전용 샌드박스(`-s read-only`)로 시작한다.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub readonly: bool,
+    /// 워크플로 규칙(시스템 지침)이 있는 세션. 규칙 파일을 못 읽으면 지침 없이 띄우지 않는다(파일·폴더가 사라져도 이 기록은 남는다).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rules_needed: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// 모바일 기기 접근 권한.
@@ -144,6 +157,9 @@ pub struct Settings {
     /// 자동 전환 후보에서 잠시 뺀 보관 계정(`<claude|codex>|<범위>|<계정>`).
     #[serde(default)]
     pub auto_switch_paused: Vec<String>,
+    /// 워크플로·옵시디언 메뉴 사용(홈 화면). 옛 저장 파일에는 없어 기본값(켬)으로 읽는다.
+    #[serde(default = "default_true")]
+    pub workflow_enabled: bool,
 }
 
 fn default_usage_refresh_secs() -> u32 {
@@ -218,6 +234,7 @@ impl Default for Settings {
             auto_switch_claude: false,
             auto_switch_codex: false,
             auto_switch_paused: Vec::new(),
+            workflow_enabled: true,
         }
     }
 }
@@ -567,6 +584,22 @@ impl Store {
         (store, warning)
     }
 
+    /// 순차 id 카운터를 `min` 이상으로 올린다(내리지 않는다). 저장은 다음 변경 때 함께 된다.
+    pub fn raise_next_id(&mut self, min: u64) {
+        self.state.next_id = self.state.next_id.max(min);
+    }
+
+    /// 이 인스턴스가 데이터를 바꿔도 되는지(두 번째 인스턴스·저장 불가 상태가 아닐 때).
+    pub fn writable(&self) -> bool {
+        self.locked.is_none()
+    }
+
+    /// 살아 있는 묶음·세션 목록을 믿고 진행 기록(Run)을 정리해도 되는지.
+    /// 읽기 전용이면 아니다. 손상 복구로 빈 상태가 된 경우는 호출 쪽이 생존 키가 비었는지로 막는다.
+    pub fn runs_prunable(&self) -> bool {
+        self.locked.is_none()
+    }
+
     /// 다른 앱 인스턴스가 이 데이터를 쓰고 있는지.
     pub fn used_elsewhere(&self) -> bool {
         self.used_elsewhere
@@ -705,6 +738,9 @@ impl Store {
                 tmux_pane_id: None,
                 tmux_session_name: None,
                 account: None,
+                model: String::new(),
+                readonly: false,
+                rules_needed: false,
             };
             state.sessions.push(session.clone());
             Ok(session)
@@ -801,6 +837,12 @@ impl Store {
 
     /// 세션이 쓸 Claude 계정을 기록한다(`None`은 기본 로그인). 같은 값이면 디스크에 다시 쓰지 않는다.
     pub fn set_session_account(&mut self, id: &str, account: Option<&str>) -> Result<(), String> {
+        self.set_session_account_with(id, account, None)
+    }
+
+    /// 계정을 바꾸며, 대화 ID가 아직 `forget`이면 같은 저장에서 지운다(한쪽만 저장되는 일이 없게,
+    /// 그사이 새로 저장된 대화 ID는 지우지 않게).
+    pub fn set_session_account_with(&mut self, id: &str, account: Option<&str>, forget: Option<&str>) -> Result<(), String> {
         let account = account.map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty());
         if let Some(a) = &account
             && (!a.contains('@') || a.len() > 254 || a.chars().any(char::is_control))
@@ -809,12 +851,32 @@ impl Store {
         }
         match self.state().sessions.iter().find(|s| s.id == id) {
             None => return Err("세션이 없어요".into()),
-            Some(s) if s.account == account => return Ok(()),
+            Some(s) if s.account == account && !(forget.is_some() && s.agent_session.as_deref() == forget) => return Ok(()),
             Some(_) => {}
         }
         self.change(|state| {
             let session = state.sessions.iter_mut().find(|s| s.id == id).ok_or("세션이 없어요")?;
             session.account = account;
+            if forget.is_some() && session.agent_session.as_deref() == forget {
+                session.agent_session = None;
+            }
+            Ok(())
+        })
+    }
+
+    /// 세션 생성 직후 모델·읽기 전용을 기록한다(값은 `agent::check_options`로 이미 검사한 것).
+    pub fn set_session_options(&mut self, id: &str, model: &str, readonly: bool) -> Result<(), String> {
+        self.change(|state| {
+            let session = state.sessions.iter_mut().find(|s| s.id == id).ok_or("세션이 없어요")?;
+            session.model = model.to_string();
+            session.readonly = readonly;
+            Ok(())
+        })
+    }
+
+    pub fn set_session_rules_needed(&mut self, id: &str, needed: bool) -> Result<(), String> {
+        self.change(|state| {
+            state.sessions.iter_mut().find(|s| s.id == id).ok_or("세션이 없어요")?.rules_needed = needed;
             Ok(())
         })
     }
@@ -836,6 +898,9 @@ impl Store {
             if agent != Agent::Claude {
                 session.account = None;
             }
+            // 모델·읽기 전용은 에이전트마다 뜻이 달라 바꾸면 지운다.
+            session.model.clear();
+            session.readonly = false;
             Ok(())
         })?;
         Ok(true)
@@ -861,6 +926,14 @@ impl Store {
     }
 
     /// 저장한 대화 ID를 지운다(그 대화가 기록으로 남지 않아 이어받을 수 없을 때).
+    /// 대화 ID가 아직 `conversation`일 때만 지운다(그사이 새로 저장된 ID는 남긴다). 실제로 지웠으면 true.
+    pub fn forget_agent_session(&mut self, id: &str, conversation: &str) -> Result<bool, String> {
+        if !self.state().sessions.iter().any(|s| s.id == id && s.agent_session.as_deref() == Some(conversation)) {
+            return Ok(false);
+        }
+        self.clear_agent_session(id).map(|()| true)
+    }
+
     pub fn clear_agent_session(&mut self, id: &str) -> Result<(), String> {
         if !self.state().sessions.iter().any(|s| s.id == id && s.agent_session.is_some()) {
             return Ok(());
@@ -1569,6 +1642,40 @@ mod tests {
     }
 
     #[test]
+    fn runs_are_prunable_only_on_a_writable_store() {
+        let temp = Temp::new("prunable");
+        let data = temp.sub("data");
+        let (fresh, _) = Store::open(&data);
+        assert!((fresh.writable(), fresh.runs_prunable()) == (true, true));
+        drop(fresh);
+        fs::write(data.join(FILE), "{ not json").unwrap();
+        let (recovered, warning) = Store::open(&data);
+        assert!(warning.is_some());
+        assert!(recovered.writable(), "복구된 뒤에는 저장은 된다");
+        drop(recovered);
+        fs::write(data.join(FILE), r#"{"version":99}"#).unwrap();
+        let (newer, _) = Store::open(&data);
+        assert!((newer.writable(), newer.runs_prunable()) == (false, false));
+        drop(newer);
+        fs::remove_file(data.join(FILE)).unwrap();
+        let (first, _) = Store::open(&data);
+        let (second, _) = Store::open(&data);
+        assert!(first.runs_prunable());
+        assert!(!second.writable() && !second.runs_prunable(), "두 번째 인스턴스는 변경 불가");
+    }
+
+    #[test]
+    fn workflow_enabled_defaults_on_for_old_settings_files() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(value["workflowEnabled"], true);
+        value.as_object_mut().unwrap().remove("workflowEnabled");
+        assert!(serde_json::from_value::<Settings>(value).unwrap().workflow_enabled);
+        let mut full = serde_json::to_value(Settings::default()).unwrap();
+        full["workflowEnabled"] = serde_json::json!(false);
+        assert!(!serde_json::from_value::<Settings>(full).unwrap().workflow_enabled);
+    }
+
+    #[test]
     fn never_overwrites_a_newer_file() {
         let temp = Temp::new("newer");
         let data = temp.sub("data");
@@ -1782,6 +1889,16 @@ mod tests {
         // 계정이 없으면 파일에 필드를 쓰지 않는다(옛 버전도 읽을 수 있다).
         let raw = fs::read_to_string(data.join("state.json")).unwrap_or_default();
         assert!(!raw.contains("\"account\""), "{raw}");
+        // 계정과 대화 ID를 한 번에 바꾼다.
+        store.set_agent_session(&id, "conv").unwrap();
+        store.set_session_account_with(&id, Some("b@x.com"), Some("conv")).unwrap();
+        let s = store.state().sessions.iter().find(|s| s.id == id).unwrap();
+        assert_eq!((s.account.as_deref(), s.agent_session.as_deref()), (Some("b@x.com"), None));
+        // 그사이 다른 대화 ID가 저장됐으면 지우지 않는다.
+        store.set_agent_session(&id, "newer").unwrap();
+        store.set_session_account_with(&id, Some("c@x.com"), Some("conv")).unwrap();
+        let s = store.state().sessions.iter().find(|s| s.id == id).unwrap();
+        assert_eq!((s.account.as_deref(), s.agent_session.as_deref()), (Some("c@x.com"), Some("newer")));
     }
 
     #[test]

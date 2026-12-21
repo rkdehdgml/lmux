@@ -1,0 +1,2 @@
+# 교차검증 7차 (읽기 전용, 좁게)
+**파일을 수정하지 마라.** 한국어. `docs/reviews/workflow-r6.md`가 아니라 `/tmp` 원문 대신 코드를 직접 보고, 6차에서 지적된 H-01(스킬 이름 주입), H-02(readonly 약화), M-01, M-02, M-07, M-08, M-09, L-01, L-02, M-04~M-06이 `src/workflowJson.ts`·`WorkflowShareDialogs.tsx`·`WorkflowEditor.tsx`, `src-tauri/src/workflow.rs`(`valid_skill_name`, `validate`)·`agent_options.rs`에서 실제로 고쳐졌는지 반증하며 확인하라. 고쳐지지 않았거나 수정이 만든 새 결함(정상 가져오기·내보내기 왕복 거절, 정상 스킬명을 잘못 거절 등)만 보고. 표 + 새 결함(심각도·근거 파일:줄) + 마지막에 "높음·중간 개수".

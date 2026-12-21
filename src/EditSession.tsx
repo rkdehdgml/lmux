@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AGENTS, type Agent, type ClaudeSwitchInfo, type SessionRecord } from "./api";
 import { Dialog } from "./Dialog";
-import { accountChoices, defaultLabel } from "./sessionAccounts";
+import { accountChoices, defaultLabel, optionLabel } from "./sessionAccounts";
 
 export type SessionEdit = { name: string; agent: Agent; customCommand: string; account: string | null };
 
@@ -20,7 +20,7 @@ export function EditSession({ session, infos, onSave, onClose }: Props) {
   const [command, setCommand] = useState(session.customCommand);
   const own = session.account?.toLowerCase() ?? "";
   const [account, setAccount] = useState(own);
-  const { current, options } = accountChoices(infos, session.shell);
+  const { current, options, hasOther } = accountChoices(infos, session.shell);
   const list = own && !options.includes(own) ? [own, ...options] : options;
   const agentChanged = agent !== session.agent || (agent === "custom" && command.trim() !== session.customCommand);
   const accountChanged = agent === "claude" && account !== own;
@@ -67,14 +67,14 @@ export function EditSession({ session, infos, onSave, onClose }: Props) {
           <span className="hint dim">에이전트를 바꾸면 도는 세션을 끝내고 새로 열어요. 이전 대화는 이어받지 못해요.</span>
         )}
       </div>
-      {agent === "claude" && (options.length > 0 || own) && (
+      {agent === "claude" && (hasOther || own) && (
         <div className="field">
           <label htmlFor="es-account">계정</label>
           <select id="es-account" className="input" value={account} onChange={(e) => setAccount(e.target.value)}>
             <option value="">{defaultLabel(current)}</option>
             {list.map((e) => (
               <option key={e} value={e}>
-                {e}
+                {optionLabel(e, current)}
                 {e === own ? " (현재)" : ""}
               </option>
             ))}

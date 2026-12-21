@@ -386,12 +386,26 @@ body.dragging .project-actions { opacity: 0 !important; pointer-events: none !im
 /* 한 줄 행: 1줄째 이름·종류·상태, 2줄째 컨텍스트 막대·위치 */
 .sess-l1 { display: flex; align-items: baseline; gap: 6px; min-width: 0 }
 .sess-l2 { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 2px }
-.sess-name { flex: none; max-width: 55%; font-weight: 600 }
-.sess-kind { flex: 1; min-width: 0 }
+/* 좁으면 셸 표시가 먼저 줄고(사라지고) 이름은 나중에 줄어든다. */
+.sess-name { flex: 0 1 auto; min-width: 0; font-weight: 600 }
+.sess-kind { flex: 1 100 0; min-width: 0 }
 .sess-sub { flex: none; font-weight: 600 }
 .sess-sub.st-working { color: var(--working) }
 .sess-sub.st-waiting { color: var(--waiting) }
-.sess-sub.st-done { color: var(--done) }
+.sess-sub.st-done { color: var(--dim); font-weight: 400 }
+/* 안 읽은 완료: 끝났는데 아직 화면에서 보지 않은 세션(D132). 보면 흐린 "완료"가 된다. */
+.sess-wrap.unread .sess-sub.st-done { color: var(--done); font-weight: 600 }
+.sess-wrap.unread .sess-sub.st-done::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  vertical-align: 1px;
+  border-radius: 50%;
+  background: var(--done);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--done) 25%, transparent);
+}
 .sess-sub.st-running, .sess-sub.st-idle, .sess-sub.st-exited { color: var(--dim); font-weight: 400 }
 .sess-sub.st-failed { color: var(--error) }
 .sess-place { flex: none; font-size: 10.5px; color: var(--dim) }
@@ -1084,22 +1098,12 @@ body.dragging * {
   border-radius: 9px;
   position: relative;
 }
-/* 트리: 프로젝트 아래로 들여쓰고, 세로 안내선에 가로 가지를 붙인다. */
+/* 트리(D131 A안): 프로젝트 아래는 들여쓰기만 하고 선을 긋지 않는다. 선은 묶음에만 둔다(선 = 한 묶음). */
 .project-children {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-left: 16px;
-  padding-left: 10px;
-  border-left: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
-}
-.sess-wrap::before {
-  content: "";
-  position: absolute;
-  left: -10px;
-  top: 50%;
-  width: 8px;
-  border-top: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
+  margin-left: 14px;
 }
 .sess-wrap:hover { background: var(--surface-2); }
 .sess-wrap.on { background: #1c2130; }
@@ -1157,6 +1161,7 @@ body.dragging * {
 /* accounts-panel: 계정 사용량 모달 (Accounts.dc.html 기준) */
 .accounts-overlay { position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:200;display:flex;align-items:flex-start;justify-content:center;padding:40px 20px;overflow-y:auto }
 .accounts-panel { width:100%;max-width:900px;background:#0F1115;border:1px solid #2A2F3A;border-radius:16px;padding:32px 40px;display:flex;flex-direction:column;gap:24px;font-family:'Noto Sans KR',sans-serif;color:#E6E8EE }
+.accounts-panel .banner { position:sticky;top:0;z-index:1;margin:0 }
 .accounts-header { display:flex;align-items:center;gap:12px;flex-wrap:wrap }
 .accounts-title-block { flex:1;min-width:260px }
 .accounts-title { margin:0;font-size:22px;font-weight:700 }
@@ -1221,33 +1226,38 @@ body.dragging * {
 .name-input:focus { outline: none }
 .sess-wrap > .name-input { margin: 6px 8px }
 
-/* 세션 묶음: 프로젝트 아래 약한 테두리의 카드, 멤버는 한 줄씩 */
+/* 세션 묶음: 왼쪽 굵은 색 막대 하나와 옅은 바탕으로 머리 줄과 멤버를 한 덩어리로 보인다. */
 .sess-group {
   position: relative;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 4px;
-  border: 1px solid color-mix(in srgb, var(--working) 45%, transparent);
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--working) 6%, var(--surface));
+  margin: 3px 0;
+  padding: 2px 0 4px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--working) 5%, transparent);
 }
 .sess-group::before {
   content: "";
   position: absolute;
-  left: -11px;
-  top: 18px;
-  width: 9px;
-  border-top: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--working);
 }
-.sess-group-bar { display: flex; align-items: center }
+.sess-group.shown { background: color-mix(in srgb, var(--shown) 9%, transparent) }
+.sess-group.shown::before { background: var(--shown) }
+.sess-group-bar { display: flex; align-items: center; border-radius: 9px }
+.sess-group-bar:hover { background: var(--surface-2) }
 .sess-group-head {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
-  padding: 4px 8px;
+  padding: 6px 10px;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -1255,24 +1265,100 @@ body.dragging * {
   font-size: 12.5px;
   font-weight: 600;
   text-align: left;
-  border-radius: 7px;
+  border-radius: 9px;
 }
-.sess-group-head:hover { background: var(--surface-2) }
-.sess-group-name { min-width: 0; word-break: keep-all; overflow-wrap: break-word } /* 한글도 단어(공백) 단위로 줄바꿈 */
-.sess-group-count { font-size: 11px; font-weight: 400; color: var(--working); white-space: nowrap; flex-shrink: 0 }
+.sess-group-head .icon { flex: none; width: 14px; height: 14px; color: var(--working) }
+.sess-group-head { flex-wrap: wrap; row-gap: 4px } /* 좁은 사이드바에서 배지가 아래 줄로 내려가게 */
+.sess-group-name { flex: 1 1 5em; min-width: 5em; word-break: keep-all; overflow-wrap: anywhere } /* 이름 칸이 한 글자 폭으로 줄지 않게 */
+.sess-group-head .wf-chip.side { margin-left: 0 }
+.sess-group-count {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--working);
+  background: color-mix(in srgb, var(--working) 14%, transparent);
+}
 .sess-group-bar:hover .sess-del { opacity: 1 }
-.sess-wrap.in-group::before { display: none }
-/* 묶음 안 칸을 화면 분할 모양으로: 2개 좌우, 3개 왼쪽 1·오른쪽 2, 4개 2×2(열 방향 순서) */
-.sess-members { display: flex; flex-direction: column; gap: 2px }
-.sess-members .sess-wrap { min-width: 0; align-items: stretch }
-.sess-members .sess-wrap:not(.on):not(:hover):not(.dragged) { background: color-mix(in srgb, var(--surface-2) 55%, transparent) }
-.sess-members .sess { align-items: flex-start; gap: 8px; padding: 6px 8px }
-.sess-members .sess .dot { margin-top: 5px }
+/* 묶음 멤버: 같은 막대 안에 쌓는다(따로 들여 쓰거나 선을 긋지 않는다). */
+.sess-members {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sess-members .sess-wrap { min-width: 0 }
+.sess-members .sess { gap: 8px; padding: 6px 8px }
 .sess-members .sess-text { min-width: 0 }
+/* 트리 펼침 표시(펼치면 아래, 접으면 오른쪽) */
+.twistie { display: inline-flex; flex: none; color: var(--dim); transition: transform 0.12s }
+.twistie .icon { width: 12px; height: 12px }
+.project-toggle[aria-expanded="true"] .twistie { transform: rotate(90deg) }
+.project-toggle:hover .twistie { color: var(--text) }
+@media (prefers-reduced-motion: reduce) {
+  .twistie { transition: none }
+}
+/* 에이전트 표시: 글자(C=Claude, X=Codex, >_=셸, $=사용자 명령)와 오른쪽 아래 상태 배지 */
+.agent-mark {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  font: 700 10px/1 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--muted);
+  background: var(--control);
+}
+.agent-mark.a-claude { color: #d97757; background: color-mix(in srgb, #d97757 16%, var(--surface)) }
+/* 밝은 테마에서는 10px 글자 대비가 모자라 더 진한 주황(흰 바탕 약 5.6:1) */
+[data-theme="light"] .agent-mark.a-claude,
+[data-theme="pink"] .agent-mark.a-claude { color: #a8461f }
+.agent-mark.a-codex { color: var(--text); background: color-mix(in srgb, var(--text) 12%, var(--surface)) }
+.agent-mark .dot { position: absolute; right: -3px; bottom: -3px; width: 8px; height: 8px; outline: 2px solid var(--surface) }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
 /* 이름 바꾸기·삭제 단추는 마우스를 올렸을 때만 칸 오른쪽 위에 겹쳐 나온다(제목 줄을 가리지 않게 제목은 줄 아래로 밀지 않고 단추 배경을 둔다). */
 .sess-wrap .sess-del { position: absolute; top: 2px; right: 2px; margin: 0; padding: 2px 4px; background: var(--surface-2); z-index: 1 }
 .sess-wrap .sess-del:nth-of-type(2) { right: 26px }
 .sess-wrap .sess-del:nth-of-type(4) { right: 50px }
+.sess-wrap .sess-del:nth-of-type(5) { right: 74px }
+.sess-pin.pinned { color: var(--working) }
+/* 고정 구역(D132): 프로젝트 목록 위. 사본 줄이라 원래 자리에도 그대로 있다. */
+.side-pinned { display: flex; flex-direction: column; gap: 2px; margin-bottom: 4px; flex: none; max-height: 30vh; overflow-y: auto }
+.side-head-pin { display: inline-flex; align-items: center; gap: 5px }
+.side-head-pin .icon { width: 12px; height: 12px }
+/* 세션 정보 카드(D132): 세션 줄에 머무르면 오른쪽에 뜬다. */
+.sess-card {
+  position: fixed;
+  z-index: 50;
+  width: 300px;
+  padding: 12px;
+  border: 1px solid var(--control);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px #0008;
+  font-size: 12px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+.sess-card-head { display: flex; align-items: center; gap: 8px; font-size: 13.5px }
+.sess-card-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.sess-card-head .sess-sub { margin-left: auto; font-size: 11.5px }
+.sess-card-sub { margin: 4px 0 8px; color: var(--muted) }
+.sess-card dl { display: grid; grid-template-columns: 64px 1fr; gap: 4px 8px; margin: 0 0 10px }
+.sess-card dt { color: var(--dim) }
+.sess-card dd { margin: 0; word-break: break-all }
+.sess-card-acts { display: flex; gap: 6px }
+.sess-card-acts .btn { flex: 1 }
 .acct-chip { margin-left: 6px; padding: 0 5px; border-radius: 4px; background: var(--control); color: var(--text); font-size: 10px }
 .sess-wrap[data-axis="x"].drop-before::after,
 .sess-wrap[data-axis="x"].drop-after::after { top: 6px; bottom: 6px; height: auto; width: 3px }
@@ -1280,16 +1366,15 @@ body.dragging * {
 .sess-wrap[data-axis="x"].drop-after::after { right: -3px; left: auto }
 .sess-no { flex: none; width: 12px; font-size: 11px; color: var(--dim); text-align: center }
 /* 화면에 띄운 단일 세션·묶음만 다른 색(docs/mockups/session-shown.dc.html). 놓을 자리 표시보다 앞에 둔다. */
-.sess-wrap.on:not(.in-group):not(.dragged):not(.drop-merge),
-.sess-group.shown {
+.sess-wrap.on:not(.in-group):not(.dragged):not(.drop-merge) {
   box-shadow: inset 0 0 0 2px var(--shown);
   background: color-mix(in srgb, var(--shown) 18%, var(--surface));
 }
-.sess-group.shown { border-color: transparent }
-/* 승인 대기 세션이 든 묶음은 노란 막대(화면에 띄운 묶음의 보라가 우선) */
-.sess-group.attn:not(.shown) { box-shadow: inset 3px 0 0 var(--waiting) }
+/* 화면에 띄운 묶음은 막대·아이콘이 보라, 승인 대기 세션이 든 묶음은 노란 막대(보라가 우선) */
+.sess-group.shown .sess-group-head .icon { color: var(--shown) }
+.sess-group.attn:not(.shown)::before { background: var(--waiting) }
 .sess-group.shown .sess-wrap.on:not(.dragged) { background: color-mix(in srgb, var(--shown) 12%, var(--surface)) }
-.sess-group.shown .sess-group-count { color: var(--shown) }
+.sess-group.shown .sess-group-count { color: var(--shown); background: color-mix(in srgb, var(--shown) 16%, transparent) }
 /* 끌어서 놓을 자리 표시 */
 /* 사이드바 빈 곳에 놓으면 묶음에서 빠진다는 표시 */
 .sidebar.drop-out { box-shadow: inset 0 0 0 2px var(--working); }
@@ -1619,3 +1704,142 @@ body.dragging * {
 .side-help-tip p:last-child { margin: 0 }
 .side-help:hover .side-help-tip,
 .side-help:focus-within .side-help-tip { display: block }
+
+/* ── 워크플로·홈·옵시디언 (색은 테마 변수만 쓴다) ── */
+:root { --agent-claude: #d97757; --wf-loop: var(--waiting) }
+[data-theme="light"], [data-theme="pink"] { --agent-claude: #a8461f }
+.main.home-open { position: relative }
+.home-view { position: absolute; inset: 0; z-index: 3; overflow: auto; background: var(--surface); border-radius: 12px; padding: 16px 18px }
+.home-view h3, .set-workflow h3, .set-obsidian h3 { margin: 0 0 12px; font-size: 15px }
+.home-card { background: var(--surface-2); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px }
+.home-card-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px }
+.home-next { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px }
+.home-ago { margin-left: auto }
+.home-graph { overflow-x: auto }
+.link-btn { background: none; border: 0; color: var(--working); cursor: pointer; font: inherit; padding: 0 4px }
+.tip { color: var(--dim); font-size: 11.5px; margin: 4px 0 }
+.warn { color: var(--waiting) }
+.done-text { color: var(--done) }
+.wf-chip { font-size: 10.5px; padding: 0 7px; border-radius: 999px; line-height: 17px; white-space: nowrap; background: color-mix(in srgb, var(--accent) 24%, transparent); color: var(--working) }
+.wf-chip.wait { background: color-mix(in srgb, var(--waiting) 25%, transparent); color: var(--waiting) }
+.wf-chip.done { background: color-mix(in srgb, var(--done) 25%, transparent); color: var(--done) }
+.wf-chip.loop { background: color-mix(in srgb, var(--wf-loop) 25%, transparent); color: var(--wf-loop) }
+.wf-chip.bad { background: color-mix(in srgb, var(--error) 25%, transparent); color: var(--error) }
+.wf-chip.side { margin-left: 6px; flex: none }
+.side-home { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: 9px; background: transparent; color: var(--text); font: inherit; font-weight: 700; cursor: pointer; text-align: left }
+.side-home:hover, .side-home.on { background: var(--control) }
+.side-count { margin-left: auto }
+.wf-tag { font-size: 10.5px; font-weight: 700; border-radius: 5px; padding: 0 6px; line-height: 17px }
+.wf-tag.old { background: color-mix(in srgb, var(--done) 22%, transparent); color: var(--done) }
+.wf-tag.new { background: color-mix(in srgb, var(--waiting) 25%, transparent); color: var(--waiting) }
+.wf-rule { padding: 4px 8px; border-radius: 8px; background: var(--surface); margin: 4px 0; font-size: 12px }
+.wf-ck { display: flex; gap: 6px; align-items: center; font-size: 12px; margin: 4px 0 }
+/* 홈 그래프(SVG) */
+.wf-graph { display: block; max-width: 100%; height: auto; margin: 10px 0 }
+.wf-gn { fill: var(--surface); stroke: var(--control); stroke-width: 2 }
+.wf-gn.done { stroke: var(--done); fill: color-mix(in srgb, var(--done) 14%, var(--surface)) }
+.wf-gn.run { stroke: var(--working); stroke-width: 3 }
+.wf-gn.ask { stroke: var(--waiting); stroke-dasharray: 5 3 }
+.wf-gn.bad { stroke: var(--error) }
+.wf-gt { fill: var(--text); font-size: 12.5px; font-weight: 700 }
+.wf-gs { fill: var(--dim); font-size: 10.5px }
+.wf-gs.loop { fill: var(--wf-loop) }
+.wf-ge { stroke: var(--dim); fill: none; stroke-width: 1.8 }
+.wf-ge.loop { stroke: var(--wf-loop); stroke-dasharray: 5 4 }
+.wf-gm { font-size: 13px; font-weight: 700; fill: var(--dim) }
+.wf-gm.done { fill: var(--done) } .wf-gm.run { fill: var(--working) } .wf-gm.ask { fill: var(--waiting) }
+/* 설정 > 워크플로 */
+.wf-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 14px }
+.wf-li { display: block; width: 100%; text-align: left; padding: 8px 10px; border-radius: 9px; border: 0; background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer; margin-bottom: 6px }
+.wf-li.on { outline: 2px solid var(--accent) }
+.wf-new { width: 100%; justify-content: center }
+.wf-actions { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; flex-wrap: wrap }
+.wf-ed { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 12px; height: max(480px, calc(100vh - 330px)) }
+.wf-cvw { display: flex; flex-direction: column; min-height: 0; background: var(--terminal); border-radius: 12px; overflow: hidden }
+.wf-tb { display: flex; gap: 6px; align-items: center; padding: 8px 10px; flex-wrap: wrap; background: var(--surface-2) }
+.wf-inline { display: flex; gap: 6px; align-items: center; font-size: 12px }
+.wf-inline .input { width: auto; padding: 5px 8px }
+.wf-hint { padding: 6px 12px; font-size: 11.5px }
+.wf-cv { position: relative; flex: 1; overflow: hidden; background-image: radial-gradient(var(--control) 1px, transparent 1px); background-size: 18px 18px }
+.wf-cv { cursor: grab }
+.wf-cv:active { cursor: grabbing }
+.wf-nd { cursor: move }
+.wf-zoom { position: absolute; right: 8px; bottom: 8px; font-size: 11px; padding: 3px 8px; opacity: .85 }
+.wf-cvi { position: absolute; left: 0; top: 0; transform-origin: 0 0; width: 1px; height: 1px }
+.wf-eg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible }
+.wf-edge { fill: none; stroke: var(--dim); stroke-width: 2 }
+.wf-edge.loop { stroke: var(--wf-loop); stroke-dasharray: 6 4 }
+.wf-edge.tmp { stroke: var(--accent); stroke-dasharray: 6 4 }
+.wf-arrow { fill: var(--dim) } .wf-arrow.loop { fill: var(--wf-loop) }
+.wf-nd { position: absolute; width: 170px; height: 68px; border-radius: 11px; background: var(--surface); border: 2px solid var(--control); padding: 7px 10px; cursor: grab; user-select: none; touch-action: none }
+.wf-nd.claude { border-color: color-mix(in srgb, var(--agent-claude) 60%, var(--control)) }
+.wf-nd.codex { border-color: color-mix(in srgb, var(--done) 60%, var(--control)) }
+.wf-nd.user { border-style: dashed; border-color: var(--waiting) }
+.wf-nd.sel { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 55%, transparent) }
+.wf-nd.from { box-shadow: 0 0 0 3px var(--waiting) }
+.wf-nd.drop { box-shadow: 0 0 0 3px var(--done) }
+.wf-nd b { display: block; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.wf-ag, .wf-sm { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.wf-no { color: var(--working); font-weight: 700; margin-right: 4px }
+.wf-port { position: absolute; left: 50%; bottom: -9px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: var(--accent); cursor: crosshair; border: 2px solid var(--surface) }
+.wf-panel { background: var(--surface-2); border-radius: 12px; padding: 12px; overflow: auto }
+.wf-panel h4 { margin: 0 0 6px; font-size: 14px }
+.wf-edgerow { display: flex; gap: 6px; align-items: center; font-size: 12px; margin: 2px 0 }
+.wf-yaml { background: var(--terminal); color: var(--muted); border-radius: 10px; padding: 10px 12px; font: 12px var(--mono); overflow: auto; max-height: 55vh; margin: 0; white-space: pre }
+@media (max-width: 900px) { .wf-layout, .wf-ed { grid-template-columns: minmax(0, 1fr) } .wf-ed { height: auto } .wf-cv { min-height: 320px } }
+/* 설정 > 옵시디언 (노트 영역은 Obsidian 느낌의 어두운 면 대신 테마 변수) */
+.ob-row { display: flex; gap: 8px }
+.ob-row .input { flex: 1 }
+.ob-view { display: grid; grid-template-columns: 240px minmax(0, 1fr); height: max(300px, calc(100vh - 420px)); border-radius: 12px; overflow: hidden; background: var(--surface-2); margin-top: 8px }
+.ob-tree { background: var(--control); padding: 8px 0; overflow: auto; font-size: 12.5px }
+.ob-fd, .ob-fl { display: block; width: calc(100% - 12px); margin: 0 6px; padding-top: 3px; padding-bottom: 3px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font: inherit; text-align: left; cursor: pointer }
+.ob-fl { color: var(--text) }
+.ob-fd:hover, .ob-fl:hover { background: var(--surface-2) }
+.ob-fl.on { background: color-mix(in srgb, var(--shown) 25%, transparent) }
+.ob-note { padding: 14px 26px; overflow: auto }
+.ob-note h1 { font-size: 22px; margin: 8px 0 }
+.ob-note h2 { font-size: 16px; margin: 14px 0 4px }
+.ob-note p { margin: 4px 0 }
+.ob-note li { margin: 2px 0 2px 18px }
+.ob-head { font-size: 11.5px; color: var(--dim); border-bottom: 1px solid var(--control); padding-bottom: 6px; margin-bottom: 10px }
+.ob-props { border: 1px solid var(--control); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px }
+.ob-pr { display: grid; grid-template-columns: 90px 1fr; font-size: 12.5px; padding: 2px 0 }
+.ob-pr span { color: var(--dim) }
+.ob-wl { background: none; border: 0; padding: 0; color: var(--shown); cursor: pointer; font: inherit }
+
+.dialog.wide { width: min(1180px, calc(100vw - 32px)) }
+.dialog.wide .dialog-body { overflow: auto; max-height: calc(100vh - 190px) }
+.home-tabs { display: flex; gap: 6px; margin: 0 0 12px; border-bottom: 1px solid var(--control); padding-bottom: 8px }
+.home-tab { border: 0; border-radius: 8px; padding: 6px 14px; background: transparent; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer }
+.home-tab:hover { background: var(--control) }
+.home-tab[aria-selected="true"] { background: var(--control); color: var(--text) }
+.wf-in { position: absolute; left: 50%; top: -9px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: var(--accent); border: 2px solid var(--surface); pointer-events: auto }
+.wf-nd.drop .wf-in { background: var(--done); transform: scale(1.4); box-shadow: 0 0 0 3px color-mix(in srgb, var(--done) 40%, transparent) }
+.wf-skchips { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; font-size: 12px }
+.wf-skchips .wf-chip { border: 1px solid var(--accent, #3b82f6); background: transparent; color: inherit; border-radius: 12px; padding: 1px 8px; font-size: 11.5px; cursor: pointer }
+.wf-sk { display: flex; gap: 8px; align-items: flex-start; padding: 5px 6px; border-radius: 6px; cursor: pointer; border-bottom: 1px solid var(--control) }
+.wf-sk:hover { background: var(--control) }
+.wf-sk.on { background: rgba(59,130,246,.14) }
+.wf-sk input { margin-top: 3px }
+.wf-sk b { display: block; font-size: 12.5px }
+.wf-sk small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.35 }
+.wf-skl { max-height: 260px; overflow: auto; border: 1px solid var(--control); border-radius: 6px; padding: 4px 8px; margin-top: 4px }
+.wf-skl small { font-size: 10.5px }
+.wf-share { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px }
+.wf-prev { max-height: 46vh; overflow: auto; font-size: 12px }
+.wf-prev pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 2px 0 8px; padding: 6px; background: var(--control); border-radius: 6px }
+
+/* 워크플로 편집기: 화면을 꽉 채우는 창 */
+.dialog.full { width: calc(100vw - 24px); max-width: none; height: calc(100vh - 24px); max-height: none }
+.dialog.full form { display: flex; flex-direction: column; height: 100% }
+.dialog.full .dialog-body { flex: 1; min-height: 0; max-height: none; overflow: hidden }
+.dialog.full .dialog-body > .wf-editor { display: flex; flex-direction: column; flex: 1; min-height: 0 }
+.dialog.full .wf-actions { flex: none }
+.dialog.full .wf-ed { flex: 1; height: auto; min-height: 0 }
+@media (min-width: 901px) { .dialog.full .wf-ed { grid-template-columns: minmax(0, 1fr) 420px } }
+@media (max-width: 900px) { .dialog.full .dialog-body { overflow: auto } .dialog.full .wf-ed { flex: none; height: 640px } }
+.dialog.full .wf-skl { max-height: 320px }
+textarea.input.wf-prompt { resize: vertical; min-height: 180px; line-height: 1.5; font-size: 13px }
+
+.wf-origin { margin-left: 6px; font-size: 10px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--control); color: var(--dim); vertical-align: middle }
+.side-help .btn { display: flex; align-items: center; justify-content: center; height: 100%; padding: 0; line-height: 1 }

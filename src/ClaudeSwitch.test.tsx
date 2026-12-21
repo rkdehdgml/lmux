@@ -32,6 +32,20 @@ describe("ClaudeSwitch", () => {
   });
   afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+  test("기본 계정 세션과 계정별 고정 세션, 연결 끊긴 세션을 따로 센다", async () => {
+    vi.mocked(api.claudeSwitchList).mockResolvedValue([info({ sessions: 1, pinned: [{ email: "b@x.com", count: 2 }], unlinked: 1 })]);
+    render(<ClaudeSwitch onNotice={() => {}} />);
+    expect(await screen.findByText(/기본 계정 Claude 세션 1개 · b@x.com 고정 2개 · 화면 연결 끊김 1개\(살아 있는지 미확인\)/)).toBeTruthy();
+  });
+
+  test("세션이 시작·종료되면 목록을 다시 읽는다", async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    render(<ClaudeSwitch onNotice={() => {}} />);
+    await screen.findByText(/기본 계정 Claude 세션 2개/);
+    const names = vi.mocked(listen).mock.calls.map((c) => c[0]);
+    expect(names).toEqual(expect.arrayContaining(["session-spawned", "session-exit"]));
+  });
+
   test("범위 이름", () => {
     expect(scopeLabel("default")).toBe("Windows");
     expect(scopeLabel("wsl:Ubuntu")).toBe("WSL · Ubuntu");

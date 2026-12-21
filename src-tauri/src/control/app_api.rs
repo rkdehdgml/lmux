@@ -80,6 +80,12 @@ pub trait Host: Send + Sync + 'static {
     fn start_hidden(&self, project_id: &str, agent: Agent, prompt: &str) -> Result<(String, u64), String>;
     /// 세션의 다음 지시 대기열이 바뀌었다(화면에 알린다).
     fn queue_changed(&self, _id: &str, _queue: &super::delegate::QueueView) {}
+    /// 앱 데이터 폴더(워크플로·Run 저장 위치). 없으면 워크플로 명령을 쓸 수 없다.
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// Run이 바뀌었다(`lmux-runs` 이벤트로 홈 화면에 알린다).
+    fn runs_changed(&self) {}
 }
 
 pub struct Control<H: Host> {
@@ -415,7 +421,7 @@ impl<H: Host> Control<H> {
                         e.after_paste()
                     })?;
                 // 사람이 넣은 대기열 본문은 기록에 남기지 않는다.
-                self.host.log_send(caller, &target.id, if log { &text } else { "[다음 지시 대기열: 본문 기록 안 함]" });
+                self.host.log_send(caller, &target.id, if log { &text } else { "[본문 기록 안 함: 대기열·handoff]" });
                 return Ok((target.id.clone(), act.run, mark));
             }
             drop(guard);
@@ -509,7 +515,10 @@ impl<H: Host> ControlApi for Control<H> {
     }
 
     fn screen(&self, caller: Option<&str>, id: &str, lines: usize) -> Result<String, ApiError> {
-        let (_, snap) = self.live(id, caller)?;
+        // 찍기 직전 시각까지 끝난 작업만 "읽음"으로 본다(이 뒤에 끝난 작업은 찍은 화면에 없다). 찍기에 실패하면 지우지 않는다.
+        let at = self.before_read();
+        let (row, snap) = self.live(id, caller)?;
+        self.read_by(caller, &row.id, at);
         // 사람이 결과를 읽는 용도라 화면 위로 밀려난 줄까지 포함한다.
         Ok(render_history(&snap.bytes, snap.cols, snap.rows, lines))
     }
@@ -522,6 +531,15 @@ impl<H: Host> ControlApi for Control<H> {
         wait: Option<u64>,
     ) -> Result<(), ApiError> {
         self.deliver(caller, id, text, wait, None, true).map(|_| ())
+    }
+
+    fn send_unlogged(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<(), ApiError> {
+        // handoff(호출 세션이 있는 비기록 전송): 워크플로 구성원은 같은 Run 구성원에게만 넘길 수 있다.
+        if caller.is_some() {
+            let target = self.resolve(id, caller)?;
+            self.wf_check_handoff(caller, &target.id)?;
+        }
+        self.deliver(caller, id, text, wait, None, false).map(|_| ())
     }
 
     fn send_notify(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<Option<String>, ApiError> {
@@ -615,6 +633,22 @@ impl<H: Host> ControlApi for Control<H> {
             },
         };
         Ok(SpawnResult { info, prompt, notify, warning })
+    }
+
+    fn workflow_step(&self, caller: Option<&str>, no: usize, done: bool) -> Result<serde_json::Value, ApiError> {
+        self.wf_step(caller, no, done)
+    }
+
+    fn workflow_guide(&self, caller: Option<&str>) -> Result<String, ApiError> {
+        self.wf_guide(caller)
+    }
+
+    fn workflow_context(&self, caller: Option<&str>) -> Result<String, ApiError> {
+        self.wf_context(caller)
+    }
+
+    fn workflow_lessons(&self, caller: Option<&str>) -> Result<serde_json::Value, ApiError> {
+        self.wf_lessons(caller)
     }
 }
 
@@ -757,6 +791,9 @@ pub(super) mod test_support {
         pub snapshot_calls: usize,
         pub prompts: Vec<String>,
         pub queue_events: Vec<(String, super::super::delegate::QueueView)>,
+        /// 워크플로 시험용 데이터 폴더와 프로젝트 목록(없으면 기본값).
+        pub data_dir: Option<std::path::PathBuf>,
+        pub projects: Option<Vec<ProjectRow>>,
     }
 
     #[derive(Clone, Default)]
@@ -800,7 +837,13 @@ pub(super) mod test_support {
             rows.sort_by(|a, b| a.id.cmp(&b.id));
             rows
         }
+        fn data_dir(&self) -> Option<std::path::PathBuf> {
+            self.0.lock().unwrap().data_dir.clone()
+        }
         fn projects(&self) -> Vec<ProjectRow> {
+            if let Some(list) = self.0.lock().unwrap().projects.clone() {
+                return list;
+            }
             vec![
                 ProjectRow { id: "p1".into(), name: "lmux".into(), path: "C:\\lmux".into() },
                 ProjectRow { id: "p2".into(), name: "other".into(), path: "C:\\other".into() },
@@ -1034,6 +1077,16 @@ mod tests {
         want.extend_from_slice(b"\x1b[201~");
         assert_eq!(writes, vec![("s2".to_string(), want), ("s2".to_string(), b"\r".to_vec())]);
         assert_eq!(host.0.lock().unwrap().logs, vec!["Some(\"s1\")->s2:검증해 줘\n두 번째 줄".to_string()]);
+    }
+
+    #[test]
+    fn unlogged_send_delivers_but_never_logs_the_instruction_text() {
+        let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
+        control(&host).send_unlogged(Some("s1"), "s2", "비밀 업무 지시", None).unwrap();
+        assert_eq!(host.writes().len(), 2, "전달은 된다");
+        let logs = host.0.lock().unwrap().logs.clone();
+        assert_eq!(logs.len(), 1);
+        assert!(!logs[0].contains("비밀"), "{logs:?}");
     }
 
     #[test]

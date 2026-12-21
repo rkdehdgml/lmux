@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-run-confirm"
+description = "Enables the run_confirm command without any pre-configured scope."
+commands.allow = ["run_confirm"]
+
+[[permission]]
+identifier = "deny-run-confirm"
+description = "Denies the run_confirm command without any pre-configured scope."
+commands.deny = ["run_confirm"]

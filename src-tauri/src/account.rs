@@ -2,7 +2,7 @@
 
 use crate::identity;
 use crate::rates::{RateLimits, fresh, identity_key, key_for_account};
-use crate::usage::{WindowUsage, aggregate_codex_sessions, aggregate_folder};
+use crate::usage::{WindowUsage, aggregate_codex_sessions, aggregate_folders};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -180,26 +180,29 @@ impl AccountRegistry {
     }
 
     /// `rates`는 계정 키(`rates::key_for_account`) → Claude가 알려 준 한도.
+    /// `profiles`는 세션이 개별 계정으로 쓰는 Claude 프로필 폴더(이름은 `WSL:<배포판>/…` 또는 `Windows/…`).
+    /// 결과는 Claude 계정이 먼저, 그다음 Codex(헤더 왼쪽부터 Claude).
     pub fn all_summaries(
         &self,
         now_ms: u64,
         utc_offset_min: i64,
         rates: &HashMap<String, RateLimits>,
+        profiles: &[(String, PathBuf)],
     ) -> Vec<AccountSummary> {
         let mut summaries: Vec<AccountSummary> = Vec::new();
+        let extra: Vec<(String, Vec<PathBuf>, AccountKind)> =
+            profiles.iter().map(|(n, p)| (n.clone(), vec![p.clone()], AccountKind::Claude)).collect();
         for summary in self
             .accounts
             .iter()
+            .chain(extra.iter())
             .map(|(name, paths, kind)| {
+                // Claude는 같은 계정 폴더를 모두 모은 뒤 아래에서 한 번에 센다(복사된 대화 기록을 두 번 세지 않게).
                 let mut combined = WindowUsage::default();
-                for path in paths {
-                    let usage = match kind {
-                        AccountKind::Claude => aggregate_folder(path, now_ms, utc_offset_min),
-                        AccountKind::Codex => {
-                            aggregate_codex_sessions(path, now_ms, utc_offset_min)
-                        }
-                    };
-                    merge_window(&mut combined, &usage);
+                if matches!(kind, AccountKind::Codex) {
+                    for path in paths {
+                        merge_window(&mut combined, &aggregate_codex_sessions(path, now_ms, utc_offset_min));
+                    }
                 }
                 let kind_str = match kind {
                     AccountKind::Claude => "claude",
@@ -249,6 +252,16 @@ impl AccountRegistry {
                 None => summaries.push(summary),
             }
         }
+        // 앞(기본 폴더 계정)이 먼저 센 메시지는 뒤(세션 프로필) 계정에서 빼서 계정 사이에도 겹치지 않게 한다.
+        // 로그아웃한 계정(이메일 없음)은 화면에서 빠지므로 메시지를 선점하지 않는다.
+        let mut claimed = std::collections::HashSet::new();
+        for summary in summaries.iter_mut().filter(|a| a.kind == "claude") {
+            let roots: Vec<PathBuf> = summary.paths.iter().map(PathBuf::from).collect();
+            let mut own = std::collections::HashSet::new();
+            let set = if summary.email.is_some() { &mut claimed } else { &mut own };
+            summary.usage = aggregate_folders(&roots, now_ms, utc_offset_min, set);
+        }
+        summaries.sort_by_key(|a| a.kind != "claude"); // 안정 정렬: 같은 종류 안의 순서는 그대로
         summaries
     }
 }
@@ -325,7 +338,7 @@ mod tests {
     #[test]
     fn registry_new_includes_windows_claude() {
         let reg = AccountRegistry::new();
-        let _ = reg.all_summaries(crate::usage::now_ms(), 0, &HashMap::new());
+        let _ = reg.all_summaries(crate::usage::now_ms(), 0, &HashMap::new(), &[]);
     }
 
     fn one_account() -> (tempfile::TempDir, AccountRegistry) {
@@ -354,7 +367,7 @@ mod tests {
     #[test]
     fn without_a_report_from_claude_no_limit_is_shown() {
         let (_dir, reg) = one_account();
-        let summaries = reg.all_summaries(crate::usage::now_ms(), 0, &HashMap::new());
+        let summaries = reg.all_summaries(crate::usage::now_ms(), 0, &HashMap::new(), &[]);
         assert_eq!(summaries.len(), 1);
         assert!(summaries[0].rate_limits.is_none());
     }
@@ -363,7 +376,7 @@ mod tests {
     fn the_limit_claude_reported_is_attached_to_its_account() {
         let (_dir, reg) = one_account();
         let now = crate::usage::now_ms();
-        let shown = reg.all_summaries(now, 0, &rates(now / 1000 + 3600))[0]
+        let shown = reg.all_summaries(now, 0, &rates(now / 1000 + 3600), &[])[0]
             .rate_limits
             .clone()
             .unwrap();
@@ -382,10 +395,10 @@ mod tests {
         let old = rates(now / 1000 + 3600).into_values().next().unwrap();
         map.insert(identity_key("default", Some("old@x.com")), old);
         login("old@x.com");
-        assert!(reg.all_summaries(now, 0, &map)[0].rate_limits.is_some());
+        assert!(reg.all_summaries(now, 0, &map, &[])[0].rate_limits.is_some());
         assert_eq!(reg.claude_dirs().email("default").as_deref(), Some("old@x.com"));
         login("new@x.com");
-        let shown = &reg.all_summaries(now, 0, &map)[0];
+        let shown = &reg.all_summaries(now, 0, &map, &[])[0];
         assert_eq!(shown.email.as_deref(), Some("new@x.com"));
         assert!(shown.rate_limits.is_none());
     }
@@ -412,7 +425,7 @@ mod tests {
         let w = Window { used_percentage: 32.0, resets_at: now / 1000 + 3600 };
         let limits = RateLimits { five_hour: Some(w), seven_day: None, updated_ms: 1 };
         let map = HashMap::from([(identity_key("default", Some("me@x.com")), limits)]);
-        let shown = reg.all_summaries(now, 0, &map);
+        let shown = reg.all_summaries(now, 0, &map, &[]);
         assert_eq!(shown.len(), 2, "같은 이메일은 한 줄: {:?}", shown.iter().map(|a| &a.name).collect::<Vec<_>>());
         assert_eq!(shown[0].name, "Claude");
         assert_eq!(shown[0].paths.len(), 2, "두 폴더의 사용량을 합친다");
@@ -424,10 +437,73 @@ mod tests {
     }
 
     #[test]
+    fn session_profile_logins_are_shown_too_and_claude_comes_before_codex() {
+        // WSL에서 A 세션은 기본 로그인(회사), B 세션은 개별 계정 프로필(개인)을 쓰면 두 계정이 모두 보인다.
+        let login = |dir: &std::path::Path, email: &str| {
+            std::fs::write(dir.join(".claude.json"), format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#)).unwrap();
+        };
+        let (codex, wsl, profile) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        login(wsl.path(), "work@x.com");
+        login(profile.path(), "me@x.com");
+        let reg = AccountRegistry {
+            accounts: vec![
+                ("Codex".to_string(), vec![codex.path().to_path_buf()], AccountKind::Codex),
+                ("WSL:Ubuntu/user".to_string(), vec![wsl.path().to_path_buf()], AccountKind::Claude),
+            ],
+            built: std::time::Instant::now(),
+        };
+        let now = crate::usage::now_ms();
+        let w = Window { used_percentage: 40.0, resets_at: now / 1000 + 3600 };
+        let map = HashMap::from([(identity_key("wsl:Ubuntu/me@x.com", Some("me@x.com")), RateLimits { five_hour: Some(w), seven_day: None, updated_ms: 1 })]);
+        let shown = reg.all_summaries(now, 0, &map, &[("WSL:Ubuntu/me@x.com".to_string(), profile.path().to_path_buf())]);
+        let names: Vec<_> = shown.iter().map(|a| (a.kind.as_str(), a.email.clone())).collect();
+        assert_eq!(names[0], ("claude", Some("work@x.com".to_string())), "{names:?}");
+        assert_eq!(names[1], ("claude", Some("me@x.com".to_string())), "{names:?}");
+        assert_eq!(names[2].0, "codex", "Codex는 Claude 뒤");
+        assert_eq!(shown[1].platforms, ["wsl"]);
+        assert_eq!(shown[1].rate_limits.as_ref().unwrap().five_hour.as_ref().unwrap().used_percentage, 40.0, "프로필 세션의 한도");
+    }
+
+    #[test]
+    fn a_conversation_copied_into_a_profile_is_counted_once() {
+        // 계정을 바꿔 이은 대화는 기본 폴더의 기록이 프로필로 복사된다: 같은 메시지를 두 계정(또는 한 계정의 두 폴더)에서 두 번 세지 않는다.
+        let ts = "2026-11-28T00:30:00.000Z";
+        let now = crate::usage::iso_to_unix_ms(ts).unwrap() + 60_000;
+        let write = |dir: &std::path::Path, email: &str, ids: &[&str]| {
+            std::fs::write(dir.join(".claude.json"), format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#)).unwrap();
+            let proj = dir.join("projects/p");
+            std::fs::create_dir_all(&proj).unwrap();
+            let lines: Vec<String> = ids.iter().map(|id| format!(r#"{{"type":"assistant","timestamp":"{ts}","message":{{"id":"{id}","usage":{{"input_tokens":10,"output_tokens":1}}}}}}"#)).collect();
+            std::fs::write(proj.join("c.jsonl"), lines.join("\n")).unwrap();
+        };
+        let (base, profile) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write(base.path(), "work@x.com", &["m1"]);
+        let reg = AccountRegistry {
+            accounts: vec![("WSL:U/user".to_string(), vec![base.path().to_path_buf()], AccountKind::Claude)],
+            built: std::time::Instant::now(),
+        };
+        // 다른 계정 프로필: 복사된 m1은 앞 계정 몫, 새 m2만 프로필 몫
+        write(profile.path(), "me@x.com", &["m1", "m2"]);
+        let shown = reg.all_summaries(now, 0, &HashMap::new(), &[("WSL:U/me@x.com".to_string(), profile.path().to_path_buf())]);
+        assert_eq!((shown[0].usage.today.input, shown[1].usage.today.input), (10, 10));
+        // 같은 계정 프로필: 한 계정으로 합치고 m1은 한 번
+        write(profile.path(), "work@x.com", &["m1", "m2"]);
+        let shown = reg.all_summaries(now, 0, &HashMap::new(), &[("WSL:U/work@x.com".to_string(), profile.path().to_path_buf())]);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].usage.today.input, 20);
+        // 로그아웃한 기본 폴더는 메시지를 선점하지 않는다
+        write(profile.path(), "me@x.com", &["m1", "m2"]);
+        std::fs::write(base.path().join(".credentials.json"), r#"{"mcpOAuth":{}}"#).unwrap();
+        let shown = reg.all_summaries(now, 0, &HashMap::new(), &[("WSL:U/me@x.com".to_string(), profile.path().to_path_buf())]);
+        let me = shown.iter().find(|a| a.email.as_deref() == Some("me@x.com")).unwrap();
+        assert_eq!(me.usage.today.input, 20);
+    }
+
+    #[test]
     fn a_logged_out_claude_folder_has_no_email_even_if_the_old_one_is_left() {
         let (dir, reg) = one_account();
         std::fs::write(dir.path().join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"old@x.com"}}"#).unwrap();
-        let shown = |reg: &AccountRegistry| reg.all_summaries(crate::usage::now_ms(), 0, &HashMap::new())[0].email.clone();
+        let shown = |reg: &AccountRegistry| reg.all_summaries(crate::usage::now_ms(), 0, &HashMap::new(), &[])[0].email.clone();
         assert_eq!(shown(&reg).as_deref(), Some("old@x.com"), "인증 파일이 없으면 이메일로만 판단한다");
         std::fs::write(dir.path().join(".credentials.json"), r#"{"mcpOAuth":{}}"#).unwrap();
         assert_eq!(shown(&reg), None, "로그인 항목이 없으면 로그아웃");
@@ -456,7 +532,7 @@ mod tests {
             ],
             built: std::time::Instant::now(),
         };
-        let shown = reg.all_summaries(now, 0, &HashMap::new());
+        let shown = reg.all_summaries(now, 0, &HashMap::new(), &[]);
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].rate_limits.as_ref().unwrap().seven_day.as_ref().unwrap().used_percentage, 12.0);
     }
@@ -514,7 +590,7 @@ mod tests {
         let (_dir, reg) = one_account();
         let now = crate::usage::now_ms();
         assert!(
-            reg.all_summaries(now, 0, &rates(now / 1000 - 1))[0]
+            reg.all_summaries(now, 0, &rates(now / 1000 - 1), &[])[0]
                 .rate_limits
                 .is_none()
         );

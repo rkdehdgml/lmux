@@ -20,6 +20,11 @@ lmuxctl — Lmux 안의 에이전트 세션을 다룹니다
   lmuxctl spawn <codex|claude> [--project 이름|경로] [--prompt <텍스트|->] [--wait 초] [--notify]
                                                         숨김 세션 띄우기(이미 있으면 그것을 돌려줌). --prompt는 첫 지시
                                                         (새 세션은 시작 인자로, 실행 중인 세션은 send처럼 --wait 기본 60초)
+  lmuxctl step <번호> [done]                              워크플로 단계 시작(done이면 완료) 기록. Lmux 세션 안에서만
+  lmuxctl guide                                         사용법과 이 세션의 워크플로 진행 요약
+  lmuxctl context                                       이 세션이 지금 맡은 워크플로 단계의 지시(제목·지시문·스킬·지침서·다음 담당)
+  lmuxctl lessons                                       이 프로젝트에서 승인된 실수 규칙
+  lmuxctl handoff <세션|종류> <텍스트|-> [--readonly]      send+wait를 한 번에 하고 결과를 4단계(전송·종료 확인·결과 수집·저장)로 보여 줌
   lmuxctl help                                          이 도움말
 
 공통: --json 이면 JSON 그대로 출력
@@ -41,6 +46,11 @@ pub enum Cmd {
     Send { target: String, text: Text, wait: Option<u64>, notify: bool },
     Wait { target: String, idle: Option<u64>, timeout: Option<u64> },
     Spawn { agent: String, project: Option<String>, prompt: Option<Text>, wait: Option<u64>, notify: bool },
+    Step { no: usize, done: bool },
+    Guide,
+    Context,
+    Lessons,
+    Handoff { target: String, text: Text, readonly: bool },
     Help,
 }
 
@@ -57,6 +67,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     let mut pos: Vec<String> = Vec::new();
     let mut help = false;
     let mut notify = false;
+    let mut readonly = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -64,6 +75,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
             "--json" => json = true,
             "--help" | "-h" => help = true,
             "--notify" => notify = true,
+            "--readonly" => readonly = true,
             "--lines" | "--wait" | "--idle" | "--timeout" | "--project" | "--prompt" => {
                 let value = args
                     .get(i + 1)
@@ -131,10 +143,30 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
             }
         }
         "spawn" => return Err(usage("spawn <codex|claude> [--project 이름|경로] [--prompt <텍스트|->] [--wait 초] [--notify]")),
+        "step" if pos.len() == 2 || (pos.len() == 3 && pos[2] == "done") => {
+            let no = pos[1].parse::<usize>().ok().filter(|n| *n >= 1).ok_or_else(|| "단계 번호는 1 이상의 숫자여야 해요".to_string())?;
+            Cmd::Step { no, done: pos.len() == 3 }
+        }
+        "step" => return Err(usage("step <번호> [done]")),
+        "guide" if pos.len() == 1 => Cmd::Guide,
+        "guide" => return Err(usage("guide")),
+        "context" if pos.len() == 1 => Cmd::Context,
+        "context" => return Err(usage("context")),
+        "lessons" if pos.len() == 1 => Cmd::Lessons,
+        "lessons" => return Err(usage("lessons")),
+        "handoff" if pos.len() == 3 => Cmd::Handoff {
+            target: target(&pos)?,
+            text: if pos[2] == "-" { Text::Stdin } else { Text::Inline(pos[2].clone()) },
+            readonly,
+        },
+        "handoff" => return Err(usage("handoff <세션|종류> <텍스트|-> [--readonly]")),
         other => return Err(format!("알 수 없는 명령이에요: {other}")),
     };
     if let Some((name, _)) = flags.iter().find(|(k, _)| !used.contains(&k.as_str())) {
         return Err(format!("{name} 옵션은 이 명령에서 쓸 수 없어요"));
+    }
+    if readonly && !matches!(cmd, Cmd::Handoff { .. }) {
+        return Err("--readonly 옵션은 handoff에서만 쓸 수 있어요".into());
     }
     if notify && !matches!(cmd, Cmd::Send { .. } | Cmd::Spawn { .. }) {
         return Err("--notify 옵션은 send·spawn에서만 쓸 수 있어요".into());
@@ -145,7 +177,12 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
 /// 요청: (메서드, 경로, 본문). `text`는 표준입력에서 읽은 지시(`Text::Stdin`일 때).
 pub fn request_for(cmd: &Cmd, text: Option<&str>) -> (&'static str, String, Option<String>) {
     match cmd {
-        Cmd::Sessions | Cmd::Help => ("GET", "/v1/sessions".into(), None),
+        // Handoff는 send·wait·screen 요청을 차례로 보내므로 여기서는 쓰지 않는다.
+        Cmd::Sessions | Cmd::Help | Cmd::Handoff { .. } => ("GET", "/v1/sessions".into(), None),
+        Cmd::Step { no, done } => ("POST", "/v1/workflow/step".into(), Some(serde_json::json!({ "no": no, "done": done }).to_string())),
+        Cmd::Guide => ("GET", "/v1/workflow/guide".into(), None),
+        Cmd::Context => ("GET", "/v1/workflow/context".into(), None),
+        Cmd::Lessons => ("GET", "/v1/workflow/lessons".into(), None),
         Cmd::Screen { target, lines } => {
             let query = lines.map(|n| format!("?lines={n}")).unwrap_or_default();
             ("GET", format!("/v1/sessions/{target}/screen{query}"), None)
@@ -287,6 +324,10 @@ pub fn render(cmd: &Cmd, status: u16, body: &str, json: bool) -> (i32, String, S
     let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
     let flag = |k: &str| value.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
     let out = match cmd {
+        Cmd::Step { .. } => format!("{}\n", value.get("message").and_then(|v| v.as_str()).unwrap_or("기록했어요")),
+        Cmd::Guide | Cmd::Context => format!("{}\n", value.get("text").and_then(|v| v.as_str()).unwrap_or("")),
+        Cmd::Lessons => lessons_text(&value),
+        Cmd::Handoff { .. } => String::new(),
         Cmd::Sessions | Cmd::Help => {
             let mut out = format!("{:<6} {:<7} {:<8} {:<9} 이름 (프로젝트)\n", "id", "종류", "상태", "위치");
             for s in value.as_array().map(Vec::as_slice).unwrap_or_default() {
@@ -314,9 +355,202 @@ pub fn render(cmd: &Cmd, status: u16, body: &str, json: bool) -> (i32, String, S
     (0, out, warning)
 }
 
+/// `lessons` 응답을 사람이 읽는 글로.
+fn lessons_text(value: &serde_json::Value) -> String {
+    let mut out = String::new();
+    if let Some(note) = value.get("note").and_then(|v| v.as_str()) {
+        out.push_str(note);
+        out.push('\n');
+    }
+    let rules = value.get("rules").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or_default();
+    if rules.is_empty() && value.get("enabled").and_then(|v| v.as_bool()) != Some(false) {
+        out.push_str("(승인된 규칙 0건)\n");
+    }
+    for (i, r) in rules.iter().enumerate() {
+        out.push_str(&format!("{}. {}\n", i + 1, r.as_str().unwrap_or("")));
+    }
+    out
+}
+
+/// `--readonly`로 지시 앞에 붙이는 한 줄 안내(강제가 아니라 부탁이다).
+const READONLY_PREFIX: &str = "[읽기 전용 요청: 파일을 수정·삭제·생성하지 말고 읽고 분석만 해 주세요] ";
+
+/// `handoff` 결과 4단계. 앞 단계가 실패하면 뒤 단계는 시도하지 않는다.
+#[derive(Debug, PartialEq, Default)]
+pub struct HandoffReport {
+    pub sent: Option<Result<(), String>>,
+    pub finished: Option<Result<(), String>>,
+    pub collected: Option<Result<String, String>>,
+}
+
+impl HandoffReport {
+    pub fn ok(&self) -> bool {
+        matches!(
+            (&self.sent, &self.finished, &self.collected),
+            (Some(Ok(())), Some(Ok(())), Some(Ok(text))) if !text.trim().is_empty()
+        )
+    }
+
+    /// (표준 출력, 표준 오류) 글. 저장은 이 버전에서 하지 않는다.
+    pub fn render(&self, target: &str, readonly: bool) -> (String, String) {
+        let step = |label: &str, r: &Option<Result<(), String>>, okay: &str| match r {
+            Some(Ok(())) => format!("{label}: 성공 {okay}").trim_end().to_string(),
+            Some(Err(e)) => format!("{label}: 실패 — {}", e.trim()),
+            None => format!("{label}: 하지 않음(앞 단계 실패)"),
+        };
+        let collected = match &self.collected {
+            Some(Ok(t)) if !t.trim().is_empty() => "3. 결과 수집: 성공(화면의 마지막 줄들이에요. 긴 답변은 앞부분이 잘렸을 수 있어요)".to_string(),
+            Some(Ok(_)) => "3. 결과 수집: 실패 — 화면이 비어 있어요".to_string(),
+            Some(Err(e)) => format!("3. 결과 수집: 실패 — {}", e.trim()),
+            None => "3. 결과 수집: 하지 않음(앞 단계 실패)".to_string(),
+        };
+        let mut out = format!(
+            "{}\n{}\n{}\n4. 결과 저장: 이 버전은 하지 않음\n",
+            step("1. 전송", &self.sent, &format!("({target}{})", if readonly { ", 읽기 전용 안내 포함·강제 아님" } else { "" })),
+            step("2. 작업 종료 확인", &self.finished, ""),
+            collected
+        );
+        if let Some(Ok(text)) = &self.collected {
+            out.push_str("--- 결과 ---\n");
+            out.push_str(text);
+            out.push('\n');
+        }
+        (out, String::new())
+    }
+
+    pub fn json(&self) -> String {
+        let flag = |r: &Option<Result<(), String>>| matches!(r, Some(Ok(())));
+        let err = |r: &Option<Result<(), String>>| r.as_ref().and_then(|r| r.as_ref().err().cloned());
+        serde_json::json!({
+            "sent": flag(&self.sent),
+            "finished": flag(&self.finished),
+            "collected": matches!(&self.collected, Some(Ok(t)) if !t.trim().is_empty()),
+            "saved": false,
+            "text": match &self.collected { Some(Ok(t)) => t.as_str(), _ => "" },
+            "errors": { "send": err(&self.sent), "wait": err(&self.finished), "collect": match &self.collected { Some(Err(e)) => Some(e.clone()), _ => None } },
+        })
+        .to_string()
+    }
+}
+
+/// 서버 응답 하나를 성공(본문) 또는 한 줄 이유로 바꾼다.
+fn outcome(r: Result<(u16, String), (i32, String)>) -> Result<String, String> {
+    match r {
+        Ok((200, body)) => Ok(body),
+        Ok((status, body)) => Err(error_text(status, &body)),
+        Err((_, message)) => Err(message),
+    }
+}
+
+/// 지시를 보내고(`send`), 쉴 때까지 기다리고(`wait`), 화면을 읽는다(`screen`). 기존 안전장치는 각 요청이 그대로 적용한다.
+fn handoff(info: &discovery::Info, target: &str, text: &str, readonly: bool) -> HandoffReport {
+    let mut report = HandoffReport::default();
+    // 종류 이름은 전송 직전에 한 번만 구체 id로 확정하고, 이후 wait·확인·screen은 모두 그 id로 한다(중간에 대상이 바뀌지 않게).
+    let resolved = outcome(exchange(info, &Cmd::Sessions, None)).and_then(|b| {
+        resolve_id(&serde_json::from_str(&b).unwrap_or_default(), target)
+            .ok_or_else(|| "대상 세션을 하나로 확정하지 못해서 보내지 않았어요(id로 지정해 주세요)".to_string())
+    });
+    let target = match resolved {
+        Ok(id) => id,
+        Err(e) => {
+            report.sent = Some(Err(e));
+            return report;
+        }
+    };
+    let target = target.as_str();
+    let body = if readonly { format!("{READONLY_PREFIX}{text}") } else { text.to_string() };
+    let send = Cmd::Send { target: target.to_string(), text: Text::Inline(body.clone()), wait: None, notify: false };
+    // 업무 지시문이 담기므로 서버의 control.log에 본문을 남기지 않는다.
+    report.sent = Some(outcome(exchange_with(info, &send, None, true)).map(|_| ()));
+    if !matches!(report.sent, Some(Ok(()))) {
+        return report;
+    }
+    let wait = Cmd::Wait { target: target.to_string(), idle: None, timeout: None };
+    report.finished = Some(outcome(exchange(info, &wait, None)).and_then(|b| {
+        let v: serde_json::Value = serde_json::from_str(&b).unwrap_or_default();
+        if v.get("ended").and_then(|x| x.as_bool()) == Some(true) {
+            Err("기다리는 동안 세션이 끝났어요".into())
+        } else if v.get("timedOut").and_then(|x| x.as_bool()) == Some(true) {
+            Err("정해진 시간 안에 출력이 멈추지 않았어요".into())
+        } else {
+            Ok(())
+        }
+    }));
+    // 출력이 멈췄다고 해서 끝난 것은 아니다(승인 대기·응답 중 정지). 상태를 한 번 더 확인하고, 확인하지 못하면 미확인으로 둔다.
+    if matches!(report.finished, Some(Ok(()))) {
+        let check = outcome(exchange(info, &Cmd::Sessions, None))
+            .map_err(|e| format!("작업 종료를 확인하지 못했어요: {}", e.trim()))
+            .and_then(|b| match unfinished_reason(&serde_json::from_str(&b).unwrap_or_default(), target) {
+                Some(why) => Err(why),
+                None => Ok(()),
+            });
+        report.finished = Some(check);
+    }
+    if !matches!(report.finished, Some(Ok(()))) {
+        return report;
+    }
+    let screen = Cmd::Screen { target: target.to_string(), lines: Some(200) };
+    report.collected = Some(outcome(exchange(info, &screen, None)).map(|b| {
+        let v: serde_json::Value = serde_json::from_str(&b).unwrap_or_default();
+        v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string()
+    }));
+    report
+}
+
 /// `--notify`가 등록됐으면 붙이는 안내.
 fn notify_note(value: &serde_json::Value) -> &'static str {
     if value.get("notify").and_then(|v| v.as_bool()) == Some(true) { " (끝나면 알려 드려요)" } else { "" }
+}
+
+/// 지시 본문을 서버의 `control.log`에 남기지 않도록 요청 본문에 표식을 붙인다(`handoff`).
+pub fn with_nolog(body: Option<String>) -> Option<String> {
+    body.map(|b| match serde_json::from_str::<serde_json::Value>(&b) {
+        Ok(mut v) if v.is_object() => {
+            v["nolog"] = serde_json::json!(true);
+            v.to_string()
+        }
+        _ => b,
+    })
+}
+
+/// 대상(세션 id, 아니면 종류 이름: 실행 중이고 자기 자신이 아닌 것, 같은 묶음이 있으면 그쪽만)에 맞는 세션들.
+fn candidates<'a>(sessions: &'a serde_json::Value, target: &str) -> Vec<&'a serde_json::Value> {
+    let list = sessions.as_array().map(Vec::as_slice).unwrap_or_default();
+    let text = |s: &serde_json::Value, k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let flag = |s: &serde_json::Value, k: &str| s.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut hit: Vec<&serde_json::Value> = list.iter().filter(|s| text(s, "id") == target).collect();
+    if hit.is_empty() {
+        hit = list.iter().filter(|s| text(s, "agent") == target && flag(s, "running") && !flag(s, "isSelf")).collect();
+        if hit.iter().any(|s| flag(s, "sameGroup")) {
+            hit.retain(|s| flag(s, "sameGroup"));
+        }
+    }
+    hit
+}
+
+/// 종류 이름을 구체 세션 id로 확정한다. 정확히 하나일 때만 `Some`.
+fn resolve_id(sessions: &serde_json::Value, target: &str) -> Option<String> {
+    match candidates(sessions, target).as_slice() {
+        [one] => one.get("id").and_then(|v| v.as_str()).map(String::from),
+        _ => None,
+    }
+}
+
+/// 대기 성공(출력이 멈춤)만으로는 작업이 끝났다고 볼 수 없다. 대상이 승인 대기·작업 중으로 보이면 그 이유를 돌려준다.
+/// 대상은 세션 id, 아니면 종류 이름(실행 중이고 자기 자신이 아닌 것, 같은 묶음이 있으면 그쪽만).
+pub fn unfinished_reason(sessions: &serde_json::Value, target: &str) -> Option<String> {
+    let text = |s: &serde_json::Value, k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let hit = candidates(sessions, target);
+    // 대상을 못 찾거나 상태가 idle이 아니면(알 수 없음 포함) 종료 미확인이다. 보내기 전에 idle이어야 하므로 알 수 없음은 비정상이다.
+    if hit.is_empty() {
+        return Some("대상 세션을 찾지 못해서 작업 종료를 확인하지 못했어요".to_string());
+    }
+    hit.iter().find_map(|s| match text(s, "state").as_str() {
+        "idle" => None,
+        "waiting" => Some("대상이 승인을 기다리고 있어서 작업 종료를 확인하지 못했어요(직접 확인해 주세요)".to_string()),
+        "working" => Some("대상이 아직 작업 중으로 보여서 작업 종료를 확인하지 못했어요".to_string()),
+        _ => Some("대상 상태를 알 수 없어서 작업 종료를 확인하지 못했어요".to_string()),
+    })
 }
 
 fn exchange(
@@ -324,8 +558,18 @@ fn exchange(
     cmd: &Cmd,
     text: Option<&str>,
 ) -> Result<(u16, String), (i32, String)> {
+    exchange_with(info, cmd, text, false)
+}
+
+fn exchange_with(
+    info: &discovery::Info,
+    cmd: &Cmd,
+    text: Option<&str>,
+    nolog: bool,
+) -> Result<(u16, String), (i32, String)> {
     let not_running = || (2, "Lmux가 실행 중이 아니에요 (서버에 접속하지 못했어요)".to_string());
     let (method, path, body) = request_for(cmd, text);
+    let body = if nolog { with_nolog(body) } else { body };
     let addr = SocketAddr::from(([127, 0, 0, 1], info.port));
     let mut stream =
         TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|_| not_running())?;
@@ -378,7 +622,7 @@ fn run() -> i32 {
             return code;
         }
     };
-    let stdin_text = if matches!(parsed.cmd, Cmd::Send { text: Text::Stdin, .. } | Cmd::Spawn { prompt: Some(Text::Stdin), .. }) {
+    let stdin_text = if matches!(parsed.cmd, Cmd::Send { text: Text::Stdin, .. } | Cmd::Spawn { prompt: Some(Text::Stdin), .. } | Cmd::Handoff { text: Text::Stdin, .. }) {
         let mut buf = String::new();
         if std::io::stdin().read_to_string(&mut buf).is_err() {
             eprintln!("표준입력을 읽지 못했어요");
@@ -388,6 +632,21 @@ fn run() -> i32 {
     } else {
         None
     };
+    if let Cmd::Handoff { target, text, readonly } = &parsed.cmd {
+        let body = match text {
+            Text::Inline(s) => s.as_str(),
+            Text::Stdin => stdin_text.as_deref().unwrap_or(""),
+        };
+        let report = handoff(&info, target, body, *readonly);
+        if parsed.json {
+            println!("{}", report.json());
+        } else {
+            let (out, err) = report.render(target, *readonly);
+            print!("{out}");
+            eprint!("{err}");
+        }
+        return if report.ok() { 0 } else { 1 };
+    }
     match exchange(&info, &parsed.cmd, stdin_text.as_deref()) {
         Ok((status, body)) => {
             let (code, out, err) = render(&parsed.cmd, status, &body, parsed.json);
@@ -582,6 +841,19 @@ mod tests {
       {"id":"s4","name":"Codex (단독)","project":"lmux","projectPath":"C:\\lmux","agent":"codex","shell":"cmd","running":true,"place":"숨김","state":"idle","idleSec":7,"isSelf":false}]"#;
 
     #[test]
+    fn a_kind_name_resolves_to_one_session_id_or_nothing() {
+        let list: serde_json::Value = serde_json::from_str(LIST).unwrap();
+        assert_eq!(resolve_id(&list, "codex").as_deref(), Some("s2"), "같은 묶음이 우선");
+        assert_eq!(resolve_id(&list, "s3").as_deref(), Some("s3"));
+        assert_eq!(resolve_id(&list, "claude"), None, "자기 자신뿐이면 확정 못 함");
+        let two: serde_json::Value = serde_json::from_str(
+            r#"[{"id":"a","agent":"codex","running":true},{"id":"b","agent":"codex","running":true}]"#,
+        )
+        .unwrap();
+        assert_eq!(resolve_id(&two, "codex"), None, "둘 이상이면 확정 못 함");
+    }
+
+    #[test]
     fn json_flag_prints_the_raw_body() {
         let (code, out, err) = render(&Cmd::Sessions, 200, LIST, true);
         assert_eq!((code, out.trim_end(), err.as_str()), (0, LIST, ""));
@@ -680,7 +952,7 @@ mod tests {
             // 첫 줄 제목("lmuxctl — …")은 명령이 아니다.
             .filter(|word| word.chars().all(|c| c.is_ascii_lowercase()))
             .collect();
-        assert_eq!(commands, vec!["sessions", "screen", "send", "wait", "spawn", "help"]);
+        assert_eq!(commands, vec!["sessions", "screen", "send", "wait", "spawn", "step", "guide", "context", "lessons", "handoff", "help"]);
         for c in &commands {
             assert!(SKILL.contains(&format!("lmuxctl {c}")), "스킬 파일에 `lmuxctl {c}`가 없어요");
         }
@@ -723,5 +995,95 @@ mod tests {
         assert_eq!(code, 0, "지시는 전했으니 성공");
         assert!(out.contains("보냈어요") && !out.contains("알려 드려요"), "{out}");
         assert!(err.contains("경고") && err.contains("알 수 없어요"), "{err}");
+    }
+
+    #[test]
+    fn parses_workflow_commands() {
+        assert_eq!(cmd(&["step", "3"]), Cmd::Step { no: 3, done: false });
+        assert_eq!(cmd(&["step", "3", "done"]), Cmd::Step { no: 3, done: true });
+        assert_eq!(cmd(&["guide"]), Cmd::Guide);
+        assert_eq!(cmd(&["context"]), Cmd::Context);
+        assert!(parse(&args(&["context", "x"])).is_err());
+        assert_eq!(cmd(&["lessons"]), Cmd::Lessons);
+        for bad in [&["step"][..], &["step", "0"], &["step", "x"], &["step", "-1"], &["step", "2", "undone"], &["step", "2", "done", "x"], &["guide", "x"], &["lessons", "x"]] {
+            assert!(parse(&args(bad)).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            cmd(&["handoff", "codex", "검증해", "--readonly"]),
+            Cmd::Handoff { target: "codex".into(), text: Text::Inline("검증해".into()), readonly: true }
+        );
+        assert_eq!(cmd(&["handoff", "codex", "-"]), Cmd::Handoff { target: "codex".into(), text: Text::Stdin, readonly: false });
+        assert!(parse(&args(&["handoff", "codex"])).is_err());
+        assert!(parse(&args(&["send", "codex", "x", "--readonly"])).is_err(), "--readonly는 handoff 전용");
+    }
+
+    #[test]
+    fn workflow_requests_and_rendering() {
+        assert_eq!(
+            request_for(&Cmd::Step { no: 2, done: true }, None),
+            ("POST", "/v1/workflow/step".to_string(), Some(r#"{"done":true,"no":2}"#.to_string()))
+        );
+        assert_eq!(request_for(&Cmd::Guide, None).1, "/v1/workflow/guide");
+        assert_eq!(request_for(&Cmd::Context, None).1, "/v1/workflow/context");
+        let (_, out, _) = render(&Cmd::Context, 200, r#"{"text":"지금 할 단계: 1"}"#, false);
+        assert_eq!(out, "지금 할 단계: 1\n");
+        assert_eq!(request_for(&Cmd::Lessons, None).1, "/v1/workflow/lessons");
+        let (code, out, _) = render(&Cmd::Step { no: 1, done: false }, 200, r#"{"ok":true,"message":"단계 1 시작 기록"}"#, false);
+        assert_eq!((code, out.as_str()), (0, "단계 1 시작 기록\n"));
+        let (code, out, err) = render(&Cmd::Step { no: 1, done: false }, 409, r#"{"error":"⚠ 3회차까지 반복했어요"}"#, false);
+        assert_eq!((code, out.as_str(), err.trim()), (1, "", "⚠ 3회차까지 반복했어요"));
+        let (_, out, _) = render(&Cmd::Guide, 200, r#"{"text":"안내"}"#, false);
+        assert_eq!(out, "안내\n");
+        let (_, out, _) = render(&Cmd::Lessons, 200, r#"{"enabled":true,"note":null,"count":2,"rules":["[전체] a → b","[프로젝트] c"]}"#, false);
+        assert_eq!(out, "1. [전체] a → b\n2. [프로젝트] c\n");
+        let (_, out, _) = render(&Cmd::Lessons, 200, r#"{"enabled":true,"note":null,"count":0,"rules":[]}"#, false);
+        assert_eq!(out, "(승인된 규칙 0건)\n");
+        let (_, out, _) = render(&Cmd::Lessons, 200, r#"{"enabled":false,"note":"이 묶음은 실수 기록 전달을 껐어요","count":0,"rules":[]}"#, false);
+        assert_eq!(out, "이 묶음은 실수 기록 전달을 껐어요\n");
+        let (code, _, err) = render(&Cmd::Step { no: 1, done: false }, 400, r#"{"error":"이 명령은 Lmux 세션 안에서만 쓸 수 있어요"}"#, false);
+        assert_eq!(code, 1);
+        assert!(err.contains("세션 안에서만"));
+    }
+
+    #[test]
+    fn handoff_marks_the_request_unlogged_and_idle_alone_is_not_completion() {
+        let body = with_nolog(Some(r#"{"text":"지시"}"#.into())).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((v["nolog"].as_bool(), v["text"].as_str()), (Some(true), Some("지시")));
+        assert_eq!(with_nolog(None), None);
+        let s = |id: &str, state: &str, same: bool| serde_json::json!({"id": id, "agent": "codex", "running": true, "isSelf": false, "sameGroup": same, "state": state});
+        let list = serde_json::json!([s("s1", "idle", false), s("s2", "waiting", false), s("s3", "idle", true)]);
+        assert!(unfinished_reason(&list, "s2").unwrap().contains("승인"));
+        assert!(unfinished_reason(&list, "s1").is_none());
+        assert!(unfinished_reason(&list, "codex").is_none(), "같은 묶음의 s3만 본다");
+        let busy = serde_json::json!([s("s4", "working", false)]);
+        assert!(unfinished_reason(&busy, "codex").unwrap().contains("작업 중"));
+        assert!(unfinished_reason(&serde_json::json!([]), "s9").unwrap().contains("찾지 못"), "대상 미발견은 미확인");
+        assert!(unfinished_reason(&serde_json::json!([s("s5", "unknown", false)]), "s5").unwrap().contains("알 수 없"));
+    }
+
+    #[test]
+    fn handoff_report_has_four_separate_stages_and_never_claims_success_early() {
+        let ok = HandoffReport { sent: Some(Ok(())), finished: Some(Ok(())), collected: Some(Ok("답변\n".into())) };
+        assert!(ok.ok());
+        let (out, _) = ok.render("codex", true);
+        assert!(out.contains("1. 전송: 성공 (codex, 읽기 전용 안내 포함·강제 아님)"));
+        assert!(out.contains("2. 작업 종료 확인: 성공"));
+        assert!(out.contains("3. 결과 수집: 성공"));
+        assert!(out.contains("4. 결과 저장: 이 버전은 하지 않음"));
+        assert!(out.contains("--- 결과 ---\n답변"));
+        let sent_fail = HandoffReport { sent: Some(Err("승인 대기 중이에요".into())), ..Default::default() };
+        assert!(!sent_fail.ok());
+        let (out, _) = sent_fail.render("codex", false);
+        assert!(out.contains("1. 전송: 실패 — 승인 대기 중이에요") && out.contains("2. 작업 종료 확인: 하지 않음") && out.contains("3. 결과 수집: 하지 않음"));
+        // 종료 확인 실패(시간 초과)면 수집하지 않고 실패
+        let slow = HandoffReport { sent: Some(Ok(())), finished: Some(Err("시간 초과".into())), collected: None };
+        assert!(!slow.ok());
+        // 화면이 비면 수집 실패
+        let empty = HandoffReport { sent: Some(Ok(())), finished: Some(Ok(())), collected: Some(Ok("  ".into())) };
+        assert!(!empty.ok());
+        assert!(empty.render("x", false).0.contains("3. 결과 수집: 실패"));
+        let v: serde_json::Value = serde_json::from_str(&ok.json()).unwrap();
+        assert_eq!((v["sent"].as_bool(), v["finished"].as_bool(), v["collected"].as_bool(), v["saved"].as_bool()), (Some(true), Some(true), Some(true), Some(false)));
     }
 }

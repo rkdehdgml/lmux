@@ -28,6 +28,10 @@ export type SessionRecord = {
   tmuxPaneId?: string | null;
   /** 이 세션만 쓰는 Claude 계정(로그인 이메일, 소문자). 없으면 그 위치의 기본 로그인. */
   account?: string | null;
+  /** 워크플로가 지정한 모델(없으면 기본). */
+  model?: string;
+  /** Codex 읽기 전용(-s read-only)으로 띄웠는지. */
+  readonly?: boolean;
 };
 
 /** 사이드바에서 묶은 세션들. 묶음을 열면 묶인 개수만큼 화면이 나뉜다. */
@@ -54,7 +58,94 @@ export type NewSession = {
   agent: Agent;
   customCommand: string;
   prompt: string;
+  /** 워크플로 규칙(시스템 지침으로 주입). 일반 세션은 보내지 않는다. */
+  rules?: string;
   account?: string;
+  /** 워크플로 노드의 모델(Claude `--model`, Codex `-m`). 없으면 기본. */
+  model?: string;
+  /** Codex 읽기 전용(`-s read-only`). Claude는 거절된다. */
+  readonly?: boolean;
+};
+
+export type WfAgent = "claude" | "codex" | "user";
+export type WfEnv = "WSL" | "Windows";
+export type WfNode = {
+  id: string;
+  title: string;
+  agent: WfAgent;
+  /** ""이면 기본 모델 */
+  model: string;
+  /** ""이면 기본 계정 */
+  account: string;
+  skills: string[];
+  readonly: boolean;
+  prompt: string;
+  /** 지침서(.md) 파일 경로. 비면 없음(공유 JSON에는 담지 않는다) */
+  guide?: string;
+  x: number;
+  y: number;
+};
+/** `loop`가 true면 뒤→앞 되돌림 연결(점선). */
+export type WfEdge = { from: string; to: string; loop: boolean };
+export type Workflow = {
+  id: string;
+  name: string;
+  env: WfEnv;
+  maxRounds: number;
+  nodes: WfNode[];
+  edges: WfEdge[];
+  /** 공유받아 가져온 워크플로(목록에 "외부"로 작게 표시) */
+  imported?: boolean;
+};
+export type AgentModel = { id: string; label: string; note?: string };
+export type AgentSkill = { name: string; desc?: string };
+export type AgentOptions = {
+  claude: { models: AgentModel[]; skills: AgentSkill[]; accounts: string[] };
+  codex: { models: AgentModel[]; skills: AgentSkill[] };
+  warnings: string[];
+};
+/** 백엔드 응답이 비었거나 일부만 있어도 화면이 깨지지 않게 채운다. */
+export function normalizeAgentOptions(r: unknown): AgentOptions {
+  const o = (r && typeof r === "object" ? r : {}) as Partial<Record<string, Record<string, unknown>>> & { warnings?: unknown };
+  const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+  return {
+    claude: { models: arr(o.claude?.models), skills: arr(o.claude?.skills), accounts: arr<string>(o.claude?.accounts) },
+    codex: { models: arr(o.codex?.models), skills: arr(o.codex?.skills) },
+    warnings: arr<string>(o.warnings),
+  };
+}
+export type WfNodeState = "run" | "ask" | "done";
+export type WorkflowRun = {
+  /** "g:<묶음 id>" 또는 "s:<세션 id>" */
+  key: string;
+  workflowId: string;
+  /** 시작 때 복사해 둔 정의 */
+  workflow: Workflow;
+  projectId: string;
+  nodeState: Record<string, WfNodeState>;
+  round: number;
+  hold: boolean;
+  lastReportAt: number;
+  startedAt: number;
+  lessonsOn: boolean;
+  sessions: string[];
+};
+
+export type VaultInfo = { root: string | null; installed: boolean };
+export type VaultEntry = { name: string; rel: string; isDir: boolean };
+export type VaultNote = { rel: string; props: Record<string, string>; body: string; raw: string; hash: string };
+export type Lesson = {
+  id: string;
+  title: string;
+  scope: "프로젝트" | "전체";
+  project: string;
+  when: string;
+  dont: string;
+  instead: string;
+  status: "초안" | "확인됨";
+  recur: number;
+  hash: string;
+  approved: boolean;
 };
 
 export const AGENTS: { id: Agent; name: string }[] = [
@@ -83,6 +174,10 @@ export interface ClaudeSwitchInfo {
   sessions: number;
   switching: boolean;
   waiting: number;
+  /** Claude만: 기본 로그인이 아닌 계정으로 고정돼 돌고 있는 세션 수(계정별). */
+  pinned?: { email: string; count: number }[];
+  /** Claude만: 화면 중계가 끊긴 채 pane만 기록된 세션 수. */
+  unlinked?: number;
 }
 
 /** Codex 계정 전환 정보. 계정은 내부 키(지문)이고 화면 이름은 `labels`(가린 이메일 또는 "API 키 …끝 4자리").
@@ -198,6 +293,8 @@ export interface AppSettings {
   autoSwitchCodex?: boolean;
   /** 자동 전환에서 잠시 뺀 계정: `<claude|codex>|<범위>|<계정 소문자>` */
   autoSwitchPaused?: string[];
+  /** 워크플로·옵시디언 기능 사용(기본 켬). 끄면 홈 메뉴·새 세션 선택·사이드바 이름표만 숨긴다. */
+  workflowEnabled?: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -224,6 +321,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   minimizeToTray: true,
   restoreSessions: true,
   usageRefreshSecs: 30,
+  workflowEnabled: true,
 };
 
 export const api = {
@@ -233,8 +331,9 @@ export const api = {
   addProject: (project: NewProject) => invoke<Created>("project_add", project),
   removeProject: (id: string) => invoke<StoredState>("project_remove", { id }),
   createSession: (session: NewSession) => invoke<Created>("session_create", session),
-  sessionSetAccount: (id: string, account: string | null) =>
-    invoke<StoredState>("session_set_account", { id, account }),
+  /** `via`는 부른 화면(기록용: "edit" 세션 수정 창, "restart" 계정 바꿔 다시 시작). */
+  sessionSetAccount: (id: string, account: string | null, via: "edit" | "restart") =>
+    invoke<StoredState>("session_set_account", { id, account, via }),
   /** 에이전트를 바꾼다(도는 프로세스는 멈추고 대화 ID는 지운다). 두 번째 값은 실제로 바뀌었는지. */
   sessionSetAgent: (id: string, agent: Agent, customCommand: string) =>
     invoke<[StoredState, boolean]>("session_set_agent", { id, agent, customCommand }),
@@ -307,4 +406,32 @@ export const api = {
     invoke<void>("mobile_set_permission", { deviceId, permission }),
   mobileGetDevices: () => invoke<MobileDevice[]>("mobile_get_devices"),
   mobileAccessLog: () => invoke<AccessEntry[]>("mobile_access_log"),
+  workflowList: () => invoke<Workflow[]>("workflow_list"),
+  /** 없으면 추가·있으면 교체. 검증에 실패하면 이유 문자열로 거절된다. */
+  workflowSave: (workflow: Workflow) => invoke<Workflow[]>("workflow_save", { workflow }),
+  workflowDelete: (id: string) => invoke<Workflow[]>("workflow_delete", { id }),
+  /** 이 PC(실행 환경 기준)에 설치된 모델·스킬·계정 목록. */
+  agentOptions: (env: WfEnv) => invoke<unknown>("agent_options", { env }).then(normalizeAgentOptions),
+  runList: () => invoke<WorkflowRun[]>("run_list"),
+  runStart: (key: string, workflowId: string, projectId: string, sessions: string[], lessonsOn: boolean) =>
+    invoke<WorkflowRun>("run_start", { key, workflowId, projectId, sessions, lessonsOn }),
+  runRemove: (key: string) => invoke<void>("run_remove", { key }),
+  /** 사용자 확인 단계(번호는 1부터)를 완료로 기록한다. `round`는 화면이 본 회차(달라졌으면 거절). */
+  runConfirm: (key: string, no: number, round: number) => invoke<string>("run_confirm", { key, no, round }),
+  /** 세션이 쉬는 중일 때만 짧은 지시를 보낸다. 승인 대기·작업 중이면 이유 문자열로 거절된다. */
+  wfSend: (key: string, no: number, round: number) => invoke<void>("wf_send", { key, no, round }),
+  runBrief: (key: string) => invoke<string>("run_brief", { key }),
+  vaultGet: () => invoke<VaultInfo>("vault_get"),
+  vaultSetRoot: (path: string) => invoke<{ root: string }>("vault_set_root", { path }),
+  vaultList: (dir: string) => invoke<VaultEntry[]>("vault_list", { dir }),
+  vaultRead: (rel: string) => invoke<VaultNote>("vault_read", { rel }),
+  /** 이미 있는 노트만 덮어쓴다. `root`는 편집을 시작한 보관함(바뀌었으면 거절). `expectedHash`는 읽을 때 받은 hash. 새 hash를 돌려준다. */
+  vaultWriteNote: (root: string, rel: string, text: string, expectedHash: string) =>
+    invoke<string>("vault_write_note", { root, rel, text, expectedHash }),
+  vaultResolveLink: (fromRel: string, link: string) =>
+    invoke<string | null>("vault_resolve_link", { fromRel, link }),
+  lessonsList: (project: string) => invoke<Lesson[]>("lessons_list", { project }),
+  /** `expectedHash`: 목록에서 본 내용의 hash. 그사이 노트가 바뀌었으면 거절된다. */
+  lessonApprove: (id: string, expectedHash: string) => invoke<void>("lesson_approve", { id, expectedHash }),
+  lessonRevoke: (id: string) => invoke<void>("lesson_revoke", { id }),
 };

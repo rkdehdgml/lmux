@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Lmux 워크플로 체험 시안</title>
+<style>
+:root{--bg:#0e1014;--surface:#14171d;--surface-2:#161a21;--control:#1f242e;--term:#0b0d10;--text:#e8eaf0;--muted:#a0a8b8;--dim:#8a93a5;--accent:#2f6fe4;--working:#6ea8ff;--waiting:#f2b54a;--done:#4cc79a;--error:#f27a82;--shown:#a78bfa;--new:#f2b54a;color-scheme:dark}
+[data-theme=light]{--bg:#f4f5f7;--surface:#fff;--surface-2:#eff0f3;--control:#e4e6ea;--term:#f6f7f9;--text:#1a1d23;--muted:#636a7a;--dim:#6f778a;--working:#2f6fe4;--done:#1f8a5f;--waiting:#b7791f;--shown:#7c5cd6;--new:#b7791f;color-scheme:light}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.5 "Noto Sans KR","Malgun Gothic",sans-serif;display:flex;flex-direction:column;overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+code,pre,.mono{font-family:"JetBrains Mono",Consolas,monospace}
+.ban{background:color-mix(in srgb,var(--new) 18%,var(--bg));color:var(--text);padding:5px 14px;font-size:12px;display:flex;gap:14px;align-items:center}
+.ban b{color:var(--new)}.ban .sp{flex:1}
+.ban button{background:var(--control);border:0;border-radius:7px;padding:2px 10px;cursor:pointer}
+.app{flex:1;display:grid;grid-template-rows:46px 1fr;min-height:0}
+.top{display:flex;align-items:center;gap:14px;padding:0 14px}
+.logo{font-weight:800;display:flex;gap:8px;align-items:center}.logo i{width:22px;height:22px;border-radius:7px;background:var(--accent)}
+.search{flex:0 1 320px;background:var(--surface-2);color:var(--dim);border-radius:8px;padding:5px 12px}
+.us{margin-left:auto;display:flex;gap:14px;color:var(--muted);font-size:12px;align-items:center}
+.us b{display:inline-block;height:5px;width:60px;border-radius:3px;background:var(--control);margin-left:6px;overflow:hidden;vertical-align:middle}.us b i{display:block;height:100%;background:var(--working)}
+.ib{background:transparent;border:0;cursor:pointer;color:var(--muted);padding:5px 8px;border-radius:8px}.ib:hover{background:var(--control)}
+.body{display:grid;grid-template-columns:290px 1fr;gap:10px;padding:0 10px 10px;min-height:0}
+.side{background:var(--surface);border-radius:12px;padding:10px 8px;overflow:auto}
+.home{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:9px;font-weight:700;cursor:pointer}
+.home.on,.home:hover{background:var(--control)}
+.cnt{margin-left:auto;font-size:11px;padding:0 7px;border-radius:999px;background:color-mix(in srgb,var(--waiting) 25%,transparent);color:var(--waiting)}
+.sep{height:1px;background:var(--control);margin:8px 6px}
+.proj{display:flex;gap:6px;align-items:center;padding:6px;font-weight:700}
+.proj .t{margin-left:auto;font-size:10.5px;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--shown) 22%,transparent);color:var(--shown)}
+.grp{margin:2px 0 6px 6px;border-left:2px solid var(--working);padding-left:6px}
+.gh{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px;padding:2px 4px;cursor:pointer}
+.chip{font-size:10.5px;padding:0 7px;border-radius:999px;line-height:17px;background:color-mix(in srgb,var(--accent) 24%,transparent);color:var(--working);white-space:nowrap}
+.row{display:flex;gap:8px;align-items:center;padding:5px 6px;border-radius:8px;cursor:pointer}.row:hover,.row.on{background:var(--control)}
+.mark{width:22px;height:22px;border-radius:7px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:11px}
+.mark.c{background:color-mix(in srgb,#e58a5b 30%,transparent);color:#e58a5b}.mark.x{background:color-mix(in srgb,#4cc79a 26%,transparent);color:#4cc79a}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.dot.working{background:var(--working)}.dot.done{background:var(--done)}.dot.waiting{background:var(--waiting)}.dot.idle{background:var(--dim)}
+.sm{font-size:11px;color:var(--dim)}
+.newb{margin:8px 4px 0;display:block;width:calc(100% - 8px);background:var(--accent);color:#fff;border:0;border-radius:8px;padding:7px;cursor:pointer;font-weight:600}
+.main{background:var(--surface);border-radius:12px;padding:16px 18px;overflow:auto;min-height:0}
+.main h3{margin:0 0 12px;font-size:15px;display:flex;gap:8px;align-items:center}
+.grid{display:grid;grid-template-columns:1.5fr 1fr;gap:12px}
+.card{background:var(--surface-2);border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.card h4{margin:0 0 8px;font-size:12.5px;color:var(--muted);display:flex;gap:8px;align-items:center}
+.tag{font-size:10.5px;font-weight:700;border-radius:5px;padding:0 6px;line-height:17px}
+.tag.old{background:color-mix(in srgb,var(--done) 22%,transparent);color:var(--done)}.tag.new{background:color-mix(in srgb,var(--new) 25%,transparent);color:var(--new)}
+.wf{padding:10px 0;border-top:1px solid var(--control)}.wf:first-of-type{border-top:0}
+.wfh{display:flex;gap:8px;align-items:baseline;margin-bottom:8px;flex-wrap:wrap}
+.steps{display:flex;align-items:flex-start}
+.step{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:84px;max-width:110px;text-align:center}
+.step .c{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;border:2px solid var(--control);color:var(--dim)}
+.step.done .c{background:var(--done);border-color:var(--done);color:#0b0d10}
+.step.now .c{border-color:var(--working);color:var(--working);box-shadow:0 0 0 4px color-mix(in srgb,var(--working) 22%,transparent)}
+.step.ask .c{border-style:dashed;border-color:var(--waiting);color:var(--waiting)}
+.step .l{font-size:11.5px}.step .w{font-size:10.5px;color:var(--dim)}
+.link{flex:1;height:2px;background:var(--control);margin-top:12px;min-width:10px}.link.on{background:var(--done)}
+.acts{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center}
+.btn{background:var(--control);border:0;border-radius:8px;padding:5px 11px;cursor:pointer}.btn.p{background:var(--accent);color:#fff;font-weight:600}.btn.d{color:var(--error)}.btn:disabled{opacity:.4;cursor:default}
+.warn{color:var(--waiting);font-size:12px}
+.att{display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--control)}.att:first-of-type{border-top:0}
+.bar2{height:6px;border-radius:3px;background:var(--control);flex:1;overflow:hidden}.bar2 i{display:block;height:100%}
+.rule{padding:6px 8px;border-radius:8px;background:var(--surface);margin:5px 0;font-size:12px}
+/* terminal */
+.panes{display:grid;gap:10px;grid-template-columns:1fr 1fr;height:100%}
+.pane{background:var(--surface-2);border-radius:12px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.ph{display:flex;gap:10px;align-items:center;padding:10px 12px;flex-wrap:wrap}
+.badge{font-size:11px;border-radius:7px;padding:0 8px;line-height:18px;cursor:pointer}
+.badge.wf{background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--working)}.badge.ls{background:color-mix(in srgb,var(--new) 22%,transparent);color:var(--new)}
+.term{flex:1;background:var(--term);padding:10px 14px;font:12.5px/1.65 "JetBrains Mono",Consolas,monospace;color:var(--muted);overflow:auto;white-space:pre-wrap}
+.term .u{color:var(--text)}.term .g{color:var(--done)}.term .b{color:var(--working)}.term .y{color:var(--waiting)}
+.tin{display:flex;background:var(--term);padding:0 10px 10px}
+.tin input{flex:1;background:var(--surface-2);border:0;border-radius:8px;padding:7px 10px;font-family:"JetBrains Mono",Consolas,monospace;font-size:12.5px;outline:none}
+.hint{padding:6px 14px 0;background:var(--term);color:var(--dim);font-size:11px}
+/* modal */
+.ov{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:5}
+.dlg{background:var(--surface);border-radius:14px;padding:18px 20px;width:560px;max-height:90vh;overflow:auto}
+.dlg h3{margin:0 0 10px}
+.f{margin:10px 0}.f>label{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+.in,select,input[type=text],textarea{width:100%;background:var(--surface-2);border:0;border-radius:8px;padding:7px 10px;outline:none}
+select{cursor:pointer}
+.btns{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.tg{display:flex;gap:8px;align-items:center;cursor:pointer}
+.sw{width:34px;height:19px;border-radius:999px;background:var(--control);position:relative;flex:none}.sw.on{background:var(--accent)}.sw i{position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff}.sw.on i{left:17px}
+/* settings */
+.set{display:grid;grid-template-columns:170px minmax(0,1fr);gap:14px;height:100%}
+.tabs{display:flex;flex-direction:column;gap:2px}
+.tab{padding:7px 10px;border-radius:8px;cursor:pointer;color:var(--muted)}.tab.on{background:var(--control);color:var(--text)}.tab.off{opacity:.45;cursor:default}
+.wfl{display:grid;grid-template-columns:200px minmax(0,1fr);gap:14px}
+.li{padding:8px 10px;border-radius:9px;cursor:pointer;background:var(--surface-2);margin-bottom:6px}.li.on{outline:2px solid var(--accent)}
+.srow{display:grid;grid-template-columns:22px 1.3fr 1fr 80px 70px 70px 26px;gap:6px;align-items:center;margin:5px 0}
+.srow select,.srow input[type=text]{padding:5px 8px}
+.srow .x{cursor:pointer;color:var(--dim);text-align:center}
+pre.y{background:var(--term);border-radius:10px;padding:10px 12px;font-size:12px;color:var(--muted);overflow:auto;margin:6px 0}
+.tip{color:var(--dim);font-size:11.5px;margin:4px 0}
+
+.ed{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:12px;height:calc(100vh - 190px);min-height:480px}
+.cvw{display:flex;flex-direction:column;min-height:0;background:var(--term);border-radius:12px;overflow:hidden}
+.tb{display:flex;gap:6px;align-items:center;padding:8px 10px;flex-wrap:wrap;background:var(--surface-2)}
+.cv{position:relative;flex:1;overflow:hidden;background-image:radial-gradient(var(--control) 1px,transparent 1px);background-size:18px 18px}
+.cvi{position:absolute;left:0;top:0;transform-origin:0 0;width:1px;height:1px}
+#eg{position:absolute;left:0;top:0;width:3000px;height:3000px;pointer-events:none;overflow:visible}
+.nd{position:absolute;width:170px;height:68px;border-radius:11px;background:var(--surface);border:2px solid var(--control);padding:7px 10px;cursor:grab;user-select:none}
+.nd.claude{border-color:color-mix(in srgb,#e58a5b 60%,var(--control))}.nd.codex{border-color:color-mix(in srgb,#4cc79a 60%,var(--control))}.nd.user{border-style:dashed;border-color:var(--waiting)}
+.nd.sel{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 55%,transparent)}.nd.from{box-shadow:0 0 0 3px var(--waiting)}
+.nd .ag{font-size:10.5px;color:var(--dim)}.nd b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nd .sm{font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nd.drop{box-shadow:0 0 0 3px var(--done)}
+.nd .out{position:absolute;left:50%;bottom:-9px;width:16px;height:16px;margin-left:-8px;border-radius:50%;background:var(--accent);cursor:crosshair;border:2px solid var(--surface)}
+.panel{background:var(--surface-2);border-radius:12px;padding:12px;overflow:auto}
+.panel .f{margin:5px 0}.ck{display:flex;gap:6px;align-items:center;font-size:12px;margin:2px 0}
+.edge{display:flex;gap:6px;align-items:center;font-size:12px;margin:2px 0}
+.obv{display:grid;grid-template-columns:240px minmax(0,1fr);gap:0;height:calc(100vh - 400px);min-height:300px;border-radius:12px;overflow:hidden;background:#1e1e1e;color:#dcddde;margin-top:10px}
+.obt{background:#262626;padding:8px 0;overflow:auto;font-size:12.5px}.fd{padding:4px 10px;color:#a0a0a0}.fl{padding:3px 10px;cursor:pointer;border-radius:4px;margin:0 6px}.fl:hover{background:#333}.fl.on{background:#3b3550;color:#fff}
+.obn{padding:14px 26px;overflow:auto}.obh{font-size:11.5px;color:#8a8a8a;border-bottom:1px solid #333;padding-bottom:6px;margin-bottom:10px}.obn h1{font-size:24px;margin:8px 0}.obn h2{font-size:17px;margin:14px 0 4px}.obn p{margin:4px 0}.obn li{margin:2px 0 2px 18px}.wl{color:#a78bfa;cursor:pointer}
+.props{border:1px solid #333;border-radius:8px;padding:8px 12px;margin-bottom:12px}.pr{display:grid;grid-template-columns:90px 1fr;font-size:12.5px;padding:2px 0}.pr span{color:#8a8a8a}
+.gn{fill:var(--surface);stroke:var(--control);stroke-width:2}.gn.done{stroke:var(--done);fill:color-mix(in srgb,var(--done) 14%,var(--surface))}.gn.run{stroke:var(--working);stroke-width:3}.gn.ask{stroke:var(--waiting);stroke-dasharray:5 3}.gn.bad{stroke:var(--error)}
+.gt{fill:var(--text);font-size:12.5px;font-weight:700}.gs{fill:var(--dim);font-size:10.5px}.ge{stroke:var(--dim);fill:none;stroke-width:1.8}.ge.lp{stroke:#e0a040;stroke-dasharray:5 4}.gm{font-size:13px;font-weight:700;fill:var(--dim)}.gm.done{fill:var(--done)}.gm.run{fill:var(--working)}.gm.ask{fill:var(--waiting)}
+.nd .no{color:var(--working);font-weight:700;margin-right:4px}
+</style>
+</head>
+<body data-theme="dark">
+<div class="ban"><b>체험 시안</b><span>눌러서 써 볼 수 있지만 <b>동작은 흉내</b>입니다(진짜 에이전트·파일은 없음). 만든 워크플로·실수 기록은 이 브라우저에만 저장됩니다. 이름·수치는 가짜 샘플입니다.</span><span class="sp"></span>
+  <button id="th">라이트/다크</button><button id="rs">처음 상태로</button></div>
+<div class="app" id="app"></div>
+<div id="modal"></div>
+<script>
+const KEY='lmux-proto-v1';
+const seed=()=>({
+ view:{t:'home'},
+ wfs:[
+  {id:'w1',name:'버그 수정 → 교차검증',env:'WSL',maxRounds:3,edges:[['b1','b2'],['b2','b3'],['b3','b4'],['b3','b2',1]],steps:[{id:'b1',t:'원인 분석',a:'claude',acc:'A',ro:false},{id:'b2',t:'수정',a:'claude',acc:'기본',ro:false},{id:'b3',t:'교차검증',a:'codex',acc:'기본',ro:true},{id:'b4',t:'사용자 확인',a:'user',acc:'기본',ro:false}]},
+  {id:'w3',name:'코드 점검 (분기 예시)',env:'WSL',edges:[['a1','a2'],['a1','a3'],['a2','a4'],['a3','a4'],['a4','a5']],steps:[
+   {id:'a1',t:'요구 확인',a:'claude',acc:'기본',ro:false,x:300,y:20},{id:'a2',t:'구현',a:'claude',acc:'기본',ro:false,x:150,y:130},{id:'a3',t:'문서 검토',a:'codex',acc:'기본',ro:true,x:450,y:130},{id:'a4',t:'종합 검토',a:'codex',acc:'기본',ro:true,x:300,y:240},{id:'a5',t:'사용자 확인',a:'user',acc:'기본',ro:false,x:300,y:350}]},
+  {id:'w2',name:'유지보수 보고서',steps:[{t:'건수 집계',a:'claude',acc:'기본',ro:false},{t:'초안 작성',a:'claude',acc:'기본',ro:false},{t:'Obsidian 기록',a:'claude',acc:'기본',ro:false}]}],
+ groups:[
+  {id:'g1',proj:'portal-web',name:'로그인 오류 수정',wf:'w1',cur:1,handoff:false,warn:false,ls:2,log:['[워크플로 · 버그 수정] 단계 1 원인 분석 완료','단계 2 수정 진행 중…']},
+  {id:'g2',proj:'portal-web',name:'보고서 작성',wf:'w2',cur:0,handoff:false,warn:false,ls:2,log:['[워크플로 · 유지보수 보고서] 단계 1 건수 집계','승인 대기: 엑셀 읽기 허용?'],waiting:true},
+  {id:'g4',proj:'admin-site',name:'권한 점검',wf:'w3',ls:1,handoff:false,warn:false,ts:Date.now()-3*60000,ns:{a1:'done',a2:'done',a3:'run'},log:['[워크플로 · 코드 점검] 단계 1·2 완료','단계 3 문서 검토 진행 중…']},
+  {id:'g3',proj:'admin-site',name:'lmux 개선',wf:null,cur:0,ls:0,log:['(워크플로 없음 · 지금처럼 자유롭게 사용)']}],
+ lessons:[
+  {id:'l1',scope:'portal-web',when:'엑셀로 접수 건수를 셀 때',dont:'제목만 보고 게시판 건을 분류',instead:'분류 불가 건은 추측하지 말고 보고',st:'확인됨',n:0},
+  {id:'l2',scope:'전체',when:'출력을 만들 때',dont:'운영 DB 접속 정보를 출력에 넣기',instead:'접속 정보는 마스킹하거나 생략',st:'확인됨',n:0},
+  {id:'l3',scope:'portal-web',when:'SVN 경로를 다룰 때',dont:'작업 사본 밖 경로를 수정',instead:'수정 전에 경로를 사용자에게 확인',st:'초안',n:0}],
+ sel:{wf:'w1',tab:'wf'}
+});
+let S;try{S=JSON.parse(localStorage.getItem(KEY))||seed()}catch(e){S=seed()}
+const save=()=>localStorage.setItem(KEY,JSON.stringify(S));
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const wf=id=>S.wfs.find(w=>w.id===id);
+const grp=id=>S.groups.find(g=>g.id===id);
+const AG={claude:'Claude',codex:'Codex',user:'사용자'};
+const stepSub=s=>s.a==='user'?'멈추고 물음':`${AG[s.a]}${s.model&&!s.model.startsWith('기본')?' · '+s.model:''}${s.acc!=='기본'?' · 계정'+s.acc:''}${s.skills&&s.skills.length?' · 스킬'+s.skills.length:''}${s.ro?' · 읽기전용':''}`;
+const okLs=g=>S.lessons.filter(l=>l.st==='확인됨'&&(l.scope==='전체'||l.scope===g.proj));
+function stepsHtml(w,cur,fin){return `<div class="steps">`+w.steps.map((s,i)=>{
+  const c=fin||i<cur?'done':i===cur?(s.a==='user'?'ask':'now'):(s.a==='user'?'ask':'');
+  return (i?`<div class="link ${fin||i<=cur?'on':''}"></div>`:'')+`<div class="step ${c}"><div class="c">${fin||i<cur?'✓':i+1}</div><span class="l">${esc(s.t)}</span><span class="w">${esc(stepSub(s))}</span></div>`}).join('')+`</div>`}
+function yamlPrev(w){const nm=id=>(w.steps.find(s=>s.id===id)||{}).t;return `name: ${w.name}\nenv: ${w.env||'WSL'}\nsteps:\n`+w.steps.map(s=>{const af=(w.edges||[]).filter(e=>e[1]===s.id).map(e=>nm(e[0]));return `  - title: ${s.t}\n    `+(s.a==='user'?'confirm: true':`agent: ${s.a}\n    model: ${s.model||'기본'}`+(s.skills&&s.skills.length?`\n    skills: [${s.skills.join(', ')}]`:'')+(s.acc&&s.acc!=='기본'?`\n    account: ${s.acc}`:'')+(s.ro?'\n    readonly: true':''))+(af.length?`\n    after: [${af.join(', ')}]`:'')}).join('\n')}
+function yamlOld(w){return `name: ${w.name}\nsteps:\n`+w.steps.map((s,i)=>`  - { id: ${i+1}, title: ${s.t}, `+(s.a==='user'?'confirm: true':`agent: ${s.a}`+(s.acc!=='기본'?`, account: ${s.acc}`:'')+(s.ro?', readonly: true':''))+' }').join('\n')}
+const SK=['karpathy-guidelines','systematic-debugging','codex-crosscheck','klic-bugfix-triage','obsidian-markdown'];
+const MD={claude:['기본(계정 설정)','Opus','Sonnet','Haiku'],codex:['기본(계정 설정)','상위 모델','경량 모델'],user:['기본(계정 설정)']};
+function ensure(w){w.env=w.env||'WSL';w.steps.forEach((s,i)=>{if(!s.id)s.id='n'+Date.now()+i;if(s.x==null){s.x=410;s.y=30+i*115}s.env=s.env||'WSL';s.model=s.model||'기본(계정 설정)';s.skills=s.skills||[];s.prompt=s.prompt||''});
+ const ids=w.steps.map(s=>s.id);if(!w.edges)w.edges=w.steps.slice(1).map((s,i)=>[w.steps[i].id,s.id]);w.edges=w.edges.filter(e=>ids.includes(e[0])&&ids.includes(e[1]))}
+function nodeHtml(s,i){return `<div class="nd ${s.a} ${S.ed.sel===s.id?'sel':''} ${S.ed.from===s.id?'from':''}" data-a="sel" data-id="${s.id}" data-nid="${s.id}" style="left:${s.x}px;top:${s.y}px"><div class="ag"><span class="no">${i+1}</span>${AG[s.a]}${s.ro?' · 읽기전용':''}${s.acc&&s.acc!=='기본'&&s.a!=='user'?' · 계정'+s.acc:''}</div><b>${esc(s.t)}</b><div class="sm">${s.a==='user'?'멈추고 물음':esc(s.model.split('(')[0])+(s.skills.length?' · 스킬 '+s.skills.length:'')+(unver(s)?' · ⚠확인 전':'')}</div><span class="out" data-a="out" data-id="${s.id}" title="여기서 연결 시작 → 다른 노드를 클릭"></span></div>`}
+function edges(){const w=wf(S.sel.wf),svg=$('#eg');if(!svg||!w)return;const W=170,H=68;
+ svg.innerHTML='<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8a93a5"/></marker></defs>'+w.edges.map(([a,b,lp])=>{const A=w.steps.find(x=>x.id===a),B=w.steps.find(x=>x.id===b);if(lp){const xa=A.x+W,ya=A.y+H/2,xb=B.x+W,yb=B.y+H/2;return `<path d="M${xa} ${ya} C${xa+80} ${ya},${xb+80} ${yb},${xb} ${yb}" fill="none" stroke="#e0a040" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#ar)"/>`}const x1=A.x+W/2,y1=A.y+H,x2=B.x+W/2,y2=B.y,m=Math.max(30,Math.abs(y2-y1)/2);return `<path d="M${x1} ${y1} C${x1} ${y1+m},${x2} ${y2-m},${x2} ${y2}" fill="none" stroke="#8a93a5" stroke-width="2" marker-end="url(#ar)"/>`}).join('')}
+function vfiles(){return [
+ {p:'00_시작.md',body:'# 시작\n\n보관함 사용 규칙과 폴더 안내입니다.\n\n- [[업무일지]] 날짜별 기록\n- [[해결사례]] 오류 원인과 해결\n- [[AI작업법]] 에이전트에게 전달할 규칙'},
+ {p:'업무일지/2026-12-17.md',body:'# 2026-12-17\n\n## 오전\n- portal-web 로그인 오류 확인\n\n## 오후\n- 유지보수 보고서 초안'},
+ {p:'해결사례/로그인 오류 사례.md',body:'# 로그인 오류 사례\n\n- 증상: 세션 만료 후 무한 리다이렉트\n- 원인: 필터 순서\n- 관련: [[2026-12-17]]'},
+ ...S.lessons.map(l=>({p:`AI작업법/실수기록/${l.when}.md`,props:{범위:l.scope,상태:l.st,재발:l.n},body:`# ${l.when}\n\n## 하지 말 것\n${l.dont}\n\n## 대신\n${l.instead}`}))]}
+function mdHtml(t){return t.split('\n').map(l=>{l=esc(l).replace(/\[\[(.+?)\]\]/g,'<span class="wl">$1</span>');if(l.startsWith('# '))return `<h1>${l.slice(2)}</h1>`;if(l.startsWith('## '))return `<h2>${l.slice(3)}</h2>`;if(l.startsWith('- '))return `<li>${l.slice(2)}</li>`;return l?`<p>${l}</p>`:''}).join('')}
+function obHead(){const o=S.ob;return `<h3>옵시디언</h3><div class="card"><div class="f"><label>보관함(Vault) 경로</label><div class="acts" style="margin:0"><input type="text" id="obp" value="${esc(o.path)}" style="flex:1" placeholder="예: D:\\Obsidian\\업무"><button class="btn p" data-a="obchk">경로 확인</button></div><div class="tip">${o.msg||'Obsidian에 등록된 보관함 폴더 경로를 입력하세요.'}</div></div><div class="acts"><span class="sm">Obsidian 설치 상태 <b>(시안용 스위치 — 실제 앱은 자동 감지, 방법 미확인)</b></span><button class="btn ${o.installed?'p':''}" data-a="obins" data-v="1">설치됨</button><button class="btn ${!o.installed?'p':''}" data-a="obins" data-v="0">미설치</button></div></div>`+
+(!o.installed?`<div class="card"><b>Obsidian이 설치되어 있지 않아요</b><div class="sm" style="margin:4px 0 8px">노트 편집·그래프·플러그인은 Obsidian 앱이 필요합니다. 설치하지 않아도 아래에서 보관함 폴더를 직접 지정하면 노트를 읽을 수 있습니다.</div><a class="btn p" href="https://obsidian.md/download" target="_blank" rel="noopener" style="text-decoration:none;display:inline-block">Obsidian 다운로드 페이지 열기 ↗</a></div>`:
+`<div class="acts"><button class="btn ${o.sub==='notes'?'p':''}" data-a="obsub" data-v="notes">보관함 보기</button><button class="btn ${o.sub!=='notes'?'p':''}" data-a="obsub" data-v="rules">실수 규칙 관리</button><span style="flex:1"></span><a class="btn" href="obsidian://open?path=${encodeURIComponent(o.path)}" style="text-decoration:none">Obsidian에서 열기 ↗</a></div>`)}
+function obNotes(){const o=S.ob,F=vfiles(),cur=F.find(f=>f.p===o.note)||F[0],dirs={};
+ F.forEach((f,i)=>{const a=f.p.split('/'),d=a.length>1?a.slice(0,-1).join('/'):'';(dirs[d]=dirs[d]||[]).push([i,a[a.length-1]])});
+ const tree=Object.keys(dirs).sort().map(d=>(d?`<div class="fd">▾ 📁 ${esc(d)}</div>`:'')+dirs[d].map(([i,n])=>`<div class="fl ${F[i].p===cur.p?'on':''}" data-a="obnote" data-i="${i}" style="padding-left:${d?26:10}px">${esc(n)}</div>`).join('')).join('');
+ const pr=cur.props?`<div class="props"><div class="sm" style="margin-bottom:4px">속성</div>${Object.entries(cur.props).map(([k,v])=>`<div class="pr"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div>`:'';
+ return `<div class="obv"><div class="obt">${tree}</div><div class="obn"><div class="obh">${esc(cur.p)}</div>${pr}${mdHtml(cur.body)}</div></div><div class="tip">※ 시안의 노트는 가짜 샘플입니다. 실제 앱에서는 입력한 경로의 .md 파일을 읽어 보여주고, 수정은 Obsidian에서 합니다(제안). 개인정보가 든 노트를 화면·로그에 그대로 노출하지 않도록 범위를 정해야 합니다.</div>`}
+function initNs(g,w){g.ns={};w.steps.forEach((s,i)=>{if(i<(g.cur||0))g.ns[s.id]='done';else if(i===(g.cur||0))g.ns[s.id]=s.a==='user'?'ask':'run'});g.ts=g.ts||Date.now()-14*60000}
+function isBad(w,ns,id){return fw(w).some(e=>e[1]===id&&ns[e[0]]!=='done')}
+function gst(g,w){const ns=g.ns||{},total=w.steps.length,done=w.steps.filter(s=>ns[s.id]==='done').length,run=w.steps.filter(s=>ns[s.id]==='run'),ask=w.steps.filter(s=>ns[s.id]==='ask'),bad=w.steps.filter(s=>ns[s.id]&&isBad(w,ns,s.id)).length;
+ const W='background:color-mix(in srgb,var(--waiting) 25%,transparent);color:var(--waiting)';let label,sty='';
+ if(done===total){label='완료';sty='background:color-mix(in srgb,var(--done) 25%,transparent);color:var(--done)'}else if(g.waiting){label='승인 대기';sty=W}else if(ask.length||g.hold){label='사용자 확인 대기';sty=W}else if(run.length)label='진행 중'+(run.length>1?` · ${run.length}개 동시`:'');else label='대기';
+ const m=g.ts?Math.max(0,Math.round((Date.now()-g.ts)/60000)):null;return{done,total,bad,label,sty,rd:g.round||1,names:[...run,...ask].map(s=>s.t).join(', '),ago:m==null?'기록 없음':m<1?'방금':m+'분 전'}}
+function homeGraph(w,g){const ns=g.ns||{},lv={};const lvl=id=>{if(lv[id]!=null)return lv[id];lv[id]=0;const p=fw(w).filter(e=>e[1]===id).map(e=>lvl(e[0]));return lv[id]=p.length?Math.max(...p)+1:0};w.steps.forEach(s=>lvl(s.id));
+ const L=Math.max(...Object.values(lv))+1,rows=[...Array(L)].map(()=>[]);w.steps.forEach(s=>rows[lv[s.id]].push(s));
+ const NW=150,NH=46,GX=44,GY=14,mx=Math.max(...rows.map(r=>r.length)),W=L*(NW+GX)-GX,H=mx*(NH+GY)-GY+(w.edges.some(e=>e[2])?30:0),pos={};
+ rows.forEach((r,ri)=>{const rh=r.length*(NH+GY)-GY;r.forEach((s,ci)=>{pos[s.id]=[ri*(NW+GX),(H-rh)/2+ci*(NH+GY)]})});
+ const ed=fw(w).map(([a,b])=>{const A=pos[a],B=pos[b],x1=A[0]+NW,y1=A[1]+NH/2,x2=B[0],y2=B[1]+NH/2,m=(x2-x1)/2;return `<path class="ge" d="M${x1} ${y1} C${x1+m} ${y1},${x2-m} ${y2},${x2} ${y2}"/>`}).join('')+w.edges.filter(e=>e[2]).map(([a,b])=>{const A=pos[a],B=pos[b],x1=A[0]+NW/2,y1=A[1]+NH,x2=B[0]+NW/2,y2=B[1]+NH;return `<path class="ge lp" d="M${x1} ${y1} C${x1} ${y1+34},${x2} ${y2+34},${x2} ${y2}"/><text class="gs" x="${(x1+x2)/2-14}" y="${y1+30}" fill="#e0a040">↩ 되돌림</text>`}).join('');
+ const nd=w.steps.map((s,i)=>{const[x,y]=pos[s.id],st=ns[s.id]||'',bad=st&&isBad(w,ns,s.id),mk=st==='done'?'✓':st==='run'?'●':st==='ask'?'?':'';
+  return `<g><rect class="gn ${st} ${bad?'bad':''}" x="${x}" y="${y}" width="${NW}" height="${NH}" rx="9"/><text class="gt" x="${x+10}" y="${y+19}">${i+1} ${esc(s.t.slice(0,9))}</text><text class="gs" x="${x+10}" y="${y+36}">${AG[s.a]}${st==='done'?' · 완료':st==='run'?' · 진행 중':st==='ask'?' · 확인 대기':''}${bad?' · ⚠순서':''}</text><text class="gm ${st}" x="${x+NW-18}" y="${y+19}">${mk}</text></g>`}).join('');
+ return `<svg viewBox="0 0 ${W} ${H}" width="${W}" style="max-width:100%;height:auto;display:block;margin:10px 0">${ed}${nd}</svg>`}
+const unver=s=>s.a!=='user'&&((s.model&&!s.model.startsWith('기본'))||(s.a==='codex'&&((s.skills||[]).length||s.ro)));
+function yaml(w){return `name: ${w.name}\nenv: ${w.env||'WSL'}\n`+(w.edges.some(e=>e[2])?`max_rounds: ${w.maxRounds||3}\n`:'')+`steps:\n`+w.steps.map((s,i)=>{const af=fw(w).filter(e=>e[1]===s.id).map(e=>e[0]),lb=w.edges.filter(e=>e[2]&&e[1]===s.id).map(e=>e[0]);return `  - id: ${s.id}\n    no: ${i+1}\n    title: ${s.t}\n    pos: [${Math.round(s.x)}, ${Math.round(s.y)}]\n    `+(s.a==='user'?'confirm: true':`agent: ${s.a}\n    model: ${s.model||'기본'}`+(s.skills&&s.skills.length?`\n    skills: [${s.skills.join(', ')}]`:'')+(s.acc&&s.acc!=='기본'?`\n    account: ${s.acc}`:'')+(s.ro?'\n    readonly: true':''))+(s.prompt?`\n    prompt: ${JSON.stringify(s.prompt)}`:'')+(af.length?`\n    after: [${af.join(', ')}]`:'')+(lb.length?`\n    loop_back_from: [${lb.join(', ')}]`:'')}).join('\n')}
+let SC=1;
+function fit(){const cv=document.querySelector('.cv'),ci=document.querySelector('.cvi'),w=wf(S.sel.wf);if(!cv||!ci||!w)return;
+ const mx=Math.max(...w.steps.map(n=>n.x))+170+30,my=Math.max(...w.steps.map(n=>n.y))+68+30;
+ SC=Math.max(.35,Math.min(1,cv.clientWidth/mx,cv.clientHeight/my));ci.style.transform=`scale(${SC})`}
+window.addEventListener('resize',fit);
+function wfe(){const w=wf(S.sel.wf);if(!w)return ''
+ const n=w.steps.find(s=>s.id===S.ed.sel),nm=id=>esc(w.steps.find(s=>s.id===id).t);
+ const ed=(n?w.edges.map((e,i)=>({e,i})):[]);
+ const panel=n?`<div class="f"><label>이름</label><input type="text" data-nf="t" value="${esc(n.t)}"></div>
+ <div class="f"><label>담당</label><select data-nf="a">${['claude','codex','user'].map(a=>`<option value="${a}" ${n.a===a?'selected':''}>${AG[a]}${a==='user'?' 확인(멈춤)':''}</option>`).join('')}</select></div>
+ ${n.a==='user'?'':`<div class="f"><label>모델 <span class="tag new">적용 확인 전</span></label><select data-nf="model">${MD[n.a].map(m=>`<option ${n.model===m?'selected':''}>${m}</option>`).join('')}</select><div class="tip">모델 목록은 샘플입니다. 단계마다 모델을 바꾸는 방식(새 세션 vs 같은 세션)은 <span class="warn">미확인</span></div></div>
+ <div class="f"><label>계정 <span class="sm">(고정 · 자동 전환 없음)</span></label><select data-nf="acc">${['기본','A','B'].map(a=>`<option ${n.acc===a?'selected':''}>${a}</option>`).join('')}</select></div>
+ <div class="f"><label>사용할 스킬 ${n.a==='codex'?'<span class="tag new">적용 확인 전</span>':''}</label>${SK.map(k=>`<label class="ck"><input type="checkbox" data-nf="sk" data-v="${k}" ${n.skills.includes(k)?'checked':''}>${k}</label>`).join('')}<div class="tip">${n.a==='codex'?'Codex의 스킬 지정 방식은 <span class="warn">미확인</span> — 지시문에 "이 스킬을 먼저 읽어라"를 넣는 방식이 될 수 있습니다.':'지시문에 "이 스킬을 먼저 읽어라"가 자동으로 붙습니다(제안).'}</div></div>`}
+ ${n.a==='codex'?`<label class="ck"><input type="checkbox" data-nf="ro" ${n.ro?'checked':''}>읽기 전용(수정 금지) <span class="tag new">적용 확인 전</span></label>`:''}
+ <div class="f"><label>지시문</label><textarea rows="2" data-nf="prompt" placeholder="이 단계에서 시킬 일">${esc(n.prompt)}</textarea></div>
+ <div class="f"><label>연결</label>${ed.filter(o=>o.e[1]===n.id).map(o=>`<div class="edge">${o.e[2]?'↩ 되돌림 ← ':'← '}${nm(o.e[0])}<span class="x" data-a="edrm" data-i="${o.i}">✕</span></div>`).join('')||'<div class="sm">앞 단계 없음(시작)</div>'}${ed.filter(o=>o.e[0]===n.id).map(o=>`<div class="edge">${o.e[2]?'↩ 되돌림 → ':'→ '}${nm(o.e[1])}<span class="x" data-a="edrm" data-i="${o.i}">✕</span></div>`).join('')}</div>
+ <div class="acts"><button class="btn d" data-a="ndel">이 노드 삭제</button></div>`:`<div class="sm">노드를 클릭하면 여기서 설정합니다.</div>`;
+ return `<div class="ed"><div class="cvw"><div class="tb"><input type="text" id="wn" value="${esc(w.name)}" style="width:210px"><label class="sm" style="display:flex;gap:6px;align-items:center">실행 환경<select data-wenv="1" style="width:auto;padding:5px 8px"><option value="WSL" ${w.env==='WSL'?'selected':''}>WSL (Ubuntu)</option><option value="Windows" ${w.env==='Windows'?'selected':''}>Windows (PowerShell)</option></select></label><span style="flex:1"></span><button class="btn" data-a="yaml">📄 파일 보기</button><button class="btn d" data-a="delwf">삭제</button><button class="btn" data-a="ad" data-k="claude">＋ Claude</button><button class="btn" data-a="ad" data-k="codex">＋ Codex</button><button class="btn" data-a="ad" data-k="user">＋ 사용자 확인</button></div>
+ <div class="hint" style="background:transparent">${S.ed.from?'<span class="warn">연결 중: 이어 줄 노드를 클릭하세요(다시 누르면 취소)</span>':'노드를 끌어 옮깁니다. 노드 아래 파란 점을 <b>끌어서 다른 노드에 놓으면</b> 선이 이어집니다. 한 노드에서 여러 노드로, 여러 노드에서 한 노드로도 이을 수 있어요(앞으로 가는 순환은 막히고, 뒤→앞 연결은 되돌림이 됩니다).'}</div>
+ <div class="cv"><div class="cvi"><svg id="eg"></svg>${w.steps.map(nodeHtml).join('')}</div></div></div><div class="panel"><h3 style="margin:0 0 4px;font-size:14px">단계 설정${n?` · 단계 ${w.steps.indexOf(n)+1}`:''} <span class="sm">(lmuxctl step 번호)</span></h3>${panel}</div></div>
+ <div class="tip">※ 편집한 내용은 <b>새로 시작하는 묶음</b>부터 적용되고, 진행 중인 묶음은 시작 당시 정의를 유지합니다. 같은 에이전트·환경의 실행 중 세션이 있으면 재사용합니다(제안).</div>
+ <div class="tip">※ <b>되돌림</b>: 뒤 노드에서 앞 노드로 연결하면 점선(↩)이 됩니다. 이 연결이 있으면 그 노드를 다시 시작할 때 <b>회차</b>가 올라가고(최대 3회차) 넘으면 사용자 확인을 기다립니다. Lmux가 자동으로 되돌려 실행하지는 않습니다.</div>
+ <div class="tip">※ 실행 순서는 선이 정합니다. 갈라진 가지는 "동시에 해도 된다"는 표시일 뿐, Lmux가 자동 실행하거나 되돌리지 않습니다(에이전트가 지시를 따릅니다).</div>`}
+function render(){
+ S.ob=S.ob||{path:'D:\\Obsidian\\업무',installed:true,sub:'notes',note:'00_시작.md',msg:''};S.ed=S.ed||{sel:null,from:null};S.wfs.forEach(ensure);S.groups.forEach(g=>{const w=g.wf&&wf(g.wf);if(w&&!g.ns)initNs(g,w)});
+ const att=S.groups.filter(g=>g.waiting).length;
+ const v=S.view;
+ let side=`<div class="side"><div class="home ${v.t==='home'?'on':''}" data-a="home">⌂ 홈 <span class="cnt">확인 필요 ${att}</span></div><div class="sep"></div>`;
+ [...new Set(S.groups.map(g=>g.proj))].forEach(p=>{
+  side+=`<div class="proj">▾ ${p} <span class="t">${p==='portal-web'?'SVN':'Git'}</span></div>`;
+  S.groups.filter(g=>g.proj===p).forEach(g=>{const w=g.wf&&wf(g.wf);
+   const cs=w?combos(w):null,solo=cs&&cs.length<2,chip=w?`<span class="chip">${esc(w.name.split(' ')[0])} · ${gst(g,w).done}/${w.steps.length}</span>`:`<span class="sm">(워크플로 없음)</span>`;
+   const rows=(cs||[{a:'claude'},{a:'codex'}]).map((c,i)=>`<div class="row ${v.t==='term'&&v.id===g.id&&i===0?'on':''}" data-a="term" data-id="${g.id}"><span class="mark ${c.a==='codex'?'x':'c'}">${c.a==='codex'?'X':'C'}</span>${cs?esc(clab(c)):c.a}<span class="dot ${i===0?(g.waiting?'waiting':'working'):'idle'}" style="margin-left:auto"></span></div>`).join('');
+   side+=`<div class="grp"><div class="gh" data-a="term" data-id="${g.id}">${solo?'세션':'묶음'} · ${esc(g.name)} ${chip}</div>${rows}</div>`})});
+ side+=`<button class="newb" data-a="newgrp">＋ 새 묶음</button></div>`;
+ let main='';
+ if(v.t==='home'){const ws=S.groups.filter(g=>g.wf&&wf(g.wf));
+  main=`<h3>홈 <span class="sm">· 지금 진행 중인 일</span></h3>`+(ws.length?ws.map(g=>{const w=wf(g.wf),st=gst(g,w);return `<div class="card"><div class="wfh"><b>${esc(w.name)}</b><span class="sm">${g.proj} · ${esc(g.name)} · ${w.env||'WSL'} · ${combos(w).length>1?'묶음 · 세션 '+combos(w).length+'개':'단독 세션'}</span><span class="chip" style="${st.sty}">${st.label}</span>${st.rd>1?`<span class="chip" style="background:color-mix(in srgb,#e0a040 25%,transparent);color:#e0a040">${st.rd}회차 / 최대 ${w.maxRounds||3}</span>`:''}${st.bad?`<span class="chip" style="background:color-mix(in srgb,var(--error) 25%,transparent);color:var(--error)">순서 불일치 ${st.bad}</span>`:''}<span class="sm" style="margin-left:auto">마지막 보고 ${st.ago}</span><span class="sm" style="cursor:pointer;color:var(--working)" data-a="term" data-id="${g.id}">터미널 ›</span></div>${homeGraph(w,g)}<div class="sm">완료 ${st.done}/${st.total}${st.names?' · 진행 중: '+esc(st.names):''}</div></div>`}).join(''):'<div class="sm">진행 중인 워크플로가 없어요.</div>')+`<div class="tip">※ 진행 상태는 에이전트가 <code>lmuxctl step</code>으로 알려준 값입니다. 알리지 않으면 마지막 보고 상태로 남고, 오래되면 "마지막 보고" 시각으로 알아볼 수 있습니다.</div>`;
+ } else if(v.t==='term'){
+  const g=grp(v.id),w=g.wf&&wf(g.wf),both=g.wf===null||(w&&w.steps.some(s=>s.a==='codex'));
+  const badges=(w?`<span class="badge wf" data-a="home">${esc(w.name.split(' ')[0])} · ${gst(g,w).done}/${w.steps.length} ${gst(g,w).names?esc(gst(g,w).names):gst(g,w).label}</span>`:'')+(g.ls?`<span class="badge ls" data-a="set" data-tab="ls">실수 기록 ${okLs(g).length}건 적용</span>`:'');
+  main=`<div class="panes" style="${both?'':'grid-template-columns:1fr'}"><div class="pane"><div class="ph"><span class="dot ${g.waiting?'waiting':'working'}"></span><b>claude</b><span class="sm">${g.proj} · WSL · Ubuntu</span>${badges}</div>
+   <div class="term" id="tm">${g.log.map(l=>fmt(l)).join('\n')}</div><div class="hint">써 볼 명령: <code>lmuxctl guide</code> · <code>lmuxctl lessons</code> · <code>lmuxctl step 3</code> · <code>lmuxctl step 3 done</code> · <code>lmuxctl handoff codex</code> · 그 밖의 글은 일반 요청(응답은 흉내)</div>
+   <div class="tin"><input id="ti" data-id="${g.id}" placeholder="요청을 입력하고 Enter" autocomplete="off"></div></div>
+   ${both?`<div class="pane"><div class="ph"><span class="dot idle"></span><b>codex</b><span class="sm">${g.proj} · WSL · Ubuntu</span></div><div class="term">${g.handoff?'<span class="u">› (Claude가 보낸 지시) 변경분을 읽기 전용으로 검증해 주세요</span>\n<span class="g">✓ 검토 중…</span>':'<span class="sm">쉬는 중. lmuxctl handoff로 지시가 오면 여기에 나타납니다.</span>'}</div></div>`:''}</div>`;
+ } else if(v.t==='set'){main=settings()}
+ $('#app').innerHTML=`<div class="top"><span class="logo"><i></i>Lmux</span><span class="search">Ctrl+K 세션·프로젝트 검색</span><span class="us"><span>Claude 5시간 42%<b><i style="width:42%"></i></b></span><span>Codex 5시간 36%<b><i style="width:36%"></i></b></span><button class="ib" data-a="set" data-tab="wf">⚙ 설정</button></span></div><div class="body" ${v.t==='set'?'style="grid-template-columns:minmax(0,1fr)"':''}>${v.t==='set'?'':side}<div class="main">${main}</div></div>`;
+ if(S.view.t==='set'&&S.sel.tab==='wf'){edges();fit()}const t=$('#tm');if(t)t.scrollTop=t.scrollHeight;const ti=$('#ti');if(ti)ti.focus();
+ save();
+}
+function fmt(l){return l.startsWith('›')?`<span class="u">${esc(l)}</span>`:l.startsWith('$')?`<span class="g">${esc(l)}</span>`:l.startsWith('⚠')?`<span class="y">${esc(l)}</span>`:esc(l)}
+function settings(){
+ const tb=(k,n,on=true)=>`<div class="tab ${S.sel.tab===k?'on':''} ${on?'':'off'}" ${on?`data-a="set" data-tab="${k}"`:''}>${n}</div>`;
+ let h=`<div class="set"><div class="tabs"><div class="tab" data-a="home">⌂ 홈</div>${tb('wf','워크플로')}${tb('ls','옵시디언')}</div><div>`;
+ if(S.sel.tab==='wf'){const w=wf(S.sel.wf);
+  h+=`<h3>워크플로</h3><div class="wfl"><div>${S.wfs.map(x=>`<div class="li ${x.id===S.sel.wf?'on':''}" data-a="pickwf" data-id="${x.id}"><b>${esc(x.name)}</b><div class="sm">${x.steps.length}단계</div></div>`).join('')}<button class="btn p" data-a="addwf" style="width:100%">＋ 새 워크플로</button><div class="tip">저장 위치는 Lmux 앱 데이터 폴더입니다. 프로젝트 폴더에는 아무것도 만들지 않아요.</div></div>`;
+  h+=w?`<div>${wfe()}</div>`:`<div class="sm">왼쪽에서 고르거나 새로 만드세요.</div>`;
+  h+=`</div>`}
+ if(S.sel.tab==='ls'){h+=obHead()+(S.ob.sub==='notes'?obNotes():`<div class="tip">Obsidian <code>업무/AI작업법/실수기록/</code>의 노트 한 개가 규칙 한 개입니다. <b>확인됨</b>인 규칙만 에이전트에게 전달됩니다. 규칙 내용을 고치면 <b>초안으로 돌아가고</b> 다시 확인해야 전달됩니다.</div>`+S.lessons.map(l=>`<div class="card"><div class="acts" style="margin:0 0 6px"><b>${esc(l.when)}</b><span class="chip">${esc(l.scope)}</span><span class="tag ${l.st==='확인됨'?'old':'new'}">${l.st}</span><span class="sm" style="margin-left:auto">재발 ${l.n}회</span></div><div>하지 말 것: ${esc(l.dont)}</div><div class="sm">대신: ${esc(l.instead)}</div><div class="acts"><button class="btn" data-a="lst" data-id="${l.id}">${l.st==='확인됨'?'초안으로 되돌리기':'확인함으로 올리기'}</button><button class="btn" data-a="rec" data-id="${l.id}">재발 +1</button><button class="btn d" data-a="lrm" data-id="${l.id}">삭제</button></div></div>`).join('')+
+  `<div class="card"><h4>＋ 규칙 초안 추가 <span class="sm">(에이전트가 초안을 쓰고 사용자가 확인하는 흐름을 흉내)</span></h4><div class="f"><input type="text" id="lw" placeholder="언제 (예: 엑셀로 건수를 셀 때)"></div><div class="f"><input type="text" id="ld" placeholder="하지 말 것"></div><div class="f"><input type="text" id="li" placeholder="대신"></div><div class="f"><select id="lsc"><option>전체</option><option>portal-web</option><option>admin-site</option></select></div><button class="btn p" data-a="addls">초안으로 추가</button><div class="tip">개인정보·접속정보·실데이터 값은 적지 않습니다.</div></div>`)}
+ if(S.sel.tab==='gd'){h+=`<h3>에이전트 안내</h3><div class="card"><b>안내문은 <code>lmuxctl guide</code>가 직접 출력합니다.</b><div class="sm">설치할 스킬 파일이 없어집니다. 터미널에서 <code>lmuxctl guide</code>를 쳐 보세요(홈 → 터미널).</div><div class="acts"><label class="tg"><span class="sw on"><i></i></span>세션 시작 때 "먼저 lmuxctl guide를 읽어라" 한 줄 전달</label></div><div class="sm">Claude: <code>--append-system-prompt-file</code> 확인됨 · Codex 방식 <span class="warn">미확인</span></div></div><div class="card"><b>옛 스킬 정리</b> <span class="sm">· 이전 방식의 lmux-cli 스킬 파일</span><div class="att"><span>Windows</span><span class="sm">남아 있음</span><button class="btn" style="margin-left:auto">제거</button></div><div class="att"><span>WSL · Ubuntu</span><span class="sm">없음</span></div><div class="sm">사용자가 직접 제거를 눌러야 합니다.</div></div>`}
+ return h+`</div></div>`}
+function newDlg(){
+ const w0=S.wfs[0]?S.wfs[0].id:'';
+ $('#modal').innerHTML=`<div class="ov"><div class="dlg"><h3>새 묶음</h3><div class="f"><label>프로젝트</label><select id="np"><option>portal-web</option><option>admin-site</option></select></div><div class="f"><label>이름 · 첫 지시</label><input type="text" id="nn" value="새 작업"></div>
+ <div class="f"><label>워크플로 <span class="tag new">새로</span></label><select id="nw"><option value="">없음 (지금처럼 자유롭게)</option>${S.wfs.map(w=>`<option value="${w.id}" ${w.id===w0?'selected':''}>${esc(w.name)} · ${w.steps.length}단계</option>`).join('')}</select><div class="sm"><a href="#" data-a="set" data-tab="wf" style="color:var(--working)">＋ 워크플로 만들거나 고치기</a></div></div>
+ <div id="pv"></div><div class="f"><label class="tg" id="nl"><span class="sw on"><i></i></span>이 프로젝트의 실수 기록을 시작할 때 전달 <span class="sm" id="lc"></span></label></div>
+ <div class="btns"><button class="btn" data-a="close">취소</button><button class="btn p" data-a="start">시작</button></div></div></div>`;
+ pv();$('#np').onchange=pv;$('#nw').onchange=pv;$('#nl').onclick=()=>{$('#nl .sw').classList.toggle('on')}}
+function pv(){const w=wf($('#nw').value),p=$('#np').value;const cs=w?combos(w):[],n=cs.length;
+ $('#pv').innerHTML=w?`<div class="card"><div class="sm" style="margin-bottom:6px">선택한 워크플로 미리보기 · 환경 ${w.env||'WSL'}</div>${w.steps.map((s,i)=>`<div class="rule">${i+1} ${esc(s.t)} — ${esc(stepSub(s))}</div>`).join('')}</div><div class="tip"><b>${n===0?'세션 없음':n===1?'세션 1개 · 묶음 없음':n<=4?'세션 '+n+'개를 띄워 묶음으로 묶어요':'세션 '+n+'개 — 묶음 상한(4개) 초과'}</b><br>${cs.map(c=>'· '+esc(clab(c))).join('<br>')}<br><span class="sm">에이전트·모델·계정 조합마다 세션 1개입니다. 사용자 확인 단계는 세션이 필요 없어요.</span>${n>4?'<br><span class="warn">편집기에서 조합을 4개 이하로 줄여야 시작할 수 있어요.</span>':''}</div>`:'';
+ const sb=document.querySelector('[data-a="start"]');if(sb)sb.disabled=n>4;
+ $('#lc').textContent=S.lessons.filter(l=>l.st==='확인됨'&&(l.scope==='전체'||l.scope===p)).length+'건'}
+document.addEventListener('click',e=>{
+ const el=e.target.closest('[data-a]');if(!el)return;const a=el.dataset.a,id=el.dataset.id,i=+el.dataset.i;e.preventDefault();
+ const g=id&&grp(id);
+ if(a==='home')S.view={t:'home'};
+ else if(a==='term')S.view={t:'term',id};
+ else if(a==='set'){S.view={t:'set'};S.sel.tab=el.dataset.tab||'wf';$('#modal').innerHTML=''}
+  else if(a==='obins'){S.ob.installed=el.dataset.v==='1'}
+ else if(a==='obsub'){S.ob.sub=el.dataset.v}
+ else if(a==='obnote'){S.ob.note=vfiles()[i].p}
+ else if(a==='obchk'){const v=($('#obp').value||'').trim();S.ob.path=v;S.ob.msg=!v?'<span class="warn">경로를 입력하세요</span>':!/^([A-Za-z]:[\\\/]|\/)/.test(v)?'<span class="warn">올바른 경로 형식이 아니에요 (예: D:\\Obsidian\\업무)</span>':'<span style="color:var(--done)">✓ 확인됨 (시안: 샘플 노트 '+vfiles().length+'개 표시)</span>'}
+ else if(a==='yaml'){$('#modal').innerHTML=`<div class="ov"><div class="dlg"><h3>저장될 파일 <span class="sm">workflows/${esc(wf(S.sel.wf).name)}.yaml</span></h3><pre class="y">${esc(yaml(wf(S.sel.wf)))}</pre><div class="btns"><button class="btn p" data-a="close">닫기</button></div></div></div>`;return}
+ else if(a==='sel'){const w=wf(S.sel.wf);if(S.ed.from&&S.ed.from!==id){addEdge(w,S.ed.from,id);S.ed.from=null}S.ed.sel=id}
+ else if(a==='out'){S.ed.from=S.ed.from===id?null:id}
+ else if(a==='ad'){const w=wf(S.sel.wf),k=el.dataset.k,y=Math.max(0,...w.steps.map(x=>x.y))+115;const n={id:'n'+Date.now()+Math.floor(Math.random()*999),t:k==='user'?'사용자 확인':'새 단계',a:k,acc:'기본',ro:false,x:410,y,model:'기본(계정 설정)',skills:[],prompt:''};w.steps.push(n);S.ed.sel=n.id}
+ else if(a==='ndel'){const w=wf(S.sel.wf);if(w.steps.length>1){w.steps=w.steps.filter(x=>x.id!==S.ed.sel);S.ed.sel=null}}
+ else if(a==='edrm'){wf(S.sel.wf).edges.splice(i,1)}
+ else if(a==='newgrp'){newDlg();return}
+ else if(a==='close'){$('#modal').innerHTML='';return}
+ else if(a==='start'){if($('#nw').value&&combos(wf($('#nw').value)).length>4)return;const w=$('#nw').value,p=$('#np').value,on=$('#nl .sw').classList.contains('on');
+   const ng={id:'g'+Date.now(),proj:p,name:$('#nn').value||'새 작업',wf:w||null,handoff:false,warn:false,ls:on?1:0,log:[]};
+   ng.log=w?[`[워크플로 · ${wf(w).name.split(' ')[0]}] 시작 시 순서 전달됨`,`단계 1 ${wf(w).steps[0].t} 시작`,...(on?[`실수 기록 ${okLs(ng).length}건 전달됨`]:[])]:['(워크플로 없음 · 지금처럼 자유롭게 사용)'];
+   if(ng.wf){const w0=wf(ng.wf);ng.ns={};ng.ts=Date.now();const f=w0.steps.find(x=>!fw(w0).some(e=>e[1]===x.id));if(f)ng.ns[f.id]=f.a==='user'?'ask':'run'}S.groups.push(ng);S.view={t:'term',id:ng.id};$('#modal').innerHTML=''}
+
+ else if(a==='hand'){g.handoff=true;g.warn=false;g.log.push('$ lmuxctl handoff codex - --readonly','보냄: codex (읽기 전용)')}
+ else if(a==='approve'){g.waiting=false;g.log.push('승인됨(흉내)')}
+ else if(a==='pickwf'){S.sel.wf=id;S.ed={sel:null,from:null}}
+ else if(a==='addwf'){const n={id:'w'+Date.now(),name:'새 워크플로',steps:[{t:'첫 단계',a:'claude',acc:'기본',ro:false}]};S.wfs.push(n);S.sel.wf=n.id;S.ed={sel:null,from:null}}
+ else if(a==='delwf'&&confirm('이 워크플로를 삭제할까요?')){S.wfs=S.wfs.filter(x=>x.id!==S.sel.wf);S.groups.forEach(x=>{if(x.wf===S.sel.wf)x.wf=null});S.sel.wf=S.wfs[0]?.id}
+ else if(a==='addst')wf(S.sel.wf).steps.push({t:'새 단계',a:'claude',acc:'기본',ro:false});
+ else if(a==='rm'){const w=wf(S.sel.wf);if(w.steps.length>1)w.steps.splice(i,1)}
+ else if(a==='up'&&i>0){const s=wf(S.sel.wf).steps;[s[i-1],s[i]]=[s[i],s[i-1]]}
+ else if(a==='dn'){const s=wf(S.sel.wf).steps;if(i<s.length-1)[s[i+1],s[i]]=[s[i],s[i+1]]}
+ else if(a==='lst'){const l=S.lessons.find(x=>x.id===id);l.st=l.st==='확인됨'?'초안':'확인됨'}
+ else if(a==='rec'){S.lessons.find(x=>x.id===id).n++}
+ else if(a==='lrm')S.lessons=S.lessons.filter(x=>x.id!==id);
+ else if(a==='addls'){const d=$('#ld').value.trim();if(!d)return;S.lessons.push({id:'l'+Date.now(),scope:$('#lsc').value,when:$('#lw').value||'(언제 미입력)',dont:d,instead:$('#li').value||'-',st:'초안',n:0})}
+ render()});
+document.addEventListener('input',e=>{if(e.target.dataset.wenv){wf(S.sel.wf).env=e.target.value;render();return}
+ if(e.target.id==='obp'){S.ob.path=e.target.value;save();return}
+ const f=e.target.dataset.f,i=+e.target.dataset.i;
+ const k=e.target.dataset.nf;if(k){const w=wf(S.sel.wf),n=w.steps.find(x=>x.id===S.ed.sel);if(!n)return;
+  if(k==='sk'){const v=e.target.dataset.v;n.skills=e.target.checked?[...new Set([...n.skills,v])]:n.skills.filter(x=>x!==v);render();return}
+  if(k==='ro'){n.ro=e.target.checked;render();return}
+  n[k]=e.target.value;
+  if(k==='a'){if(n.a!=='codex')n.ro=false;n.model='기본(계정 설정)';if(n.a==='user')n.acc='기본';render();return}
+  if(k==='t'||k==='prompt'){save();const b=document.querySelector('.nd.sel b');if(k==='t'&&b)b.textContent=n.t;return}
+  render();return}
+ if(e.target.id==='wn'){wf(S.sel.wf).name=e.target.value;save();const pre=document.querySelector('pre.y');if(pre)pre.textContent=yaml(wf(S.sel.wf));return}
+ if(!f)return;const s=wf(S.sel.wf).steps[i];
+ if(f==='ro')s.ro=e.target.checked;else s[f]=e.target.value;
+ if(f==='a'){if(s.a!=='codex')s.ro=false;if(s.a==='user')s.acc='기본';render();return}
+ if(f==='t'){save();document.querySelector('pre.y').textContent=yaml(wf(S.sel.wf));return}
+ render()});
+document.addEventListener('keydown',e=>{if(e.key!=='Enter'||e.target.id!=='ti')return;const g=grp(e.target.dataset.id),v=e.target.value.trim();if(!v)return;
+ g.log.push('› '+v);const w=g.wf&&wf(g.wf);
+ if(v==='lmuxctl guide')g.log.push('Lmux 에이전트 안내 (lmuxctl 0.3.0)\n· 다른 에이전트에게 맡길 때: lmuxctl handoff <codex|claude> -\n· 워크플로가 있으면 단계를 시작할 때 lmuxctl step <번호>, 끝내면 lmuxctl step <번호> done\n· 시작 전에 이 프로젝트의 실수 기록 확인: lmuxctl lessons\n· 승인 대기 중인 대상에는 보내지 않습니다. 직접 승인하지 마세요.');
+ else if(v==='lmuxctl lessons'){const l=okLs(g);g.log.push(`(확인됨 ${l.length}건)\n`+l.map((x,i)=>`${i+1}. [${x.scope}] ${x.dont} → ${x.instead}`).join('\n'))}
+ else if(v.startsWith('lmuxctl step')){const a=v.split(/\s+/),n=+a[2],dn=a[3]==='done';
+  if(!w)g.log.push('이 묶음에는 워크플로가 없어요');else if(!(n>=1&&n<=w.steps.length))g.log.push('단계 번호가 범위 밖이에요 (1~'+w.steps.length+')');
+  else{const nd=w.steps[n-1];g.ns=g.ns||{};const rs=!dn&&g.ns[nd.id]==='done'&&w.edges.some(e=>e[2]&&e[1]===nd.id);let blk=false;
+   if(rs){if((g.round||1)>=(w.maxRounds||3)){blk=true;g.hold=true;g.log.push(`⚠ ${g.round||1}회차까지 반복했어요(최대 ${w.maxRounds||3}회). 더 돌리지 않고 사용자 확인을 기다려요`)}else{const ds=new Set([nd.id]),q=[nd.id];while(q.length){const x=q.pop();fw(w).filter(e=>e[0]===x).forEach(e=>{if(!ds.has(e[1])){ds.add(e[1]);q.push(e[1])}})}ds.forEach(id=>delete g.ns[id]);g.round=(g.round||1)+1;g.log.push(`↩ 되돌림 — ${g.round}회차 시작`)}}
+   if(dn&&nd.a==='user')g.hold=false;
+   if(!blk)g.ns[nd.id]=dn?'done':(nd.a==='user'?'ask':'run');g.ts=Date.now();const miss=fw(w).filter(e=>e[1]===nd.id&&g.ns[e[0]]!=='done').map(e=>w.steps.findIndex(x=>x.id===e[0])+1);
+   if(!blk)g.log.push(`단계 ${n} ${nd.t} ${dn?'완료':'시작'} 기록`+(miss.length?`\n⚠ 먼저 끝나야 할 단계 ${miss.join(', ')}이(가) 아직이에요 — 순서 불일치로 표시했어요(멈추게 하지는 않아요)`:'')+(w.steps.every(x=>g.ns[x.id]==='done')?'\n워크플로 완료':''))}}
+ else if(v.startsWith('lmuxctl handoff')){g.handoff=true;g.warn=false;g.log.push('보냄: codex (읽기 전용)\n기다림: 작업이 끝났어요 (흉내)\n결과: result.md 에 저장')}
+ else g.log.push('(응답 흉내) '+(w?`워크플로 "${w.name}" 현재 진행 상태에 맞춰 진행합니다.`:'알겠습니다.'));
+ render()});
+let cd=null;
+const fw=w=>w.edges.filter(e=>!e[2]);
+function canLink(w,a,b){if(a===b||w.edges.some(e=>e[0]===a&&e[1]===b))return false;const seen=new Set([b]),q=[b];while(q.length){const x=q.pop();if(x===a)return 'loop';fw(w).filter(e=>e[0]===x).forEach(e=>{if(!seen.has(e[1])){seen.add(e[1]);q.push(e[1])}})}return 'fwd'}
+function addEdge(w,a,b){const k=canLink(w,a,b);if(k)w.edges.push(k==='loop'?[a,b,1]:[a,b]);return k}
+const combos=w=>{const m=new Map();w.steps.filter(s=>s.a!=='user').forEach(s=>{const k=s.a+'|'+s.model+'|'+s.acc;if(!m.has(k))m.set(k,{a:s.a,model:s.model,acc:s.acc})});return [...m.values()]};
+const clab=c=>AG[c.a]+(c.model&&!c.model.startsWith('기본')?' · '+c.model.split('(')[0]:'')+(c.acc&&c.acc!=='기본'?' · 계정 '+c.acc:'');
+function pt(e){const r=document.querySelector('.cvi').getBoundingClientRect();return [(e.clientX-r.left)/SC,(e.clientY-r.top)/SC]}
+function drawTmp(e){edges();const w=wf(S.sel.wf),A=w.steps.find(x=>x.id===cd.from),[x2,y2]=pt(e),x1=A.x+85,y1=A.y+68;document.querySelector('#eg').insertAdjacentHTML('beforeend',`<path d="M${x1} ${y1} C${x1} ${y1+40},${x2} ${y2-40},${x2} ${y2}" fill="none" stroke="#2f6fe4" stroke-width="2" stroke-dasharray="6 4"/>`)}
+document.addEventListener('mousedown',e=>{const o=e.target.closest('.out');if(!o)return;cd={from:o.dataset.id,m:false,sx:e.clientX,sy:e.clientY};e.preventDefault()});
+document.addEventListener('mousemove',e=>{if(!cd)return;if(Math.abs(e.clientX-cd.sx)+Math.abs(e.clientY-cd.sy)>4)cd.m=true;if(!cd.m)return;drawTmp(e);document.querySelectorAll('.nd.drop').forEach(n=>n.classList.remove('drop'));const t=document.elementFromPoint(e.clientX,e.clientY),nd=t&&t.closest('.nd');if(nd&&canLink(wf(S.sel.wf),cd.from,nd.dataset.nid))nd.classList.add('drop')});
+document.addEventListener('mouseup',e=>{if(!cd)return;const c=cd;cd=null;if(!c.m)return;const t=document.elementFromPoint(e.clientX,e.clientY),nd=t&&t.closest('.nd'),w=wf(S.sel.wf);
+ if(nd&&addEdge(w,c.from,nd.dataset.nid)){S.ed.sel=c.from}S.ed.from=null;render()});
+let dr=null;
+document.addEventListener('mousedown',e=>{const nd=e.target.closest('.nd');if(!nd||e.target.closest('.out'))return;const w=wf(S.sel.wf),n=w.steps.find(x=>x.id===nd.dataset.nid);dr={n,nd,sx:e.clientX,sy:e.clientY,ox:n.x,oy:n.y,m:false}});
+document.addEventListener('mousemove',e=>{if(!dr)return;const dx=(e.clientX-dr.sx)/SC,dy=(e.clientY-dr.sy)/SC;if(Math.abs(dx)+Math.abs(dy)>3)dr.m=true;if(!dr.m)return;dr.n.x=Math.max(0,dr.ox+dx);dr.n.y=Math.max(0,dr.oy+dy);dr.nd.style.left=dr.n.x+'px';dr.nd.style.top=dr.n.y+'px';edges()});
+document.addEventListener('mouseup',()=>{if(dr&&dr.m){save();fit()}dr=null});
+$('#th').onclick=()=>{document.body.dataset.theme=document.body.dataset.theme==='dark'?'light':'dark'};
+$('#rs').onclick=()=>{if(confirm('체험 중 바꾼 내용을 모두 지우고 처음으로 돌릴까요?')){S=seed();render()}};
+render();
+</script>
+</body>
+</html>

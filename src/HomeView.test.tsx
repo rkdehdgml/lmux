@@ -1,0 +1,213 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import type { StoredState, WorkflowRun } from "./api";
+import { HomeView } from "./HomeView";
+
+const listen = vi.fn(() => Promise.resolve(() => {}));
+const invoke = vi.fn(() => Promise.resolve([]));
+vi.mock("@tauri-apps/api/event", () => ({ listen: (...a: unknown[]) => (listen as (...x: unknown[]) => unknown)(...a) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => (invoke as (...x: unknown[]) => unknown)(...a) }));
+afterEach(() => { cleanup(); listen.mockClear(); invoke.mockClear(); });
+
+const nd = (id: string, agent: "claude" | "codex" | "user", title: string) => ({
+  id, title, agent, model: "", account: "", skills: [], readonly: false, prompt: "", x: 0, y: 0,
+});
+const run: WorkflowRun = {
+  key: "g:g1", workflowId: "w", projectId: "p", round: 2, hold: false, lastReportAt: Date.now() - 3 * 60_000, startedAt: 0, lessonsOn: true,
+  sessions: ["s1", "s2", "s3"], nodeState: { a: "done", c: "run" },
+  workflow: {
+    id: "w", name: "버그 수정", env: "WSL", maxRounds: 3,
+    nodes: [nd("a", "claude", "분석"), nd("b", "claude", "수정"), nd("c", "codex", "검증")],
+    edges: [{ from: "a", to: "b", loop: false }, { from: "b", to: "c", loop: false }, { from: "c", to: "b", loop: true }],
+  },
+};
+const sess = (id: string) => ({ id, projectId: "p", name: id, shell: "pwsh", agent: "claude" as const, customCommand: "" });
+const state: StoredState = {
+  projects: [{ id: "p", name: "포털", path: "C:\\p", kind: "svn", defaultShell: "pwsh", defaultAgent: "claude", worktree: false }],
+  sessions: [sess("s1"), sess("s2"), sess("s3")], layout: null, savedLayouts: [],
+  groups: [{ id: "g1", projectId: "p", name: "로그인 수정", members: ["s1", "s2", "s3"] }],
+};
+const base = { state, runs: {}, hooks: {}, stalls: {}, workflowRuns: [run], onReload: () => {}, onOpenTerminal: () => {} };
+
+test("카드: 이름·상태·회차·순서 불일치·마지막 보고·완료 수", () => {
+  const { container } = render(<HomeView {...base} />);
+  expect(screen.getByText("버그 수정")).toBeTruthy();
+  expect(screen.getByText(/로그인 수정 · WSL/)).toBeTruthy(); // 워크플로 이름 · 묶음 이름 · 환경만
+  expect(screen.queryByText(/세션 2개/)).toBeNull();
+  expect(screen.getByText("진행 중")).toBeTruthy();
+  expect(screen.getByText("2회차 / 최대 3")).toBeTruthy();
+  expect(screen.getByText("순서 불일치 1")).toBeTruthy(); // c: 앞 b 미완료
+  expect(screen.getByText("마지막 보고 3분 전")).toBeTruthy();
+  expect(screen.getByText(/완료 1\/3 · 진행 중: 검증/)).toBeTruthy();
+  expect(container.querySelector(".wf-ge.loop")).toBeTruthy(); // 되돌림 점선
+  expect(container.querySelectorAll("g[data-node]")).toHaveLength(3);
+});
+
+test("그 묶음 세션이 승인 대기이면 승인 대기로 표시", () => {
+  const hooks = { s2: { run: 1, live: { type: "waiting" as const, request: "r" }, context: undefined } };
+  const runs = { s2: { started: { run: 1, osBuild: 0 } } };
+  render(<HomeView {...base} hooks={hooks} runs={runs} />);
+  expect(screen.getByText("승인 대기")).toBeTruthy();
+});
+
+test("진행 탭의 버튼은 터미널 링크·지우기·다음 단계 보내기뿐이고, lmux-runs 구독은 홈이 아니라 App이 한다", () => {
+  const onOpen = vi.fn();
+  render(<HomeView {...base} onOpenTerminal={onOpen} />);
+  expect(listen).not.toHaveBeenCalled();
+  expect(screen.getAllByRole("button").filter((b) => b.getAttribute("role") !== "tab").map((b) => b.textContent)).toEqual(["터미널 ›", "진행 기록 지우기", "다음 단계 보내기"]);
+  fireEvent.click(screen.getByText("터미널 ›"));
+  expect(onOpen).toHaveBeenCalledWith(run);
+});
+
+test("진행 기록 지우기: 확인 후 run_remove 호출·새로고침, 취소하면 호출 없음", async () => {
+  const onReload = vi.fn();
+  render(<HomeView {...base} onReload={onReload} />);
+  onReload.mockClear();
+  fireEvent.click(screen.getByText("진행 기록 지우기"));
+  fireEvent.click(screen.getByText("취소"));
+  expect(invoke).not.toHaveBeenCalledWith("run_remove", expect.anything());
+  fireEvent.click(screen.getByText("진행 기록 지우기"));
+  fireEvent.click(screen.getByText("지우기"));
+  await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
+  expect(invoke).toHaveBeenCalledWith("run_remove", { key: "g:g1" });
+});
+
+test("진행 기록 지우기 실패하면 오류를 보이고 확인 상태를 유지", async () => {
+  invoke.mockImplementationOnce(() => Promise.reject("boom"));
+  render(<HomeView {...base} />);
+  fireEvent.click(screen.getByText("진행 기록 지우기"));
+  fireEvent.click(screen.getByText("지우기"));
+  expect((await screen.findByRole("alert")).textContent).toContain("boom");
+});
+
+test("세션이 오류 상태면 시작 실패 힌트", () => {
+  const { rerender } = render(<HomeView {...base} />);
+  expect(screen.queryByText(/시작되지 않았을 수 있어요/)).toBeNull();
+  rerender(<HomeView {...base} runs={{ s1: { error: "spawn" } }} />);
+  expect(screen.getByText(/시작되지 않았을 수 있어요/)).toBeTruthy();
+});
+
+test("상단 메뉴: 진행·워크플로·옵시디언, 워크플로 메뉴에 ＋ 추가", async () => {
+  render(<HomeView {...base} />);
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["진행", "워크플로", "옵시디언"]);
+  fireEvent.click(screen.getByRole("tab", { name: "워크플로" }));
+  expect(await screen.findByText("＋ 추가")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "옵시디언" }));
+  expect(await screen.findByText("보관함(Vault) 경로")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "진행" }));
+  expect(screen.getByText("버그 수정")).toBeTruthy();
+});
+
+test("워크플로 사용 안 함이면 메뉴가 없고 진행 기록만 보인다(데이터는 그대로)", () => {
+  render(<HomeView {...base} workflowEnabled={false} />);
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(screen.getByText("버그 수정")).toBeTruthy();
+});
+
+test("최대 회차 초과로 멈춘(hold) 묶음은 모두 완료여도 사용자 확인 대기", () => {
+  const done = { ...run, hold: true, nodeState: { a: "done" as const, b: "done" as const, c: "done" as const } };
+  render(<HomeView {...base} workflowRuns={[done]} />);
+  expect(screen.getByText("사용자 확인 대기")).toBeTruthy();
+});
+
+test("진행 중인 워크플로가 없으면 안내", () => {
+  render(<HomeView {...base} workflowRuns={[]} />);
+  expect(screen.getByText("진행 중인 워크플로가 없어요.")).toBeTruthy();
+});
+
+test("묶음에서 빠져도 Run 구성원이면 승인 대기를 반영하고(5~8번째 세션), 묶음이 없으면 해체 표시", () => {
+  const hooks = { s2: { run: 1, live: { type: "waiting" as const, request: "r" }, context: undefined } };
+  const runs = { s2: { started: { run: 1, osBuild: 0 } } };
+  const left = { ...state, groups: [{ id: "g1", projectId: "p", name: "로그인 수정", members: ["s1"] }] };
+  const { unmount } = render(<HomeView {...base} state={left} hooks={hooks} runs={runs} />);
+  expect(screen.getAllByText("승인 대기").length).toBeGreaterThan(0);
+  unmount();
+  render(<HomeView {...base} state={{ ...state, groups: [] }} hooks={hooks} runs={runs} />);
+  expect(screen.queryByText("승인 대기")).toBeNull();
+  expect(screen.getByText(/묶음이 해체됐어요/)).toBeTruthy();
+});
+
+test("옵시디언 노트에 저장하지 않은 변경이 있으면 탭 이동 전에 확인하고 beforeunload를 건다", async () => {
+  (invoke as unknown as ReturnType<typeof vi.fn>).mockImplementation(((cmd: string) => {
+    if (cmd === "vault_get") return Promise.resolve({ root: "D:\\v", installed: true });
+    if (cmd === "vault_list") return Promise.resolve([{ name: "시작.md", rel: "시작.md", isDir: false }]);
+    if (cmd === "vault_read") return Promise.resolve({ rel: "시작.md", props: {}, raw: "원문", hash: "h", body: "본문" });
+    return Promise.resolve([]);
+  }) as never);
+  render(<HomeView {...base} />);
+  fireEvent.click(screen.getByRole("tab", { name: "옵시디언" }));
+  fireEvent.click(await screen.findByText("시작.md"));
+  fireEvent.click(await screen.findByText("편집"));
+  fireEvent.change(screen.getByLabelText("노트 원문"), { target: { value: "바꿈" } });
+  const ev = new Event("beforeunload", { cancelable: true });
+  await waitFor(() => { window.dispatchEvent(ev); expect(ev.defaultPrevented).toBe(true); });
+  fireEvent.click(screen.getByRole("tab", { name: "진행" }));
+  expect(await screen.findByText(/저장하지 않은 변경이 있어요/)).toBeTruthy();
+  fireEvent.click(screen.getByText("계속 편집"));
+  expect(screen.getByLabelText("노트 원문")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "진행" }));
+  fireEvent.click(screen.getByText("버리고 이동"));
+  expect(await screen.findByText("버그 수정")).toBeTruthy();
+  const after = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(after);
+  expect(after.defaultPrevented).toBe(false);
+});
+
+test("다음 단계: '지금 N단계 · 제목 · 세션 [K]'를 보이고, 누르면 Run 키·단계 번호만 보낸다", async () => {
+  invoke.mockImplementation(() => Promise.resolve(undefined) as never);
+  render(<HomeView {...base} />);
+  const next = screen.getByTestId("next-step");
+  expect(next.textContent).toContain("지금 2단계 · 수정 · 세션 [2]");
+  fireEvent.click(screen.getByText("다음 단계 보내기"));
+  // 화면은 Run 키·단계 번호만 보낸다(대상·본문은 백엔드가 계산)
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("wf_send", { key: "g:g1", no: 2, round: expect.any(Number) }));
+  expect(await screen.findByText("세션 [2]에 2단계 시작을 보냈어요")).toBeTruthy();
+});
+
+test("대상이 작업 중이거나 승인 대기라 거절되면 이유를 보이고 자동으로 다시 보내지 않는다", async () => {
+  invoke.mockImplementation(((cmd: string) => (cmd === "wf_send" ? Promise.reject("대상이 작업 중이라 보내지 않았어요") : Promise.resolve(undefined))) as never);
+  render(<HomeView {...base} />);
+  fireEvent.click(screen.getByText("다음 단계 보내기"));
+  expect(await screen.findByText(/보내지 못했어요: 대상이 작업 중이라/)).toBeTruthy();
+  await new Promise((r) => setTimeout(r, 50));
+  expect(invoke.mock.calls.filter((c) => (c as unknown as [string])[0] === "wf_send")).toHaveLength(1);
+});
+
+test("사용자 확인 단계면 버튼이 '확인 후 다음으로'가 되어 단계를 완료 처리하고 세션에는 보내지 않는다", async () => {
+  invoke.mockImplementation(() => Promise.resolve("ok") as never);
+  const u: WorkflowRun = {
+    ...run, nodeState: { a: "done" },
+    workflow: { ...run.workflow, nodes: [nd("a", "claude", "분석"), nd("u", "user", "사람 확인"), nd("b", "codex", "검증")], edges: [{ from: "a", to: "u", loop: false }, { from: "u", to: "b", loop: false }] },
+  };
+  render(<HomeView {...base} workflowRuns={[u]} />);
+  expect(screen.getByTestId("next-step").textContent).toContain("지금 2단계 · 사람 확인");
+  fireEvent.click(screen.getByText("확인 후 다음으로"));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("run_confirm", { key: "g:g1", no: 2, round: expect.any(Number) }));
+  expect(invoke.mock.calls.some((c) => (c as unknown as [string])[0] === "wf_send")).toBe(false);
+});
+
+test("첫 단계는 사용자가 요청을 입력해야 하므로 보내기 버튼 대신 안내를 보인다", () => {
+  const first: WorkflowRun = { ...run, nodeState: { a: "run" } };
+  render(<HomeView {...base} workflowRuns={[first]} />);
+  expect(screen.getByTestId("next-step").textContent).toContain("지금 1단계 · 분석 · 세션 [1]");
+  expect(screen.getByTestId("next-step").textContent).toContain("터미널에 요청을 입력하세요");
+  expect(screen.queryByText("다음 단계 보내기")).toBeNull();
+});
+
+test("멈춤(hold)이거나 모두 끝났으면 다음 단계 줄이 없다", () => {
+  const { rerender } = render(<HomeView {...base} workflowRuns={[{ ...run, hold: true }]} />);
+  expect(screen.queryByTestId("next-step")).toBeNull();
+  rerender(<HomeView {...base} workflowRuns={[{ ...run, nodeState: { a: "done", b: "done", c: "done" } }]} />);
+  expect(screen.queryByTestId("next-step")).toBeNull();
+});
+
+test("합류 단계에서 다른 선행이 미완료면 보내기 버튼을 막고 사유를 보인다", () => {
+  const j: WorkflowRun = {
+    ...run, nodeState: { c: "run", a: "done" },
+    workflow: { ...run.workflow, nodes: [nd("c", "claude", "합류"), nd("a", "claude", "가"), nd("b", "codex", "나")], edges: [{ from: "a", to: "c", loop: false }, { from: "b", to: "c", loop: false }] },
+  };
+  render(<HomeView {...base} workflowRuns={[j]} />);
+  expect((screen.getByText("다음 단계 보내기") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByTestId("next-step").textContent).toContain("먼저 끝나야 할 단계 3");
+});

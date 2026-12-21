@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Lmux 사이드바 트리 시안</title>
+<style>
+:root{--bg:#0e1014;--surface:#14171d;--surface-2:#161a21;--control:#1f242e;--text:#e8eaf0;--muted:#a0a8b8;--dim:#8a93a5;--accent:#2f6fe4;--working:#6ea8ff;--waiting:#f2b54a;--done:#4cc79a;--error:#f27a82;--shown:#a78bfa;--line:color-mix(in srgb,var(--muted) 35%,transparent);color-scheme:dark}
+[data-theme=light]{--bg:#f4f5f7;--surface:#fff;--surface-2:#eff0f3;--control:#e4e6ea;--text:#1a1d23;--muted:#636a7a;--dim:#6f778a;--working:#2f6fe4;--done:#1f8a5f;--waiting:#b7791f;--shown:#7c5cd6;color-scheme:light}
+[data-theme=pink]{--bg:#fff5f8;--surface:#fff;--surface-2:#ffeef4;--control:#ffe1ec;--text:#3a2530;--muted:#7a5a68;--dim:#8a6878;--working:#d6457e;--done:#2f8f6a;--waiting:#b7791f;--shown:#9b5de5;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:13px "Noto Sans KR","Malgun Gothic",sans-serif}
+header{padding:16px 24px 8px;display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}
+header h1{font-size:17px;margin:0}
+header p{margin:0;color:var(--muted)}
+.themes button{font:inherit;padding:4px 10px;border-radius:8px;border:1px solid var(--control);background:var(--surface);color:var(--text);cursor:pointer}
+.themes button[aria-pressed=true]{background:var(--control)}
+.cols{display:flex;gap:20px;padding:12px 24px 32px;align-items:flex-start;flex-wrap:wrap}
+.col{width:300px}
+.col h2{font-size:14px;margin:0 0 4px}
+.col .why{color:var(--muted);font-size:12px;margin:0 0 10px;min-height:48px;line-height:1.5}
+.rec{font-size:11px;color:var(--done);border:1px solid var(--done);border-radius:999px;padding:0 6px;margin-left:6px}
+.side{background:var(--surface);border-radius:12px;padding:10px 8px;height:860px;overflow:auto;position:relative}
+.sec{font-size:11px;font-weight:700;color:var(--muted);padding:8px 8px 4px;display:flex;align-items:center;gap:6px}
+.sec svg{width:12px;height:12px}
+.proj{display:flex;align-items:center;gap:6px;padding:6px 6px;border-radius:8px;font-weight:700;font-size:13px}
+.proj .tw{color:var(--dim);width:12px;display:inline-block;transform:rotate(90deg)}
+.proj .tag{margin-left:auto;font-size:10.5px;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--shown) 22%,transparent);color:var(--shown)}
+.proj .tag.git{background:color-mix(in srgb,var(--done) 20%,transparent);color:var(--done)}
+.proj .n{color:var(--dim);font-size:11px;font-weight:400}
+.row{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;position:relative;cursor:default}
+.row:hover{background:var(--surface-2)}
+.row.on{background:color-mix(in srgb,var(--shown) 12%,var(--surface))}
+.no{width:12px;text-align:center;color:var(--dim);font-size:11px;flex:none}
+.mark{position:relative;flex:none;width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font:600 10px monospace}
+.mark.c{color:#d97757;background:color-mix(in srgb,#d97757 16%,var(--surface))}
+[data-theme=light] .mark.c,[data-theme=pink] .mark.c{color:#a8461f}
+.mark.x{color:var(--text);background:color-mix(in srgb,var(--text) 12%,var(--surface))}
+.mark i{position:absolute;right:-3px;bottom:-3px;width:8px;height:8px;border-radius:50%;outline:2px solid var(--surface);background:var(--dim)}
+.mark i.working{background:var(--working)}.mark i.done{background:var(--done)}.mark i.waiting{background:var(--waiting)}
+.txt{flex:1;min-width:0}
+.l1{display:flex;gap:6px;align-items:baseline}
+.nm{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kd{color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1 100 0;min-width:0}
+.st{font-size:11px;color:var(--dim);white-space:nowrap}
+.st.done{color:var(--done)}.st.working{color:var(--working)}.st.waiting{color:var(--waiting)}
+.l2{display:flex;align-items:center;gap:6px;margin-top:4px}
+.bar{flex:1;height:3px;border-radius:2px;background:var(--control);position:relative;overflow:hidden}
+.bar b{position:absolute;inset:0 auto 0 0;background:var(--dim);border-radius:2px}
+.pct{font-size:10.5px;color:var(--dim);width:28px;text-align:right}
+.where{font-size:10.5px;color:var(--dim);width:30px}
+/* 안 읽은 완료 */
+.row.unread .nm{color:var(--text)}
+.row.unread .st.done::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--done);margin-right:4px;vertical-align:1px;box-shadow:0 0 0 3px color-mix(in srgb,var(--done) 25%,transparent)}
+.row.read .st.done{color:var(--dim)}
+.pin{position:absolute;right:6px;top:6px;opacity:0;border:0;background:var(--control);color:var(--muted);border-radius:6px;width:22px;height:20px;display:grid;place-items:center;cursor:pointer}
+.row:hover .pin{opacity:1}
+.pin svg{width:12px;height:12px}
+.gname{font-weight:700;font-size:12.5px;display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px}
+.gname svg{width:14px;height:14px;color:var(--working);flex:none}
+.cnt{font-size:10.5px;font-weight:600;padding:1px 7px;border-radius:999px;color:var(--working);background:color-mix(in srgb,var(--working) 14%,transparent);white-space:nowrap}
+.g.shown .cnt{color:var(--shown);background:color-mix(in srgb,var(--shown) 16%,transparent)}
+.g.shown .gname svg{color:var(--shown)}
+
+/* ── A: 묶음 레일 ── 프로젝트 선 없음, 묶음마다 굵은 색 막대 하나 */
+.A .kids{padding-left:14px;display:flex;flex-direction:column;gap:2px;margin-bottom:6px}
+.A .g{position:relative;margin:4px 0;padding:2px 0 4px 10px;border-radius:10px;background:color-mix(in srgb,var(--working) 5%,transparent)}
+.A .g::before{content:"";position:absolute;left:0;top:6px;bottom:6px;width:3px;border-radius:3px;background:var(--working)}
+.A .g.shown{background:color-mix(in srgb,var(--shown) 9%,transparent)}
+.A .g.shown::before{background:var(--shown)}
+.A .g .gname{padding-left:4px}
+.A .g .row{padding-left:6px}
+
+/* ── B: 묶음 상자 ── */
+.B .kids{padding-left:14px;display:flex;flex-direction:column;gap:2px;margin-bottom:6px}
+.B .g{margin:4px 0;border:1px solid color-mix(in srgb,var(--working) 35%,transparent);border-radius:10px;overflow:hidden}
+.B .g .gname{border-radius:0;background:color-mix(in srgb,var(--working) 10%,transparent);border-bottom:1px solid color-mix(in srgb,var(--working) 25%,transparent)}
+.B .g.shown{border-color:color-mix(in srgb,var(--shown) 55%,transparent)}
+.B .g.shown .gname{background:color-mix(in srgb,var(--shown) 14%,transparent)}
+.B .g .row{border-radius:0}
+
+/* ── C: 정리한 트리선 ── 묶음 안에서만 └ 모양 한 줄 */
+.C .kids{padding-left:14px;display:flex;flex-direction:column;gap:2px;margin-bottom:6px}
+.C .g{margin:2px 0}
+.C .mem{position:relative;margin-left:15px;padding-left:12px}
+.C .mem::before{content:"";position:absolute;left:0;top:0;bottom:22px;border-left:1.5px solid color-mix(in srgb,var(--working) 55%,transparent)}
+.C .mem .row::before{content:"";position:absolute;left:-12px;top:50%;width:9px;border-top:1.5px solid color-mix(in srgb,var(--working) 55%,transparent)}
+.C .g.shown .mem::before,.C .g.shown .mem .row::before{border-color:color-mix(in srgb,var(--shown) 70%,transparent)}
+
+/* 호버 카드 */
+.card{position:fixed;z-index:9;width:280px;background:var(--surface);border:1px solid var(--control);border-radius:12px;box-shadow:0 12px 32px #0008;padding:12px;font-size:12px;display:none}
+.card.open{display:block}
+.card h3{margin:0 0 2px;font-size:13.5px;display:flex;gap:8px;align-items:center}
+.card .sub{color:var(--muted);margin-bottom:8px}
+.card dl{display:grid;grid-template-columns:62px 1fr;gap:4px 8px;margin:0 0 8px}
+.card dt{color:var(--dim)}.card dd{margin:0;word-break:break-all}
+.card .last{background:var(--bg);border-radius:8px;padding:6px 8px;font:11px monospace;color:var(--muted);margin-bottom:8px;white-space:pre-wrap}
+.card .acts{display:flex;gap:6px}
+.card .acts button{flex:1;font:inherit;font-size:12px;padding:5px;border-radius:8px;border:1px solid var(--control);background:var(--surface-2);color:var(--text)}
+.notes{padding:0 24px 40px;color:var(--muted);max-width:980px;line-height:1.7}
+.notes b{color:var(--text)}
+</style>
+</head>
+<body data-theme="dark">
+<header>
+  <h1>사이드바 트리 시안</h1>
+  <p>같은 세션 목록을 세 가지 선 모양으로 그렸어요. 세션 줄에 마우스를 올리면 정보 카드가 떠요.</p>
+  <span class="themes"><button data-t="dark" aria-pressed="true">다크</button> <button data-t="light">라이트</button> <button data-t="pink">핑크</button></span>
+</header>
+<div class="cols" id="cols"></div>
+<div class="notes">
+  <p><b>공통으로 바뀌는 것</b> — 프로젝트 아래의 세로 안내선과 줄마다 붙던 가로 가지를 모두 없앱니다. 선은 <b>묶음에만</b> 남겨서, 선이 보이면 "이 세션들은 한 묶음"이라는 뜻이 되게 합니다. 화면에 띄운 묶음은 보라색, 나머지는 파란색입니다.</p>
+  <p><b>새 기능 3가지</b>(세 시안 모두 같음)<br>
+  ① <b>고정</b>: 세션 줄 오른쪽 위 핀 단추로 맨 위 "고정" 구역에 올립니다. 원래 자리에도 그대로 남고, 다시 누르면 풀립니다.<br>
+  ② <b>안 읽은 완료</b>: 작업이 끝났는데 아직 그 세션을 화면에서 보지 않았으면 초록 점이 깜빡임 없이 켜진 "완료"로 보입니다. 화면에 띄우거나 결과를 읽으면 흐린 "완료"로 바뀝니다.<br>
+  ③ <b>정보 카드</b>: 줄 위에 0.4초 머무르면 오른쪽에 카드가 떠서 에이전트·셸·계정·작업 폴더(worktree 브랜치)·컨텍스트·마지막 출력 한 줄·지난 시간을 보여 줍니다.</p>
+</div>
+<div class="card" id="card"></div>
+<script>
+const PIN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 17v5M9 3h6l-1 6 4 4H6l4-4z"/></svg>';
+const FOLDER='<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--muted)"><path d="M3 7h6l2 2h10v10H3z"/></svg>';
+const SPLIT='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16v14H4zM12 5v14"/></svg>';
+const S=(n,a,st,pct,where,extra={})=>({n,a,st,pct,where,...extra});
+const data=[
+ {name:'제주학교통합',tag:'SVN',groups:[
+   {name:'장기미접속자 삭제 기능',members:[S('claude','c','working',0,'숨김'),S('codex','x','done',19,'숨김',{unread:true})]},
+   {name:'요청사항 처리',members:[S('claude','c','working',13,'숨김'),S('codex','x','done',14,'숨김',{read:true})]}],
+  singles:[S('memo 정리','c','waiting',41,'숨김')]},
+ {name:'dev',tag:'Git',groups:[{name:'lmux',shown:true,members:[S('claude','c','working',16,'왼쪽',{on:true,pinned:true}),S('codex','x','done',51,'오른쪽',{on:true,read:true})]}],singles:[]},
+ {name:'광주학교통합',tag:'SVN',groups:[{name:'요청사항 처리',members:[S('claude','c','working',18,'숨김'),S('codex','x','done',38,'숨김',{unread:true})]}],singles:[S('codex','x','done',22,'숨김',{read:true})]},
+];
+const ST={working:'실행 중',done:'완료',waiting:'승인 대기'};
+function row(s,i,proj){
+  const cls=['row',s.on?'on':'',s.unread?'unread':'',s.read?'read':''].join(' ');
+  return `<div class="${cls}" data-p="${proj}" data-s='${JSON.stringify(s)}'>${i?`<span class="no">${i}</span>`:''}<span class="mark ${s.a}">${s.a==='c'?'C':'X'}<i class="${s.st}"></i></span>
+  <span class="txt"><span class="l1"><span class="nm">${s.n}</span><span class="kd">WSL · Ubuntu · tmux</span><span class="st ${s.st}">${ST[s.st]}</span></span>
+  <span class="l2"><span class="bar"><b style="width:${s.pct}%"></b></span><span class="pct">${s.pct}%</span><span class="where">${s.where}</span></span></span>
+  <button class="pin" title="${s.pinned?'고정 풀기':'맨 위에 고정'}">${PIN}</button></div>`;
+}
+function side(v){
+  let h=`<div class="side ${v}">`;
+  const pinned=[];data.forEach(p=>{p.groups.forEach(g=>g.members.forEach(m=>m.pinned&&pinned.push([p.name,m])));p.singles.forEach(m=>m.pinned&&pinned.push([p.name,m]))});
+  if(pinned.length){h+=`<div class="sec">${PIN} 고정</div><div class="kids">`+pinned.map(([p,m])=>row(m,0,p)).join('')+`</div>`}
+  h+=`<div class="sec">프로젝트</div>`;
+  data.forEach(p=>{
+    h+=`<div class="proj"><span class="tw">›</span>${FOLDER} ${p.name} <span class="tag ${p.tag==='Git'?'git':''}">${p.tag}</span><span class="n">${p.groups.reduce((a,g)=>a+g.members.length,0)+p.singles.length}</span></div><div class="kids">`;
+    p.groups.forEach(g=>{
+      h+=`<div class="g ${g.shown?'shown':''}"><div class="gname">${SPLIT}<span>${g.name}</span><span class="cnt">${g.members.length}분할</span></div><div class="mem">`+g.members.map((m,i)=>row(m,i+1,p.name)).join('')+`</div></div>`;
+    });
+    p.singles.forEach(m=>h+=row(m,0,p.name));
+    h+=`</div>`;
+  });
+  return h+`</div>`;
+}
+const V=[['A','A. 묶음 막대','묶음마다 왼쪽에 굵은 색 막대 하나와 옅은 바탕. 프로젝트 선은 없음. 묶음 경계가 가장 또렷하고 줄이 가장 적어요.',true],
+         ['B','B. 묶음 상자','묶음 전체를 테두리 상자로 감싸고 머리 줄에 바탕색. 경계는 확실하지만 상자가 많으면 무거워 보여요.'],
+         ['C','C. 정리한 트리선','지금처럼 └ 모양 선이지만 묶음 안에서만, 색을 넣어 한 줄로. 파일 탐색기 느낌을 유지하고 싶을 때.']];
+document.getElementById('cols').innerHTML=V.map(([k,t,w,r])=>`<div class="col"><h2>${t}${r?'<span class="rec">추천</span>':''}</h2><p class="why">${w}</p>${side(k)}</div>`).join('');
+// 호버 카드
+const card=document.getElementById('card');let tm;
+document.addEventListener('mouseover',e=>{const r=e.target.closest('.row');clearTimeout(tm);if(!r){card.classList.remove('open');return}
+ tm=setTimeout(()=>{const s=JSON.parse(r.dataset.s),b=r.getBoundingClientRect();
+  card.innerHTML=`<h3><span class="mark ${s.a}">${s.a==='c'?'C':'X'}<i class="${s.st}"></i></span>${s.n} <span class="st ${s.st}">${ST[s.st]}${s.unread?' · 안 읽음':''}</span></h3>
+  <div class="sub">${r.dataset.p} · ${s.where==='숨김'?'화면에 없음':s.where+' 패널'}</div>
+  <dl><dt>에이전트</dt><dd>${s.a==='c'?'Claude Code':'Codex'}</dd><dt>셸</dt><dd>WSL · Ubuntu · tmux</dd><dt>계정</dt><dd>${s.a==='c'?'a***@x.com':'기본'}</dd>
+  <dt>작업 폴더</dt><dd>D:\\dev\\${r.dataset.p}.worktrees\\s89 <span style="color:var(--dim)">(lmux/s89)</span></dd><dt>컨텍스트</dt><dd>${s.pct}% 사용</dd><dt>지난 시간</dt><dd>${s.st==='done'?'12분 전 끝남':'3분째 작업 중'}</dd></dl>
+  <div class="last">› 검토 끝 — 높음·중간 0건</div>
+  <div class="acts"><button>화면에 띄우기</button><button>${s.pinned?'고정 풀기':'고정'}</button></div>`;
+  card.style.left=Math.min(b.right+8,innerWidth-290)+'px';card.style.top=Math.min(b.top,innerHeight-card.offsetHeight-280)+'px';card.classList.add('open')},400)});
+document.querySelectorAll('.themes button').forEach(b=>b.onclick=()=>{document.body.dataset.theme=b.dataset.t;document.querySelectorAll('.themes button').forEach(x=>x.setAttribute('aria-pressed',x===b))});
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lesson-approve"
+description = "Enables the lesson_approve command without any pre-configured scope."
+commands.allow = ["lesson_approve"]
+
+[[permission]]
+identifier = "deny-lesson-approve"
+description = "Denies the lesson_approve command without any pre-configured scope."
+commands.deny = ["lesson_approve"]

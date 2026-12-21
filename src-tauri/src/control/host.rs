@@ -121,6 +121,14 @@ impl Host for AppHost {
         let _ = self.app.emit("queue-changed", serde_json::json!({"id": id, "items": queue.items, "error": queue.error, "rev": queue.rev, "held": queue.held}));
     }
 
+    fn data_dir(&self) -> Option<PathBuf> {
+        Some(self.dir.clone())
+    }
+
+    fn runs_changed(&self) {
+        crate::wf_cmd::emit_runs(&self.app);
+    }
+
     fn start_hidden(&self, project_id: &str, agent: Agent, prompt: &str) -> Result<(String, u64), String> {
         let id = {
             let workspace = self.app.state::<Mutex<Workspace>>();
@@ -142,7 +150,7 @@ impl Host for AppHost {
                 None => session.id,
                 // worktree 방식이면 느린 git은 작업 공간 잠금 밖에서 한다(화면 명령과 같은 순서).
                 Some(repo) => {
-                    let made = crate::session_worktree::add(&repo, &session.id);
+                    let made = crate::session_worktree::add(&repo, &session.id, &session.shell);
                     workspace
                         .lock()
                         .map_err(|_| "저장 상태를 쓸 수 없어요".to_string())?
@@ -169,12 +177,7 @@ impl Host for AppHost {
                         (cleanup, pane)
                     })
                     .unzip();
-                if let Some(cleanup) = cleanup.flatten() {
-                    cleanup.run();
-                }
-                if let Some(pane) = pane.flatten() {
-                    pane.run();
-                }
+                crate::workspace::close_then_clean(pane.flatten().into_iter().collect(), cleanup.flatten().into_iter().collect());
                 return Err(error);
             }
         };
@@ -210,6 +213,41 @@ pub fn queue_add(app: AppHandle, id: String, text: String) -> Result<QueueView, 
 #[tauri::command]
 pub fn queue_remove(app: AppHandle, id: String, item_id: u64) -> Result<QueueView, String> {
     app_control(&app)?.queue_remove(&id, item_id)
+}
+
+/// 홈의 "다음 단계 보내기": 화면은 Run 키와 단계 번호만 보낸다. 대상 세션·본문은 현재 Run 상태로 다시 계산한다(상태가 바뀌었으면 거절).
+/// 세션이 쉬는 중일 때만 보낸다(`lmuxctl send`와 같은 상태 검사). 본문은 `control.log`에 남기지 않는다. 사람이 버튼을 눌렀을 때만 부른다(자동 전송 없음).
+#[tauri::command(async)]
+pub fn wf_send(app: AppHandle, key: String, no: usize, round: u32) -> Result<(), String> {
+    use super::api::ControlApi;
+    let dir = app.state::<crate::wf_cmd::WfDir>();
+    let run = crate::wf_store::find_run(&dir.0, &key)?.ok_or("진행 중인 워크플로를 찾을 수 없어요")?;
+    let (live, shells, groups) = {
+        let ws = app.state::<std::sync::Mutex<crate::workspace::Workspace>>();
+        let ws = ws.lock().map_err(|_| "저장 상태를 읽을 수 없어요".to_string())?;
+        let st = ws.store.state();
+        // 구성원은 Run의 `sessions`로 정한다(화면 묶음은 4칸까지라 5~8번째 세션은 묶음 밖이다). 묶음 Run은 묶음이 살아 있어야 한다.
+        if let Some(g) = key.strip_prefix("g:")
+            && !st.groups.iter().any(|x| x.id == g)
+        {
+            return Err("묶음이 해체됐어요".into());
+        }
+        let live: Vec<String> = run.sessions.iter().filter(|id| st.sessions.iter().any(|s| &s.id == *id)).cloned().collect();
+        let shells: Vec<(String, String)> = st.sessions.iter().map(|s| (s.id.clone(), s.shell.clone())).collect();
+        let groups: Vec<(String, Vec<String>)> = st.groups.iter().map(|g| (g.id.clone(), g.members.clone())).collect();
+        (live, shells, groups)
+    };
+    let shell_of = |id: &str| shells.iter().find(|(i, _)| i == id).map(|(_, sh)| sh.clone());
+    let (id, text) = crate::workflow::plan_send(&run, no, round, &live, shell_of)?;
+    // 받는 세션의 `lmuxctl context`가 해석하는 Run(묶음 먼저, 없으면 단독)이 이 Run일 때만 보낸다.
+    let group = groups.iter().find(|(_, m)| m.contains(&id)).map(|(g, _)| g.as_str());
+    // 조회 오류는 다른 Run으로 넘어가지 않고 전송 거절로 처리한다.
+    let runs = crate::wf_store::run_list(&dir.0, |_| true, false)?;
+    let effective = crate::workflow::effective_run_key(&runs, group, &id);
+    if effective.as_deref() != Some(key.as_str()) {
+        return Err(crate::workflow::STALE_VIEW.into());
+    }
+    app_control(&app)?.send_unlogged(None, &id, &text, None).map_err(|e| e.message)
 }
 
 /// 화면에서 사람이 세션에 입력했다(`session_write`). 자동 전송이 쓰다 만 글 뒤에 붙지 않게 기록한다.

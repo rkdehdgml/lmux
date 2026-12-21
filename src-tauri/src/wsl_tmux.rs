@@ -316,6 +316,24 @@ pub fn check_tools(distro: &str) -> Result<(), String> {
     })
 }
 
+/// `check_tools`와 같지만 "확실히 없음"(`Ok(Some(없는 도구))`)과 "확인하지 못함"(`Err`, 시간 초과 등)을 구분한다.
+pub fn probe_tools(distro: &str) -> Result<Option<&'static str>, String> {
+    let probe = ["-c".to_string(), tools_probe_script()];
+    match exec(distro, "sh", &probe, None) {
+        Ok(_) => Ok(None),
+        Err(e) => tool_reported_missing(&e).map(Some).ok_or(e),
+    }
+}
+
+/// 검사 스크립트가 남긴 없는 도구 이름.
+fn tool_reported_missing(error: &str) -> Option<&'static str> {
+    match error.split_whitespace().last() {
+        Some("tmux") => Some("tmux"),
+        Some("socat") => Some("socat"),
+        _ => None,
+    }
+}
+
 /// 프로젝트의 tmux 세션에 pane을 하나 만들고 그 `pane_id`를 돌려준다.
 /// 세션이 없으면 세션을 만들고(그 첫 pane), 있으면 `split`으로 나눈다.
 pub fn create_pane(distro: &str, name: &str, workdir: &str, split: SplitDir, owner: &str, env: &[String]) -> Result<String, String> {
@@ -480,7 +498,8 @@ if find "$home/sessions" -name "*-$1.jsonl" 2>/dev/null | grep -q .; then echo y
         .map(|out| out.trim() == "yes")
 }
 /// 이 pane이 살아 있고 이 Lmux 세션의 것인지. tmux 서버가 다시 시작되면 pane 번호가 재사용되므로
-/// 번호만으로는 알 수 없다(소유 표시 `@lmux`를 본다).
+/// 번호만으로는 알 수 없다(소유 표시 `@lmux`를 본다). 앱은 오류를 구분하는 `pane_state`를 쓴다(시험용).
+#[cfg(test)]
 pub fn pane_alive(distro: &str, pane_id: &str, owner: &str) -> bool {
     valid_pane_id(pane_id).is_ok()
         && valid_owner(owner)
@@ -501,7 +520,7 @@ pub fn pane_state(distro: &str, pane_id: &str, owner: &str) -> Result<bool, Stri
     let args = ["display-message", "-p", "-t", pane_id, "#{pane_id} #{pane_dead} #{@lmux}"].map(String::from);
     match tmux(distro, &args, None) {
         Ok(out) => Ok(owned_by(&out, pane_id, owner)),
-        Err(e) if e.contains("can't find") || e.contains("no server running") || e.contains("no current") => Ok(false),
+        Err(e) if e.contains("can't find") || server_absent(&e) || e.contains("no current") => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -517,7 +536,7 @@ pub fn remove_pane(distro: &str, pane_id: &str, sock: &str, owner: &str) -> Resu
     // 남의 pane을 닫지 않는다). 죽은 채 남은 자기 pane(`remain-on-exit`)도 닫는다.
     let args = ["if-shell", "-F", "-t", pane_id, &kill_condition(owner), &format!("kill-pane -t {pane_id}")].map(String::from);
     let result = match tmux(distro, &args, None) {
-        Err(e) if e.contains("can't find") => Ok(()), // 이미 없다
+        Err(e) if e.contains("can't find") || server_absent(&e) => Ok(()), // 이미 없다(pane 또는 tmux 서버째)
         other => other.map(|_| ()),
     };
     let cleanup = ["-c".to_string(), format!("pkill -f '[U]NIX-LISTEN:{sock},'; rm -f '{sock}'")];
@@ -649,6 +668,17 @@ fn redraw_script(pane_id: &str) -> String {
 
 fn is_shell(command: &str) -> bool {
     matches!(command, "bash" | "zsh" | "sh" | "dash" | "fish" | "ash" | "ksh")
+}
+
+#[cfg(test)]
+mod probe_tests {
+    #[test]
+    fn only_a_named_missing_tool_counts_as_missing() {
+        assert_eq!(super::tool_reported_missing("exit 1: tmux\n"), Some("tmux"));
+        assert_eq!(super::tool_reported_missing("socat"), Some("socat"));
+        assert_eq!(super::tool_reported_missing("wsl.exe 응답 시간 초과"), None);
+        assert_eq!(super::tool_reported_missing(""), None);
+    }
 }
 
 #[cfg(test)]

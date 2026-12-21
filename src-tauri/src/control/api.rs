@@ -91,6 +91,11 @@ pub trait ControlApi: Send + Sync + 'static {
         text: &str,
         wait: Option<u64>,
     ) -> Result<(), ApiError>;
+    /// `send`와 같지만 지시 본문을 `control.log`에 남기지 않는다(`handoff`처럼 업무 지시문이 담긴 전달).
+    /// 구현하지 않은 쪽은 보통 `send`로 보낸다.
+    fn send_unlogged(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<(), ApiError> {
+        self.send(caller, id, text, wait)
+    }
     /// `send`와 같고, 보낸 세션(실제 id·실행 번호)이 끝나거나 승인을 기다리게 되면 호출한 세션에 한 번 알리도록 등록한다.
     /// 등록하지 못하면 `Some(경고 문구)`. 지시 전송 자체는 실패로 보지 않는다.
     fn send_notify(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<Option<String>, ApiError>;
@@ -106,4 +111,20 @@ pub trait ControlApi: Send + Sync + 'static {
         wait: Option<u64>,
         notify: bool,
     ) -> Result<SpawnResult, ApiError>;
+    /// `lmuxctl step`: 호출 세션의 워크플로 단계를 기록한다. 호출 세션이 필수다.
+    fn workflow_step(&self, _caller: Option<&str>, _no: usize, _done: bool) -> Result<serde_json::Value, ApiError> {
+        Err(ApiError::new(501, "워크플로를 쓸 수 없어요"))
+    }
+    /// `lmuxctl guide`: 정적 사용법 + 호출 세션의 진행 요약.
+    fn workflow_guide(&self, _caller: Option<&str>) -> Result<String, ApiError> {
+        Err(ApiError::new(501, "워크플로를 쓸 수 없어요"))
+    }
+    /// `lmuxctl context`: 호출 세션이 맡은 현재 단계의 지시.
+    fn workflow_context(&self, _caller: Option<&str>) -> Result<String, ApiError> {
+        Err(ApiError::new(501, "워크플로를 쓸 수 없어요"))
+    }
+    /// `lmuxctl lessons`: 호출 세션 프로젝트의 승인된 실수 규칙.
+    fn workflow_lessons(&self, _caller: Option<&str>) -> Result<serde_json::Value, ApiError> {
+        Err(ApiError::new(501, "워크플로를 쓸 수 없어요"))
+    }
 }

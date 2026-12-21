@@ -1,9 +1,10 @@
-import { type CSSProperties, type PointerEvent, type ReactNode, useRef, useState } from "react";
-import type { ClaudeSwitchInfo, Project, SessionGroup, SessionRecord, Shell, StoredState } from "./api";
-import { AttentionList } from "./AttentionList";
+import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import type { ClaudeSwitchInfo, Project, SessionGroup, SessionRecord, Shell, StoredState, WorkflowRun } from "./api";
+import { AttentionList, attentionItems } from "./AttentionList";
+import { chipLabel } from "./workflow";
 import { Dialog } from "./Dialog";
 import { FULL_MESSAGE, type Hit } from "./groups";
-import { CloseIcon, FolderIcon, PencilIcon, PlusIcon, SwapIcon, TrashIcon } from "./icons";
+import { ChevronIcon, CloseIcon, FolderIcon, PencilIcon, PinIcon, PlusIcon, SplitIcon, SwapIcon, TrashIcon } from "./icons";
 import { KindBadge } from "./KindBadge";
 import { accountChoices, chipText } from "./sessionAccounts";
 import {
@@ -28,6 +29,8 @@ type Props = {
   selected?: string;
   /** 지금 패널에 보이는 세션. */
   visible: string[];
+  /** 실제로 화면에 보이는 세션(최대화면 초점 칸만). 없으면 `visible`. 안 읽은 완료 판정에 쓴다. */
+  seen?: string[];
   /** 끌고 있는 세션. */
   dragging?: string;
   /** 끌고 있는 세션이 놓일 자리(사이드바 안). `bad`면 놓을 수 없는 자리다. */
@@ -58,6 +61,11 @@ type Props = {
   onChangeAccount?: (session: SessionRecord) => void;
   /** Git 프로젝트의 worktree 방식을 켜고 끈다. */
   onToggleWorktree: (project: Project, enabled: boolean) => void;
+  /** 진행 중인 워크플로(사이드바 이름표 `이름 · 완료/전체`용). */
+  workflowRuns?: WorkflowRun[];
+  /** 홈 화면을 연다. 없으면 홈 항목을 그리지 않는다. */
+  onHome?: () => void;
+  homeActive?: boolean;
   /** 세션 찾기 창(Ctrl+K)을 연다. 없으면 찾기 단추를 그리지 않는다. */
   onQuickSwitch?: () => void;
 };
@@ -108,9 +116,26 @@ const AGENT_LABEL: Record<SessionRecord["agent"], string> = { claude: "Claude", 
 
 /** 세션 이름 밑에 작게 보일 종류: 무엇이 돌고 있는지(Claude·Codex·셸)와 어떤 셸인지(PowerShell·WSL…). */
 export function kindLabel(session: SessionRecord, shells: Shell[]): string {
+  return `${AGENT_LABEL[session.agent]} · ${shellLabel(session, shells)}`;
+}
+
+/** 행에 보이는 셸 부분. 에이전트는 행 앞 표시(`AgentMark`)가 맡는다. */
+function shellLabel(session: SessionRecord, shells: Shell[]): string {
   const tmux = session.tmuxPaneId ? " · tmux" : "";
   // 좁은 사이드바에서 잘리지 않게 "Windows PowerShell"은 "PowerShell"로 줄인다.
-  return `${AGENT_LABEL[session.agent]} · ${shellName(shells, session.shell).replace(/^Windows /, "")}${tmux}`;
+  return `${shellName(shells, session.shell).replace(/^Windows /, "")}${tmux}`;
+}
+
+const AGENT_GLYPH: Record<SessionRecord["agent"], string> = { claude: "C", codex: "X", custom: "$", none: ">_" };
+
+/** 에이전트 표시(글자)와 오른쪽 아래 상태 배지. 색만으로 구분하지 않게 글자를 함께 쓴다. */
+function AgentMark({ agent, state }: { agent: SessionRecord["agent"]; state: string }) {
+  return (
+    <span className={`agent-mark a-${agent}`} aria-hidden="true">
+      {AGENT_GLYPH[agent]}
+      <span className={`dot ${state}`} />
+    </span>
+  );
 }
 
 type Item = { group: SessionGroup; members: SessionRecord[] } | { session: SessionRecord };
@@ -135,31 +160,108 @@ export function itemsOf(sessions: SessionRecord[], groups: SessionGroup[]): Item
 }
 
 const COLLAPSED_KEY = "lmux.collapsedProjects";
+/** 맨 위 "고정" 구역에 올린 세션 id(D132). */
+const PINNED_KEY = "lmux.pinnedSessions";
 
-function loadCollapsed(): string[] {
+function loadIds(key: string): string[] {
   try {
-    const v = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    const v = JSON.parse(localStorage.getItem(key) ?? "[]");
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
   } catch {
     return [];
   }
 }
 
-function saveCollapsed(ids: string[]) {
+function saveIds(key: string, ids: string[]) {
   try {
-    localStorage.setItem(COLLAPSED_KEY, JSON.stringify(ids));
+    localStorage.setItem(key, JSON.stringify(ids));
   } catch {
-    // 저장 못 해도 이번 실행에서는 접힌 채로 동작한다
+    // 저장 못 해도 이번 실행에서는 그대로 동작한다
   }
+}
+
+/** 지난 시간을 짧게: "방금", "12분", "3시간". */
+export function sinceText(ms: number): string {
+  const m = Math.floor(ms / 60_000);
+  if (m < 1) return "방금";
+  if (m < 60) return `${m}분`;
+  return `${Math.floor(m / 60)}시간`;
 }
 
 export function Sidebar(props: Props) {
   const { state, runs, hooks, shells, selected, visible } = props;
   const groups = state.groups ?? [];
+  const runOf = (key: string) => props.workflowRuns?.find((r) => r.key === key);
+  const chipOf = (key: string) => {
+    const run = runOf(key);
+    return run && <span className="wf-chip side" title={`워크플로 ${run.workflow.name}`}>{chipLabel(run)}</span>;
+  };
   // 이름을 고치고 있는 항목: "p:<프로젝트 id>" 또는 "s:<세션 id>"
   const [editing, setEditing] = useState<string>();
   const [confirming, setConfirming] = useState<SessionGroup>();
-  const [collapsed, setCollapsed] = useState<string[]>(loadCollapsed);
+  const [collapsed, setCollapsed] = useState<string[]>(() => loadIds(COLLAPSED_KEY));
+  const [pinned, setPinned] = useState<string[]>(() => loadIds(PINNED_KEY));
+  const togglePin = (id: string) =>
+    setPinned((cur) => {
+      const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+      saveIds(PINNED_KEY, next);
+      return next;
+    });
+  // 안 읽은 완료: 화면에 보이지 않는 동안 "완료"가 된 세션. 화면에 띄우면(보이면) 읽은 것으로 친다.
+  const [unread, setUnread] = useState<string[]>([]);
+  // 상태가 바뀐 시각(정보 카드의 "지난 시간"). 앱을 켠 뒤 처음 본 상태는 그때부터 센다.
+  const since = useRef<Record<string, { type: string; at: number }>>({});
+  const lastType = useRef<Record<string, string | undefined>>({});
+  // 창을 내리거나 트레이로 숨기면 보이는 세션이 없다. 다시 보이면 판정을 새로 한다.
+  const [hidden, setHidden] = useState(() => document.hidden);
+  useEffect(() => {
+    const on = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", on);
+    return () => document.removeEventListener("visibilitychange", on);
+  }, []);
+  const seen = hidden ? [] : (props.seen ?? visible);
+  const seenKey = seen.join(",");
+  useEffect(() => {
+    const now = Date.now();
+    // ref 갱신은 상태 갱신 함수 밖에서 한 번만 한다(StrictMode는 갱신 함수를 두 번 부른다).
+    const fresh: string[] = [];
+    for (const s of state.sessions) {
+      const type = hooks[s.id]?.live?.type;
+      const was = lastType.current[s.id];
+      if (type === "done" && was !== undefined && was !== "done" && !seen.includes(s.id)) fresh.push(s.id);
+      lastType.current[s.id] = type ?? "";
+      const key = type ?? sessionStatus(runs[s.id]);
+      if (since.current[s.id]?.type !== key) since.current[s.id] = { type: key, at: now };
+    }
+    setUnread((cur) => {
+      const kept = cur.filter((id) => hooks[id]?.live?.type === "done" && !seen.includes(id));
+      const next = [...kept, ...fresh.filter((id) => !kept.includes(id))];
+      return next.length === cur.length && next.every((id, i) => id === cur[i]) ? cur : next;
+    });
+    // seen은 매번 새 배열이라 seenKey로 비교한다.
+  }, [hooks, runs, seenKey, state.sessions]);
+  // 정보 카드: 세션 줄에 0.4초 머무르면 옆에 뜬다. 카드 위로 옮겨 가도 닫히지 않는다.
+  const [card, setCard] = useState<{ id: string; top: number; left: number }>();
+  const cardTimer = useRef<number>(undefined);
+  // 카드를 연 줄(고정 사본일 수도 있다). Esc로 닫을 때 그 줄로 초점을 돌리고, 그 초점으로 다시 열지 않는다.
+  const cardFrom = useRef<HTMLElement | null>(null);
+  const skipFocus = useRef(false);
+  const hoverRow = (id: string, el: HTMLElement) => {
+    window.clearTimeout(cardTimer.current);
+    cardFrom.current = el;
+    // 다른 줄로 옮기면 앞 카드는 바로 닫는다(새 카드는 0.4초 뒤).
+    if (card && card.id !== id) setCard(undefined);
+    if (props.dragging) return;
+    cardTimer.current = window.setTimeout(() => {
+      const r = el.getBoundingClientRect();
+      setCard({ id, top: Math.max(8, r.top), left: r.right + 8 });
+    }, 400);
+  };
+  const leaveRow = () => {
+    window.clearTimeout(cardTimer.current);
+    cardTimer.current = window.setTimeout(() => setCard(undefined), 150);
+  };
+  useEffect(() => () => window.clearTimeout(cardTimer.current), []);
   // 상태 칩 필터. null이면 전체. 끄는 동안 보이지 않는 세션도 놓을 자리는 묶음 카드가 그대로 맡는다.
   const [filter, setFilter] = useState<Category | null>(null);
   const categoryOf = (id: string): Category | undefined => hooks[id]?.live?.type;
@@ -168,7 +270,7 @@ export function Sidebar(props: Props) {
   const toggleProject = (id: string) =>
     setCollapsed((cur) => {
       const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
-      saveCollapsed(next);
+      saveIds(COLLAPSED_KEY, next);
       return next;
     });
 
@@ -197,11 +299,11 @@ export function Sidebar(props: Props) {
   // Claude 세션이고 고를 계정이 있거나 이미 개별 계정이면 보인다.
   const canChange = (s: SessionRecord) => {
     if (s.agent !== "claude" || !props.onChangeAccount) return false;
-    return !!s.account || accountChoices(props.accountInfos ?? [], s.shell).options.length > 0;
+    return !!s.account || accountChoices(props.accountInfos ?? [], s.shell).hasOther;
   };
 
   // 묶음 카드의 멤버는 화면 분할 순서대로 한 줄씩 쌓인다(번호가 순서, 오른쪽 끝 문구가 화면 위치).
-  const renderRow = (session: SessionRecord, member?: { group: SessionGroup; index: number; count: number }): ReactNode => {
+  const renderRow = (session: SessionRecord, member?: { group: SessionGroup; index: number; count: number }, pinCopy = false): ReactNode => {
     const status = sessionStatus(runs[session.id]);
     const hook = hooks[session.id];
     const live = hook?.live;
@@ -221,32 +323,54 @@ export function Sidebar(props: Props) {
         </div>
       );
     }
-    const mark = member
-      ? markClass("member", session.id, "")
-      : markClass("session", session.id, "drop-merge");
+    // 고정 구역의 사본은 놓을 자리가 아니다(원래 자리의 줄만 놓을 자리 표시를 단다).
+    const mark = pinCopy
+      ? ""
+      : member
+        ? markClass("member", session.id, "")
+        : markClass("session", session.id, "drop-merge");
     // 묶음 멤버는 한 줄씩 세로로 쌓이므로 앞·뒤는 항상 위·아래 절반으로 가른다.
-    const marks = member
-      ? { "data-member": session.id, "data-group": member.group.id, "data-axis": "y" }
-      : { "data-sess": session.id };
+    const marks = pinCopy
+      ? {}
+      : member
+        ? { "data-member": session.id, "data-group": member.group.id, "data-axis": "y" }
+        : { "data-sess": session.id };
+    const isPinned = pinned.includes(session.id);
     return (
       <div
-        key={session.id}
+        key={pinCopy ? `pin:${session.id}` : session.id}
         {...marks}
-        className={`sess-wrap${member ? " in-group" : ""}${shown ? " on" : ""}${props.dragging === session.id ? " dragged" : ""}${mark}`}
+        className={`sess-wrap${member ? " in-group" : ""}${shown ? " on" : ""}${unread.includes(session.id) ? " unread" : ""}${props.dragging === session.id ? " dragged" : ""}${mark}`}
+        onMouseEnter={(e) => hoverRow(session.id, e.currentTarget)}
+        onMouseLeave={leaveRow}
+        onFocus={(e) => {
+          if (skipFocus.current) skipFocus.current = false;
+          else hoverRow(session.id, e.currentTarget);
+        }}
+        onBlur={leaveRow}
       >
         <button
           className="sess"
           aria-current={session.id === selected ? "true" : undefined}
-          onClick={() => open(session)}
-          onPointerDown={props.onDragStart(session.id)}
+          onClick={() => {
+            setCard(undefined);
+            open(session);
+          }}
+          onPointerDown={(e) => {
+            window.clearTimeout(cardTimer.current);
+            setCard(undefined);
+            props.onDragStart(session.id)(e);
+          }}
         >
           {member && <span className="sess-no">{member.index + 1}</span>}
-          <span className={`dot ${dotClass}`} />
+          <AgentMark agent={session.agent} state={dotClass} />
           <span className="sess-text">
             <span className="sess-l1">
               <span className="sess-name">{session.name}</span>
+              {!member && chipOf(`s:${session.id}`)}
               <span className="sess-kind">
-                {kindLabel(session, shells)}
+                <span className="sr-only">{AGENT_LABEL[session.agent]} · </span>
+                {shellLabel(session, shells)}
                 {session.account && (
                   <span className="acct-chip" title={session.account}>
                     {chipText(session.account)}
@@ -254,6 +378,7 @@ export function Sidebar(props: Props) {
                 )}
               </span>
               <span className={`sess-sub st-${dotClass}`}>
+                {unread.includes(session.id) && <span className="sr-only">안 읽은 </span>}
                 {props.dragging === session.id ? "끌어서 놓기" : subText}
               </span>
             </span>
@@ -300,6 +425,18 @@ export function Sidebar(props: Props) {
         >
           <TrashIcon />
         </button>
+        <button
+          className={`btn ghost icon-btn quiet sess-del sess-pin${isPinned ? " pinned" : ""}`}
+          aria-label={isPinned ? `${session.name} 고정 풀기` : `${session.name} 맨 위에 고정`}
+          aria-pressed={isPinned}
+          title={isPinned ? "고정 풀기" : "맨 위에 고정"}
+          onClick={(e) => {
+            e.stopPropagation();
+            togglePin(session.id);
+          }}
+        >
+          <PinIcon />
+        </button>
         {canChange(session) && (
           <button
             className="btn ghost icon-btn quiet sess-del"
@@ -323,9 +460,35 @@ export function Sidebar(props: Props) {
       aria-label="프로젝트와 세션"
       onKeyDown={(e) => {
         // 사이드바에 초점이 있을 때만: 터미널의 Esc는 에이전트로 가야 하므로 건드리지 않는다.
-        if (e.key === "Escape" && filter && !(e.target instanceof HTMLInputElement)) setFilter(null);
+        if (e.target instanceof HTMLInputElement) return;
+        // 키보드로 연 카드: 오른쪽 화살표로 카드 단추에 들어가고, Esc는 카드를 닫고 그 줄로 돌아온다.
+        if (e.key === "ArrowRight" && card && e.target instanceof HTMLElement && e.target.closest(".sess-wrap")) {
+          e.preventDefault();
+          document.querySelector<HTMLButtonElement>(".sess-card button")?.focus();
+          return;
+        }
+        if (e.key !== "Escape") return;
+        if (card) {
+          const back = e.target instanceof HTMLElement && e.target.closest(".sess-card");
+          window.clearTimeout(cardTimer.current);
+          setCard(undefined);
+          const row = back ? cardFrom.current?.querySelector<HTMLButtonElement>("button.sess") : null;
+          if (row?.isConnected) {
+            skipFocus.current = true;
+            row.focus();
+          }
+        } else if (filter) setFilter(null);
       }}
     >
+      {props.onHome && (
+        <button className={`side-home${props.homeActive ? " on" : ""}`} aria-pressed={!!props.homeActive} onClick={props.onHome}>
+          <span>⌂ 홈</span>
+          {(() => {
+            const n = attentionItems(state.sessions, runs, hooks, props.stalls ?? {}).length;
+            return n > 0 && <span className="wf-chip wait side-count">확인 필요 {n}</span>;
+          })()}
+        </button>
+      )}
       {props.onQuickSwitch && (
         <button className="side-search" aria-label="세션 찾기" onClick={props.onQuickSwitch}>
           <span>세션 찾기</span>
@@ -352,6 +515,21 @@ export function Sidebar(props: Props) {
         })}
       </div>
       <AttentionList sessions={state.sessions} runs={runs} hooks={hooks} stalls={props.stalls ?? {}} onOpen={open} />
+      {(() => {
+        const list = pinned.map((id) => state.sessions.find((s) => s.id === id)).filter((s): s is SessionRecord => !!s && matches(s));
+        return (
+          list.length > 0 && (
+            <section className="side-pinned" aria-label="고정한 세션">
+              <div className="side-head">
+                <span className="side-head-pin">
+                  <PinIcon /> 고정
+                </span>
+              </div>
+              {list.map((s) => renderRow(s, undefined, true))}
+            </section>
+          )
+        );
+      })()}
       <div className="side-head">
         <span>프로젝트</span>
         <button className="btn ghost icon-btn" aria-label="프로젝트 추가" onClick={props.onAddProject}>
@@ -398,6 +576,7 @@ export function Sidebar(props: Props) {
                     if (!filter) toggleProject(project.id); // 거르는 중에는 모두 펴 보이므로 저장된 접힘을 바꾸지 않는다
                   }}
                 >
+                  <span className="twistie"><ChevronIcon /></span>
                   <FolderIcon />
                   <span className="project-name">{project.name}</span>
                   <KindBadge kind={project.kind} />
@@ -471,8 +650,10 @@ export function Sidebar(props: Props) {
                           aria-label={`${item.group.name} 열기`}
                           onClick={() => props.onSelectGroup?.(item.group)}
                         >
+                          <SplitIcon />
                           <span className="sess-group-name">{item.group.name}</span>
                           <span className="sess-group-count">{item.members.length}분할</span>
+                          {chipOf(`g:${item.group.id}`)}
                         </button>
                       )}
                       <button
@@ -512,6 +693,93 @@ export function Sidebar(props: Props) {
           이 상태의 세션이 없어요. Esc로 전체 보기
         </p>
       )}
+      {card && !props.dragging && (() => {
+        const s = state.sessions.find((x) => x.id === card.id);
+        if (!s) return null;
+        const live = hooks[s.id]?.live;
+        const status = sessionStatus(runs[s.id]);
+        const ctx = hooks[s.id]?.context;
+        const pct = ctx ? contextPercent(ctx) : undefined;
+        const project = state.projects.find((p) => p.id === s.projectId);
+        const at = since.current[s.id]?.at;
+        const shownNow = visible.includes(s.id);
+        const place = props.places[s.id] ?? (shownNow ? "화면에 보임" : "화면에 없음");
+        const isPinned = pinned.includes(s.id);
+        return (
+          <div
+            className="sess-card"
+            role="dialog"
+            aria-label={`${s.name} 정보`}
+            style={{ top: card.top, left: card.left }}
+            // 실제 높이로 화면 아래를 넘지 않게 올린다(긴 경로 등).
+            ref={(el) => {
+              if (!el) return;
+              const over = el.getBoundingClientRect().bottom - (window.innerHeight - 8);
+              if (over > 0) el.style.top = `${Math.max(8, card.top - over)}px`;
+            }}
+            onMouseEnter={() => window.clearTimeout(cardTimer.current)}
+            onMouseLeave={leaveRow}
+            onFocus={() => window.clearTimeout(cardTimer.current)}
+            onBlur={leaveRow}
+          >
+            <div className="sess-card-head">
+              <AgentMark agent={s.agent} state={live ? live.type : status} />
+              <strong>{s.name}</strong>
+              <span className={`sess-sub st-${live ? live.type : status}`}>
+                {hookStatusText(live) ?? statusText(runs[s.id])}
+                {unread.includes(s.id) && " · 안 읽음"}
+              </span>
+            </div>
+            <div className="sess-card-sub">
+              {project?.name ?? ""} · {place}
+            </div>
+            <dl>
+              <dt>에이전트</dt>
+              <dd>{kindLabel(s, shells)}</dd>
+              {s.account && (
+                <>
+                  <dt>계정</dt>
+                  <dd>{s.account}</dd>
+                </>
+              )}
+              {s.worktreePath && (
+                <>
+                  <dt>작업 폴더</dt>
+                  <dd>{s.worktreePath}</dd>
+                </>
+              )}
+              {pct !== undefined && (
+                <>
+                  <dt>컨텍스트</dt>
+                  <dd>
+                    {pct}% 사용{ctx?.estimated && "(추정)"}
+                  </dd>
+                </>
+              )}
+              {at !== undefined && (
+                <>
+                  <dt>지난 시간</dt>
+                  <dd>{`${sinceText(Date.now() - at)}${sinceText(Date.now() - at) === "방금" ? "" : " 전부터"} ${hookStatusText(live) ?? statusText(runs[s.id])}`}</dd>
+                </>
+              )}
+            </dl>
+            <div className="sess-card-acts">
+              <button
+                className="btn"
+                onClick={() => {
+                  setCard(undefined);
+                  open(s);
+                }}
+              >
+                화면에 띄우기
+              </button>
+              <button className="btn" onClick={() => togglePin(s.id)}>
+                {isPinned ? "고정 풀기" : "고정"}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
       {props.dropNote && (
         <p className={`drop-note${props.dropNote.bad ? " bad" : ""}`} role="status">
           {props.dropNote.text}

@@ -12,6 +12,11 @@ export const CloseIcon = () => <Icon d="M6 6l12 12M18 6L6 18" />;
 export const FolderIcon = () => (
   <Icon d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
 );
+export const ChevronIcon = () => <Icon d="M9 6l6 6-6 6" />;
+/** 묶음(분할 화면) 표시: 좌우로 나뉜 칸 */
+export const SplitIcon = () => <Icon d="M4 5h16v14H4zM12 5v14" />;
+/** 고정(핀) */
+export const PinIcon = () => <Icon d="M12 17v5M9 3h6l-1 6 4 4H6l4-4z" />;
 export const TrashIcon = () => (
   <Icon d="M4 7h16M9 7V5h6v2M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M10 11v6M14 11v6" />
 );

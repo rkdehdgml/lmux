@@ -10,6 +10,7 @@ import {
   type SessionStatePayload,
   type Shell,
   type StoredState,
+  type WorkflowRun,
 } from "./api";
 import { LiveAccountsPanel, LiveUsageCluster, usagesFor } from "./AccountsPanel";
 import ClaudeSwitch from "./ClaudeSwitch";
@@ -21,7 +22,7 @@ import SkillPrompt from "./SkillPrompt";
 import { GearIcon, Logo, PhoneIcon } from "./icons";
 import { appShortcut, focusOf, nextIn } from "./keys";
 import { LayoutBar, LayoutDialog } from "./LayoutBar";
-import { describeDrop, dropOnto, groupOf } from "./groups";
+import { describeDrop, dropOnto, groupOf, type Hit } from "./groups";
 import {
   drop,
   equalize,
@@ -44,6 +45,7 @@ import { NewProject } from "./NewProject";
 import { AccountRestart } from "./AccountRestart";
 import { EditSession } from "./EditSession";
 import { NewSession } from "./NewSession";
+import { HomeView } from "./HomeView";
 import { PaneGrid } from "./PaneGrid";
 import QuickSwitch, { sidebarOrder } from "./QuickSwitch";
 import { SessionPanel } from "./SessionPanel";
@@ -107,6 +109,15 @@ export default function App() {
   // 저장 파일에 있는 배치. 읽은 직후에는 다시 저장하지 않는다.
   const savedTree = useRef<Node>(EMPTY.tree);
   const [modal, setModal] = useState<Modal>();
+  const [homeOpen, setHomeOpen] = useState(false); // 홈 보기는 터미널 위를 덮는다(터미널은 그대로 떠 있다)
+  const [wfEnabled, setWfEnabled] = useState(true); // 설정 workflowEnabled. 끄면 숨기기만 한다.
+  const [wfRuns, setWfRuns] = useState<WorkflowRun[]>([]);
+  const runsSeq = useRef(0);
+  // 늦게 온 옛 응답은 버린다. 홈이 닫혀 있으면 시작·상태 변경 때만 읽는다(사이드바 이름표용).
+  const reloadRuns = useCallback(() => {
+    const mine = ++runsSeq.current;
+    api.runList().then((l) => mine === runsSeq.current && Array.isArray(l) && setWfRuns(l), () => {});
+  }, []);
   const [sidebarHidden, setSidebarHidden] = useState(false); // Ctrl+B. 저장하지 않는다.
   const [switchInfos, setSwitchInfos] = useState<ClaudeSwitchInfo[]>([]);
   useEffect(() => {
@@ -215,12 +226,20 @@ export default function App() {
     // 화면 밖에서 세션이 생기면(에이전트 제어의 spawn) 사이드바만 새로 읽는다.
     const unlistenState = listen<void>("state-changed", () => {
       api.appState().then(({ state }) => setState(state), failed);
+      reloadRuns();
     });
+    // 홈이 닫혀 있어도 사이드바 진행 이름표가 따라가도록 항상 구독한다.
+    const unlistenRuns = listen<void>("lmux-runs", reloadRuns);
+    reloadRuns();
     // 예약한 계정 전환이 끝나거나 실패하면 결과를 알린다.
-    const unlistenSwitch = listen<string>("claude-switch-done", ({ payload }) => setNotice(payload));
+    // 앞선 안내(다시 로그인 등)를 지우지 않게 덧붙인다.
+    const unlistenSwitch = listen<string>("claude-switch-done", ({ payload }) =>
+      setNotice((now) => [now, payload].filter(Boolean).join(" · ")),
+    );
     // 개별 계정 세션의 공유 폴더(스킬 등)를 링크하지 못했을 때 이유를 알린다(세션은 열린다).
     const unlistenProfile = listen<{ id: string; warnings: string[] }>("session-profile-warning", ({ payload }) =>
-      setNotice((now) => now ?? `개별 계정 세션: ${payload.warnings.join(" · ")}`),
+      // 다시 로그인하라는 안내 등이 앞선 안내에 가려지지 않게 덧붙인다.
+      setNotice((now) => [now, `개별 계정 세션: ${payload.warnings.join(" · ")}`].filter(Boolean).join(" · ")),
     );
     // 백엔드가 시작한 세션도 실행 중으로 보이게 실행 번호를 받는다.
     const unlistenSpawned = listen<{ id: string; run: number; os_build: number }>(
@@ -240,11 +259,12 @@ export default function App() {
       void unlistenHook.then((off) => off());
       void unlisten.then((off) => off());
       void unlistenState.then((off) => off());
+      void unlistenRuns.then((off) => off());
       void unlistenSpawned.then((off) => off());
       void unlistenSwitch.then((off) => off());
       void unlistenProfile.then((off) => off());
     };
-  }, [onExited, patch]);
+  }, [onExited, patch, reloadRuns]);
 
   useEffect(() => {
     api
@@ -252,6 +272,7 @@ export default function App() {
       .then((s) => {
         applyTheme(s.theme);
         setTerminalPrefs(s);
+        setWfEnabled(s.workflowEnabled !== false);
       })
       .catch(() => {});
   }, []);
@@ -347,6 +368,7 @@ export default function App() {
   /** 묶음을 연다: 묶인 개수만큼 순서대로 나누고, 아직 안 켠 세션은 시작한다. */
   const openGroup = (group: SessionGroup, focusId?: string) => {
     const next = forSessions(group.members);
+    setHomeOpen(false);
     setMaximized(false);
     setView({ tree: next.tree, focus: Math.max(0, group.members.indexOf(focusId ?? group.members[0])) });
     setFocusTick((n) => n + 1);
@@ -373,13 +395,18 @@ export default function App() {
     // 끌기를 시작하며 옮겨 간 초점을 터미널로 되돌린다.
     () => setFocusTick((n) => n + 1),
     // 사이드바의 세션·묶음 위에 놓으면 묶는다.
-    (session, hit) => {
+    (session, hit) => groupDrop(session, hit),
+  );
+  /** 세션을 묶음 자리(`hit`)에 넣고 저장한다. 사이드바 끌어놓기와 새 세션 창이 함께 쓴다.
+   *  새 세션 창(`fromNew`)이면 바뀔 것이 없어도(그사이 대상이 사라짐) 묶지 못했다고 알리고, 초점은 새 세션에 둔다. */
+  function groupDrop(session: string, hit: Hit, fromNew = false) {
+    const failPrefix = fromNew ? "세션은 만들었지만 묶지 못했어요: " : "";
       dropQueue.current = dropQueue.current.then(async () => {
         const now = stateRef.current;
         if (!now) return;
         const out = dropOnto(now.groups ?? [], now.sessions, session, hit, newGroupId);
-        if (!out) return setFocusTick((n) => n + 1);
-        if ("error" in out) return setNotice(out.error);
+        if (!out) return fromNew ? setNotice(`${failPrefix}묶을 세션이나 묶음이 없어졌어요`) : setFocusTick((n) => n + 1);
+        if ("error" in out) return setNotice(failPrefix + out.error);
         const before = groupOf(now.groups ?? [], session);
         // 그 묶음이 지금 화면에 펼쳐져 있었는지(저장하는 동안 화면이 바뀌어도 저장 전 모습으로 판단한다).
         const showing = () => {
@@ -390,7 +417,7 @@ export default function App() {
         try {
           const next = setState(await api.setGroups(out.groups));
           const made = out.focus && next.groups?.find((g) => g.id === out.focus!.group);
-          if (made) openGroup(made, out.focus!.session);
+          if (made) openGroup(made, fromNew ? session : out.focus!.session);
           else if (before && wasShown && showing()) { // 저장하는 동안 다른 화면으로 옮겼다면 건드리지 않는다
             // 묶음에서 빠졌으면 펼쳐진 분할도 줄어든다(남은 멤버가 둘 이상이면 그 묶음, 하나면 단일 화면).
             const left = next.groups?.find((g) => g.id === before.id);
@@ -398,11 +425,10 @@ export default function App() {
             else openSingle(before.members.filter((m) => m !== session)[0]);
           }
         } catch (error) {
-          setNotice(String(error));
+          setNotice(failPrefix + String(error));
         }
       });
-    },
-  );
+  }
 
   // 승인 단추·Alt+1~3 공통. 답한 요청은 다음 훅을 기다리지 않고 화면에서도 바로 대기를 푼다.
   const approve = useCallback((id: string, run: number, request: string, choice: 1 | 2 | 3) => {
@@ -542,12 +568,14 @@ export default function App() {
   }
 
   const open = (id: string) => {
+    setHomeOpen(false);
     setView((v) => show(v, id));
     setFocusTick((n) => n + 1);
     if (sessionStatus(runs[id]) === "idle") void start(id);
   };
   /** 묶이지 않은 세션: 칸 하나로 보여 준다. */
   const openSingle = (id: string) => {
+    setHomeOpen(false);
     setMaximized(false);
     setView(single(id));
     setFocusTick((n) => n + 1);
@@ -672,6 +700,15 @@ export default function App() {
     );
   };
 
+  const noticeBanner = notice && (
+    <div className="banner" role="alert">
+      <span className="grow">{notice}</span>
+      <button className="btn ghost" onClick={() => setNotice(undefined)}>
+        닫기
+      </button>
+    </div>
+  );
+
   return (
     <div className="app">
       <header className="topbar">
@@ -698,14 +735,7 @@ export default function App() {
           <GearIcon />
         </button>
       </header>
-      {notice && (
-        <div className="banner" role="alert">
-          <span className="grow">{notice}</span>
-          <button className="btn ghost" onClick={() => setNotice(undefined)}>
-            닫기
-          </button>
-        </div>
-      )}
+      {modal?.type !== "accounts" && noticeBanner}
       <div className={`workspace${sidebarHidden ? " no-sidebar" : ""}`}>
         <Sidebar
           state={state}
@@ -715,6 +745,10 @@ export default function App() {
           shells={shells}
           selected={selected}
           visible={visible}
+          workflowRuns={wfEnabled ? wfRuns : []}
+          homeActive={homeOpen}
+          onHome={() => setHomeOpen(true)}
+          seen={minimized || homeOpen ? [] : maximized ? (selected ? [selected] : []) : visible}
           onDragStart={begin}
           dragging={drag?.session}
           places={places}
@@ -742,7 +776,24 @@ export default function App() {
             api.setProjectWorktree(project.id, enabled).then(setState, (error) => setNotice(String(error)))
           }
         />
-        <main className="main">
+        <main className={`main${homeOpen ? " home-open" : ""}`}>
+          {homeOpen && (
+            <HomeView
+              state={state}
+              runs={runs}
+              hooks={hooks}
+              stalls={stalls}
+              workflowRuns={wfRuns}
+              workflowEnabled={wfEnabled}
+              onReload={reloadRuns}
+              onOpenTerminal={(run) => {
+                const id = run.key.slice(2);
+                const group = run.key.startsWith("g:") ? state.groups?.find((g) => g.id === id) : undefined;
+                if (group) openGroup(group);
+                else if (state.sessions.some((x) => x.id === id)) openSingle(id);
+              }}
+            />
+          )}
           <LayoutBar
             tree={view.tree}
             maximized={maximized}
@@ -795,12 +846,22 @@ export default function App() {
           shellsComplete={complete}
           projectId={modal.projectId}
           onClose={close}
-          onCreated={({ id, state }) => {
+          onCreated={({ id, state }, hit) => {
             setState(state);
             close();
-            // 분할 화면의 빈 칸에서 만들면 그 칸에, 그 밖에는 1칸 화면으로 연다.
+            // 분할 화면의 빈 칸에서 만들면 그 칸에, 그 밖에는 1칸 화면으로 연다. 묶음을 골랐으면 저장 뒤 그 묶음을 펼친다.
             if (modal.inPane) open(id);
             else openSingle(id);
+            if (hit) groupDrop(id, hit, true);
+          }}
+          workflowEnabled={wfEnabled}
+          onWorkflowStarted={({ state: next, sessionIds, groupId }) => {
+            const adopted = setState(next);
+            close();
+            reloadRuns();
+            const group = groupId ? adopted.groups?.find((g) => g.id === groupId) : undefined;
+            if (group) openGroup(group);
+            else openSingle(sessionIds[0]);
           }}
         />
       )}
@@ -834,8 +895,14 @@ export default function App() {
               setState(afterAgent);
               reopen = agentChanged;
               if (edit.agent === "claude" && (edit.account ?? "") !== (session.account?.toLowerCase() ?? "")) {
-                setState(await api.sessionSetAccount(session.id, edit.account));
-                reopen = true;
+                try {
+                  setState(await api.sessionSetAccount(session.id, edit.account, "edit"));
+                  reopen = true;
+                } catch (error) {
+                  // 에이전트는 이미 바뀌고 옛 세션은 멈췄다: 창을 닫고 새 에이전트로 열되, 계정은 그대로임을 알린다.
+                  if (!agentChanged) throw error;
+                  setNotice(`에이전트는 바꿨지만 계정은 바꾸지 못해 지금 계정으로 열어요: ${error}`);
+                }
               }
             } finally {
               // 계정이 거절돼도 에이전트는 이미 바뀌고 옛 프로세스는 멈췄으니 새 설정으로 다시 연다.
@@ -849,7 +916,7 @@ export default function App() {
         <AccountRestart
           session={modal.session}
           infos={switchInfos}
-          onSave={async (account) => void setState(await api.sessionSetAccount(modal.session.id, account))}
+          onSave={async (account) => void setState(await api.sessionSetAccount(modal.session.id, account, "restart"))}
           onRestart={() => restart(modal.session.id).catch((error) => setNotice(String(error)))}
           onClose={close}
         />
@@ -875,6 +942,8 @@ export default function App() {
           // 백엔드가 계정 목록을 새로 만들고 카운트다운을 처음부터 다시 센 뒤 usage-tick을 보낸다.
           onRefresh={() => api.accountRefresh().catch(() => loadUsages())}
         >
+          {/* 창이 본문의 안내를 가리므로 전환 결과·거절 사유는 여기에 보인다 */}
+          {noticeBanner}
           <ClaudeSwitch onNotice={setNotice} />
           <CodexSwitch onNotice={setNotice} />
         </LiveAccountsPanel>
@@ -903,6 +972,7 @@ export default function App() {
           onClose={close}
           shells={shells}
           initialTab={modal.tab}
+          onSaved={(s) => setWfEnabled(s.workflowEnabled !== false)}
         />
       )}
       {modal?.type === "remove-project" && (

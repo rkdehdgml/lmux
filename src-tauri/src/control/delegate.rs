@@ -58,6 +58,8 @@ struct Watch {
 
 struct Reply {
     caller: String,
+    target: String,
+    fired: Fired,
     caller_run: u64,
     text: String,
     since: Instant,
@@ -130,6 +132,8 @@ impl Queue {
 pub struct Book {
     watches: Vec<Watch>,
     replies: Vec<Reply>,
+    /// (호출 세션, 대상)별로 호출 세션이 대상 화면을 마지막으로 읽은 시각. 이보다 먼저 끝난 Done 회신은 보내지 않는다.
+    read: HashMap<(String, String), Instant>,
     queues: HashMap<String, Queue>,
     /// 호출 세션별 예약 수(감시·회신, 처리 중인 것 포함).
     reserved: HashMap<String, usize>,
@@ -155,6 +159,7 @@ impl Default for Book {
             replies: Vec::new(),
             queues: HashMap::new(),
             reserved: HashMap::new(),
+            read: HashMap::new(),
             drafts: HashMap::new(),
             input_gen: HashMap::new(),
             leftover: HashMap::new(),
@@ -240,6 +245,15 @@ pub fn typed_draft(data: &[u8]) -> Option<bool> {
         i += 1;
     }
     draft
+}
+
+fn book_read(read: &HashMap<(String, String), Instant>, r: &Reply) -> Option<Instant> {
+    read.get(&(r.caller.clone(), r.target.clone())).copied()
+}
+
+/// Done 회신이 읽은 시각 이전에 울렸으면(결과가 읽은 화면에 있었다) 이미 읽은 것이다.
+fn already_read(read_at: &Option<Instant>, r: &Reply) -> bool {
+    r.fired == Fired::Done && read_at.is_some_and(|at| r.since <= at)
 }
 
 fn reply_text(fired: Fired, id: &str, agent: Agent) -> String {
@@ -369,6 +383,38 @@ impl<H: Host> Control<H> {
         Ok(())
     }
 
+    /// 호출 세션이 대상 화면을 읽었다(`lmuxctl screen`): 이미 끝나 기다리는 "작업이 끝났어요" 회신은 보내지 않는다
+    /// (결과를 이미 봤는데 뒤늦게 들어오면 불필요한 대화가 한 번 더 생긴다). 승인 대기·종료 알림은 그대로 둔다.
+    /// 화면을 찍는 데 **성공한 뒤** 부른다(`at`은 `before_read`의 시각): 그 시각까지 끝난 회신만 지운다
+    /// (찍은 뒤에 끝난 작업은 화면에 없으니 알린다). 다른 스레드의 주기가 회신을 처리하는 중이어도
+    /// 읽은 시각을 남겨 두어 보내기 직전에 다시 걸러진다.
+    pub(super) fn read_by(&self, caller: Option<&str>, target: &str, at: Instant) {
+        let Some(caller) = caller else { return };
+        let mut book = self.book();
+        let key = (caller.to_string(), target.to_string());
+        if book.read.get(&key).is_none_or(|old| *old < at) {
+            book.read.insert(key, at);
+        }
+        let read = book.read.clone();
+        let (gone, kept): (Vec<Reply>, Vec<Reply>) = std::mem::take(&mut book.replies).into_iter().partition(|r| already_read(&book_read(&read, r), r));
+        book.replies = kept;
+        for r in gone {
+            book.release(&r.caller); // 지운 회신마다 그 주인의 예약을 돌려준다
+        }
+    }
+
+    /// 화면을 찍기 직전에 부른다: 막 끝난 감시를 회신으로 옮기고 그 시각을 돌려준다(찍기에 성공하면 `read_by`에 넘긴다).
+    pub(super) fn before_read(&self) -> Instant {
+        self.tick_watches();
+        Instant::now()
+    }
+
+    /// 이 회신의 결과를 호출 세션이 이미 읽었는가(잠금 안에서 다시 본다).
+    fn read_already(&self, r: &Reply) -> bool {
+        let book = self.book();
+        already_read(&book_read(&book.read, r), r)
+    }
+
     /// 감시 한 주기: 회신 감시 → 회신 전송 → 대기열 전송.
     pub fn tick(&self) {
         self.tick_watches();
@@ -419,6 +465,8 @@ impl<H: Host> Control<H> {
             match fired {
                 Some(f) => replies.push(Reply {
                     caller: w.caller.clone(),
+                    target: w.target.clone(),
+                    fired: f,
                     caller_run: w.caller_run,
                     text: reply_text(f, &w.target, w.agent),
                     since: Instant::now(),
@@ -467,6 +515,11 @@ impl<H: Host> Control<H> {
                 keep.push(r); // 바쁘거나 사람이 쓰는 중이면 다음 주기에 다시
                 continue;
             }
+            // 이 주기가 회신을 꺼낸 사이 호출 세션이 결과 화면을 읽었으면 보내지 않는다.
+            if self.read_already(&r) {
+                done.push(r.caller);
+                continue;
+            }
             match self.deliver(None, &r.caller, &r.text, None, Some(r.caller_run), true) {
                 // 붙여넣기 전에 바빠진 것이면 다시 시도한다.
                 Err(e) if !e.pasted && e.status == 409 && !e.message.contains("다시 시작") => keep.push(r),
@@ -480,6 +533,7 @@ impl<H: Host> Control<H> {
         }
         let mut book = self.book();
         book.replies.extend(keep);
+        book.read.retain(|_, at| at.elapsed() < ttl);
         for caller in done {
             book.release(&caller);
         }
@@ -701,6 +755,45 @@ mod tests {
         assert_eq!((c.pending(), c.reserved("s1")), ((0, 0), 0), "한 번 울리면 지우고 예약도 푼다");
         c.tick();
         assert_eq!(sent_to(&host, "s1").len(), 1, "다시 울리지 않는다");
+    }
+
+    #[test]
+    fn a_done_reply_is_dropped_once_the_caller_read_the_target_screen() {
+        let (host, c) = setup();
+        c.watch(Some("s1"), Some(3), "s2", 3, 0).unwrap();
+        c.tick();
+        finish(&host, "s2");
+        let at = c.before_read();
+        c.read_by(Some("s1"), "s2", at); // 회신이 가기 전에 화면을 직접 읽었다
+        c.tick();
+        assert!(sent_to(&host, "s1").is_empty(), "이미 읽은 결과는 알리지 않는다");
+        assert_eq!((c.pending(), c.reserved("s1")), ((0, 0), 0));
+        // 다른 세션이 읽은 것은 상관없다.
+        c.watch(Some("s1"), Some(3), "s2", 3, 0).unwrap();
+        host.set("s2", |f| {
+            f.screen = WORKING_SCREEN.into();
+            f.idle_ms = 0;
+        });
+        c.tick();
+        finish(&host, "s2");
+        let at = c.before_read();
+        c.read_by(Some("s9"), "s2", at);
+        c.tick();
+        assert_eq!(sent_to(&host, "s1").len(), 1);
+        // 화면을 읽은 **뒤에** 끝난 작업은 알린다.
+        c.watch(Some("s1"), Some(3), "s2", 3, 0).unwrap();
+        host.set("s2", |f| {
+            f.screen = WORKING_SCREEN.into();
+            f.idle_ms = 0;
+        });
+        c.tick();
+        let at = c.before_read();
+        c.read_by(Some("s1"), "s2", at);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        finish(&host, "s2");
+        c.tick();
+        // 지우지 않았다: 보냈거나(s1이 바로 쉬면) 아직 대기열에 있다(방금 받은 회신으로 s1이 잠시 바쁘면).
+        assert!(sent_to(&host, "s1").len() == 2 || c.pending() == (0, 1), "읽은 뒤 끝난 작업은 남긴다");
     }
 
     #[test]

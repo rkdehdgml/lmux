@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { accountChoices, defaultLabel } from "./sessionAccounts";
+import { accountChoices, defaultLabel, optionLabel } from "./sessionAccounts";
 import { type ClaudeSwitchInfo, type SessionRecord } from "./api";
 import { Dialog } from "./Dialog";
 
@@ -38,7 +38,7 @@ export function AccountRestart({ session, infos, onSave, onRestart, onClose }: P
           <option value="">{defaultLabel(current)}</option>
           {list.map((e) => (
             <option key={e} value={e}>
-              {e}
+              {optionLabel(e, current)}
               {e === own ? " (현재)" : ""}
             </option>
           ))}

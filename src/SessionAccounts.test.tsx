@@ -25,9 +25,9 @@ const infos = [
   info("wsl:Ubuntu", "a@w.com", ["a@w.com", "b@w.com", "c@w.com"]),
 ];
 
-test("선택지: 위치 키, 현재 계정 제외, 소문자", () => {
-  expect(accountChoices(infos, "pwsh")).toEqual({ current: "me@x.com", options: ["work@x.com"] });
-  expect(accountChoices(infos, "wsl:Ubuntu")).toEqual({ current: "a@w.com", options: ["b@w.com", "c@w.com"] });
+test("선택지: 위치 키, 현재 로그인도 고정 선택지로, 소문자", () => {
+  expect(accountChoices(infos, "pwsh")).toEqual({ current: "me@x.com", options: ["me@x.com", "work@x.com"], hasOther: true });
+  expect(accountChoices(infos, "wsl:Ubuntu")).toEqual({ current: "a@w.com", options: ["a@w.com", "b@w.com", "c@w.com"], hasOther: true });
   expect(accountChoices(infos, "wsl:Debian").options).toEqual([]);
   expect(accountChoices([], "pwsh").current).toBeNull();
 });
@@ -58,7 +58,8 @@ test("새 세션: 선택지가 없으면 계정 선택이 없다", async () => {
 test("새 세션: 선택지가 있으면 보이고 account를 넘긴다", async () => {
   newSession(infos);
   const select = await screen.findByLabelText("계정");
-  expect(screen.getByRole("option", { name: "기본 계정(me@x.com)" })).toBeTruthy();
+  expect(screen.getByRole("option", { name: "기본 계정 따라가기(지금 me@x.com)" })).toBeTruthy();
+  expect(screen.getByRole("option", { name: "me@x.com 고정(지금 기본 로그인)" })).toBeTruthy();
   fireEvent.change(select, { target: { value: "work@x.com" } });
   fireEvent.click(screen.getByText("세션 열기"));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("session_create", expect.objectContaining({ account: "work@x.com" })));

@@ -30,7 +30,6 @@
   },
   "bundle": {
     "active": true,
-    "resources": { "skill/lmux-cli/SKILL.md": "skill/SKILL.md" },
     "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",
@@ -40,8 +39,7 @@
     ],
     "windows": {
       "nsis": {
-        "installerIcon": "icons/icon.ico",
-        "installerHooks": "installer/hooks.nsh"
+        "installerIcon": "icons/icon.ico"
       }
     }
   }

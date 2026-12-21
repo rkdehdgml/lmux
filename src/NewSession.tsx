@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { AGENTS, type Agent, api, type ClaudeSwitchInfo, type Created, type Shell, type StoredState } from "./api";
+import { AGENTS, type Agent, api, type ClaudeSwitchInfo, type Created, type Shell, type StoredState, type Workflow } from "./api";
 import { Dialog } from "./Dialog";
+import { type Hit, MAX_GROUP, groupOf } from "./groups";
 import { KIND_NAMES } from "./KindBadge";
 import { type RunState, runningIn } from "./model";
-import { accountChoices, defaultLabel } from "./sessionAccounts";
+import { accountChoices, defaultLabel, optionLabel } from "./sessionAccounts";
+import { combos, comboLabel, ENV_LABEL, planText, sessionPlan, shellForEnv, nodeSub } from "./workflow";
+import { type Launched, launchWorkflow } from "./workflowLaunch";
 
 type Props = {
   state: StoredState;
@@ -13,19 +16,24 @@ type Props = {
   shellsComplete: boolean;
   projectId?: string;
   onClose: () => void;
-  onCreated: (created: Created) => void;
+  /** `hit`: 새 세션을 넣을 묶음 자리(고르지 않았으면 없음). */
+  onCreated: (created: Created, hit?: Hit) => void;
+  /** 워크플로로 시작했을 때(세션·묶음·Run을 모두 만든 뒤). */
+  onWorkflowStarted?: (launched: Launched) => void;
+  /** 설정에서 워크플로를 끄면 false(선택을 숨긴다). 기본 true. */
+  workflowEnabled?: boolean;
 };
 
-export function NewSession({ state, runs, shells, onClose, onCreated, ...props }: Props) {
+export function NewSession({ state, runs, shells, onClose, onCreated, onWorkflowStarted, workflowEnabled = true, ...props }: Props) {
   const find = (id?: string) => state.projects.find((p) => p.id === id) ?? state.projects[0];
   const initial = find(props.projectId);
   const [projectId, setProjectId] = useState(initial.id);
   const [name, setName] = useState("");
-  const [prompt, setPrompt] = useState("");
   const [shell, setShell] = useState(initial.defaultShell);
   const [agent, setAgent] = useState<Agent>(initial.defaultAgent);
   const [command, setCommand] = useState("");
   const [account, setAccount] = useState("");
+  const [bundle, setBundle] = useState("");
   const [infos, setInfos] = useState<ClaudeSwitchInfo[]>([]);
   useEffect(() => {
     // 계정 목록을 못 읽으면 선택을 숨길 뿐 세션 만들기는 막지 않는다. 창을 연 채 계정이 바뀌면 다시 읽고, 늦게 온 옛 응답은 버린다.
@@ -38,11 +46,48 @@ export function NewSession({ state, runs, shells, onClose, onCreated, ...props }
     const off = listen<void>("claude-switch-changed", load);
     return () => void off.then((f) => f());
   }, []);
+  const [workflows, setWorkflows] = useState<Workflow[]>([]);
+  const [wfId, setWfId] = useState("");
+  const [lessonsOn, setLessonsOn] = useState(true);
+  const [lessonCount, setLessonCount] = useState(0);
+  useEffect(() => {
+    // 목록을 못 읽으면 워크플로 선택만 숨긴다.
+    if (!workflowEnabled) {
+      setWorkflows([]);
+      setWfId("");
+      return;
+    }
+    let alive = true;
+    api.workflowList().then((l) => alive && Array.isArray(l) && setWorkflows(l), () => {});
+    return () => { alive = false; };
+  }, [workflowEnabled]);
   const choices = accountChoices(infos, shell);
   const picked = choices.options.includes(account) ? account : "";
   const project = find(projectId);
-  const takesPrompt = agent === "claude" || agent === "codex";
+  const wf = workflowEnabled ? workflows.find((w) => w.id === wfId) : undefined;
+  const wfCombos = wf ? combos(wf) : [];
+  const plan = sessionPlan(wfCombos.length);
+  useEffect(() => {
+    if (!wf) return;
+    let alive = true;
+    api.lessonsList(project.name).then(
+      (l) => alive && Array.isArray(l) && setLessonCount(l.filter((x) => x.approved).length),
+      () => alive && setLessonCount(0),
+    );
+    return () => { alive = false; };
+  }, [wf, project.name]);
   const others = runningIn(state, runs, projectId);
+  // 묶음 선택지: 이 프로젝트의 자리가 남은 묶음에 넣기, 또는 묶이지 않은 세션과 새 묶음 만들기.
+  const groups = state.groups ?? [];
+  const bundles = [
+    ...groups
+      .filter((g) => g.projectId === projectId && g.members.length < MAX_GROUP)
+      .map((g) => ({ key: `g:${g.id}`, label: `${g.name}에 넣기 (${g.members.length + 1}분할)`, hit: { kind: "group", group: g.id } as Hit })),
+    ...state.sessions
+      .filter((s) => s.projectId === projectId && !groupOf(groups, s.id))
+      .map((s) => ({ key: `s:${s.id}`, label: `"${s.name}"와 새 묶음 만들기`, hit: { kind: "session", id: s.id } as Hit })),
+  ];
+  const bundleHit = bundles.find((b) => b.key === bundle)?.hit;
   // WSL 확인이 실패할 수 있으므로 목록에 없어도 저장한 기본 셸을 다른 셸로 바꾸지 않는다.
   const missing = props.shellsComplete && !shells.some((s) => s.id === shell);
 
@@ -50,9 +95,23 @@ export function NewSession({ state, runs, shells, onClose, onCreated, ...props }
     <Dialog
       title="새 세션"
       description="프로젝트 폴더에서 에이전트를 바로 띄워요"
-      submit="세션 열기"
+      submit={wf ? "워크플로 시작" : "세션 열기"}
       onClose={onClose}
       onSubmit={async () => {
+        if (wf) {
+          if (plan === "none" || plan === "blocked") throw new Error(planText(wfCombos.length));
+          const wfShell = shellForEnv(wf.env, shells, project.defaultShell);
+          if (!wfShell) throw new Error(`${ENV_LABEL[wf.env]} 셸을 찾지 못했어요${props.shellsComplete ? "" : "(WSL 배포판을 확인하는 중일 수 있어요)"}`);
+          const launched = await launchWorkflow({
+            workflow: wf,
+            projectId,
+            name: name.trim() || wf.name,
+            shell: wfShell,
+            lessonsOn: lessonsOn && lessonCount > 0,
+          });
+          onWorkflowStarted?.(launched);
+          return;
+        }
         onCreated(
           await api.createSession({
             projectId,
@@ -60,9 +119,10 @@ export function NewSession({ state, runs, shells, onClose, onCreated, ...props }
             shell,
             agent,
             customCommand: command,
-            prompt: takesPrompt ? prompt : "",
+            prompt: "",
             ...(agent === "claude" && picked ? { account: picked } : {}),
           }),
+          bundleHit,
         );
       }}
     >
@@ -77,6 +137,7 @@ export function NewSession({ state, runs, shells, onClose, onCreated, ...props }
             setProjectId(next.id);
             setShell(next.defaultShell);
             setAgent(next.defaultAgent);
+            setBundle(""); // 묶음 선택지는 프로젝트마다 다르다
           }}
         >
           {state.projects.map((p) => (
@@ -89,8 +150,19 @@ export function NewSession({ state, runs, shells, onClose, onCreated, ...props }
           프로젝트 폴더에서 바로 작업해요 · <span className="mono">{project.path}</span>
         </span>
       </div>
+      {workflowEnabled && workflows.length > 0 && (
+        <div className="field">
+          <label htmlFor="ns-wf">워크플로 <span className="wf-tag new">새로</span></label>
+          <select id="ns-wf" className="input" value={wfId} onChange={(e) => setWfId(e.target.value)}>
+            <option value="">없음 (지금처럼 자유롭게)</option>
+            {workflows.map((w) => (
+              <option key={w.id} value={w.id}>{w.name} · {w.nodes.length}단계</option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="field">
-        <label htmlFor="ns-name">{takesPrompt ? "세션 이름 · 첫 지시" : "세션 이름"}</label>
+        <label htmlFor="ns-name">{wf ? "묶음(세션) 이름" : "세션 이름"}</label>
         <input
           id="ns-name"
           className="input"
@@ -99,20 +171,28 @@ export function NewSession({ state, runs, shells, onClose, onCreated, ...props }
           placeholder="비워 두면 번호로 이름을 붙여요"
           data-autofocus
         />
-        {takesPrompt && (
-          <>
-            <textarea
-              className="input"
-              rows={2}
-              aria-label="첫 지시"
-              maxLength={4000}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-            />
-            <span className="hint dim">비워 두면 빈 세션으로 열려요. 줄바꿈은 공백으로 전달해요</span>
-          </>
-        )}
       </div>
+      {wf && (
+        <div className="field" data-testid="wf-preview">
+          <label>선택한 워크플로 미리보기 · 환경 {wf.env}</label>
+          <span className="hint dim">{wfCombos.length > 1 ? "세션이 뜨면 [번호]가 1인 세션 터미널에 요청을 입력하세요" : "세션이 뜨면 그 터미널에 요청을 입력하세요"}</span>
+          {wf.nodes.map((n, i) => (
+            <div className="wf-rule" key={n.id}>{i + 1} {n.title} — {nodeSub(n)}</div>
+          ))}
+          <p className={`hint ${plan === "blocked" || plan === "none" ? "warn" : "dim"}`} role="status">
+            <b>{planText(wfCombos.length)}</b>
+            {wfCombos.map((c, i) => <span key={i}><br />· [{i + 1}] {comboLabel(c)}</span>)}
+            <br />에이전트 단계마다 세션 1개예요. 사용자 확인 단계는 세션이 필요 없어요.
+            {plan === "blocked" && <><br />홈 &gt; 워크플로에서 에이전트 단계를 8개 이하로 줄여야 시작할 수 있어요.</>}
+          </p>
+          {lessonCount > 0 && (
+            <label className="wf-ck">
+              <input type="checkbox" checked={lessonsOn} onChange={(e) => setLessonsOn(e.target.checked)} /> 이 프로젝트의 확인된 실수 기록 {lessonCount}건을 시작할 때 전달
+            </label>
+          )}
+        </div>
+      )}
+      {!wf && (
       <fieldset className="field">
         <legend>셸</legend>
         <div className="segments">
@@ -135,6 +215,8 @@ export function NewSession({ state, runs, shells, onClose, onCreated, ...props }
           </span>
         )}
       </fieldset>
+      )}
+      {!wf && (
       <div className="field">
         <label htmlFor="ns-agent">에이전트</label>
         <select
@@ -160,17 +242,32 @@ export function NewSession({ state, runs, shells, onClose, onCreated, ...props }
           />
         )}
       </div>
-      {agent === "claude" && choices.options.length > 0 && (
+      )}
+      {!wf && agent === "claude" && choices.hasOther && (
         <div className="field">
           <label htmlFor="ns-account">계정</label>
           <select id="ns-account" className="input" value={picked} onChange={(e) => setAccount(e.target.value)}>
             <option value="">{defaultLabel(choices.current)}</option>
             {choices.options.map((e) => (
               <option key={e} value={e}>
-                {e}
+                {optionLabel(e, choices.current)}
               </option>
             ))}
           </select>
+        </div>
+      )}
+      {!wf && bundles.length > 0 && (
+        <div className="field">
+          <label htmlFor="ns-bundle">묶음</label>
+          <select id="ns-bundle" className="input" value={bundleHit ? bundle : ""} onChange={(e) => setBundle(e.target.value)}>
+            <option value="">묶지 않음</option>
+            {bundles.map((b) => (
+              <option key={b.key} value={b.key}>
+                {b.label}
+              </option>
+            ))}
+          </select>
+          <span className="hint dim">묶은 세션은 함께 분할 화면으로 열려요(최대 {MAX_GROUP}개)</span>
         </div>
       )}
       {others.length > 0 && (

@@ -122,3 +122,21 @@ test("읽어 오는 동안 고친 글꼴과 읽어 온 나머지 설정이 함�
   await waitFor(() => expect(saved).toHaveLength(1));
   expect(saved[0]).toMatchObject({ terminalFont: "Fira Code", terminalFontSize: 17, theme: "light" });
 });
+
+test("워크플로 탭은 있고 옵시디언 탭은 없다(홈으로 이동)", () => {
+  render(<SettingsPanel onClose={() => {}} />);
+  expect(screen.getByRole("button", { name: "워크플로" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "옵시디언" })).toBeNull();
+});
+
+test("워크플로 사용 토글을 저장하면 onSaved로 알린다", async () => {
+  const onSaved = vi.fn();
+  const { invoke } = await import("@tauri-apps/api/core");
+  vi.mocked(invoke).mockImplementation((cmd: string) => Promise.resolve(cmd === "get_settings" ? mockSettings : undefined));
+  render(<SettingsPanel onClose={() => {}} initialTab="workflow" onSaved={onSaved} />);
+  const save = screen.getByRole("button", { name: "저장" }) as HTMLButtonElement;
+  await waitFor(() => expect(save.disabled).toBe(false));
+  fireEvent.click(screen.getByLabelText("워크플로 사용"));
+  fireEvent.click(save);
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ workflowEnabled: false })));
+});

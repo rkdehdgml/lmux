@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lesson-revoke"
+description = "Enables the lesson_revoke command without any pre-configured scope."
+commands.allow = ["lesson_revoke"]
+
+[[permission]]
+identifier = "deny-lesson-revoke"
+description = "Denies the lesson_revoke command without any pre-configured scope."
+commands.deny = ["lesson_revoke"]
