@@ -3,8 +3,6 @@ import type { AppSettings } from "./api";
 type Props = {
   settings: AppSettings;
   onChange: (patch: Partial<AppSettings>) => void;
-  sessionCount?: number;
-  runningCount?: number;
 };
 
 function Sw({ on, label, onChange }: { on: boolean; label: string; onChange: () => void }) {
@@ -21,7 +19,7 @@ function Sw({ on, label, onChange }: { on: boolean; label: string; onChange: () 
   );
 }
 
-export default function SetPerf({ settings, onChange, sessionCount = 0, runningCount = 0 }: Props) {
+export default function SetPerf({ settings, onChange }: Props) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
       <div>
@@ -31,50 +29,15 @@ export default function SetPerf({ settings, onChange, sessionCount = 0, runningC
         </p>
       </div>
 
-      {/* 앱 상태 */}
-      <section>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>지금 앱 상태</h3>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4,minmax(0,1fr))", gap: 10 }}>
-          {[
-            { label: "앱 메모리", value: "—", sub: "에이전트 프로세스 제외" },
-            { label: "CPU", value: "—", sub: "최근 1분 평균" },
-            { label: "세션", value: String(sessionCount), sub: `실행 중 ${runningCount}` },
-            { label: "렌더링", value: settings.webgl ? "WebGL" : "Canvas", sub: settings.webgl ? "GPU 가속 켜짐" : "소프트웨어 렌더링" },
-          ].map((s) => (
-            <div
-              key={s.label}
-              style={{ background: "var(--surface)", borderRadius: 12, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 4 }}
-            >
-              <span style={{ fontSize: 12, color: "var(--dim)" }}>{s.label}</span>
-              <span
-                className="mono"
-                style={{ fontSize: 20, fontWeight: 600, color: s.label === "렌더링" ? "var(--done)" : undefined }}
-              >
-                {s.value}
-              </span>
-              <span style={{ fontSize: 11.5, color: "var(--dim)" }}>{s.sub}</span>
-            </div>
-          ))}
-        </div>
-      </section>
-
       {/* 렌더링 */}
       <section>
         <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>렌더링</h3>
         <div className="settings-card">
           <div className="settings-item">
             <span style={{ flex: 1 }}>
-              숨긴 세션은 그리지 않기
-              <br />
-              <span style={{ fontSize: 12, color: "var(--dim)" }}>세션은 계속 돌고, 출력만 쌓아 두다가 보일 때 한 번에 그려요</span>
-            </span>
-            <Sw on={settings.hideInactive} label="숨긴 세션 그리지 않기" onChange={() => onChange({ hideInactive: !settings.hideInactive })} />
-          </div>
-          <div className="settings-item">
-            <span style={{ flex: 1 }}>
               GPU 가속 (WebGL)
               <br />
-              <span style={{ fontSize: 12, color: "var(--dim)" }}>끄면 호환성은 좋아지지만 출력이 많을 때 느려질 수 있어요</span>
+              <span style={{ fontSize: 12, color: "var(--dim)" }}>끄면 호환성은 좋아지지만 출력이 많을 때 느려질 수 있어요. 새로 여는 터미널부터 적용돼요</span>
             </span>
             <Sw on={settings.webgl} label="GPU 가속" onChange={() => onChange({ webgl: !settings.webgl })} />
           </div>
@@ -90,10 +53,6 @@ export default function SetPerf({ settings, onChange, sessionCount = 0, runningC
               <option value={10000}>10,000줄</option>
               <option value={50000}>50,000줄</option>
             </select>
-          </div>
-          <div className="settings-item">
-            <span style={{ flex: 1 }}>창이 내려가 있을 때 화면 갱신 멈추기</span>
-            <Sw on={true} label="최소화 시 갱신 멈춤" onChange={() => {}} />
           </div>
         </div>
       </section>
@@ -141,14 +100,6 @@ export default function SetPerf({ settings, onChange, sessionCount = 0, runningC
           <div className="settings-item">
             <span style={{ flex: 1 }}>창을 닫으면 트레이로 (세션 유지)</span>
             <Sw on={settings.minimizeToTray} label="트레이" onChange={() => onChange({ minimizeToTray: !settings.minimizeToTray })} />
-          </div>
-          <div className="settings-item">
-            <span style={{ flex: 1 }}>
-              Windows 시작할 때 실행
-              <br />
-              <span style={{ fontSize: 12, color: "var(--dim)" }}>다음 버전에서 추가돼요</span>
-            </span>
-            <Sw on={false} label="시작 시 실행" onChange={() => {}} />
           </div>
           <div className="settings-item">
             <span style={{ flex: 1 }}>다시 열면 이전 세션과 화면 배치 복원</span>

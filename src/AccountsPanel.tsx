@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import useEsc from "./useEsc";
 import { api } from "./api";
 import { setTerminalPrefs, useRefreshSecs } from "./terminalPrefs";
 import type { AccountSummary, RateWindow, TokenCounts } from "./api";
@@ -84,68 +85,6 @@ export function ageText(updatedMs: number, nowMs: number): string {
   return `${Math.floor(minutes / 60)}시간 전 기준`;
 }
 
-/** 헤더의 계정별 사용량: 이름·이메일, 5시간/주간 사용률과 초기화까지 남은 시간. */
-export function UsageCluster({
-  usages,
-  tickSecs,
-  onOpen,
-}: {
-  usages: AccountSummary[];
-  tickSecs: number;
-  onOpen: () => void;
-}) {
-  const now = Date.now();
-  return (
-    <div
-      className="usage-cluster"
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(e) => e.key === "Enter" && onOpen()}
-      aria-label="계정 사용량 패널 열기"
-    >
-      {usages.map((acc) => {
-        // 계정이 알려 준 값만 보인다. 받은 적이 없으면 "—"(추측한 수치는 보이지 않는다).
-        const wins: [string, RateWindow | null | undefined][] = [
-          ["5h", acc.rateLimits?.fiveHour],
-          ["7d", acc.rateLimits?.sevenDay],
-        ];
-        const shown = wins.filter(([, w]) => rateBar(w));
-        return (
-          <div className="usage-acc" key={acc.name} title={acc.email ? `${acc.name} · ${acc.email}` : acc.name}>
-            <div className="usage-acc-top">
-              <span className="usage-label">{accountTitle(acc)}</span>
-              <span className="usage-platform">{platformLabel(acc.platforms)}</span>
-              {acc.email && <span className="usage-email">{acc.email}</span>}
-            </div>
-            <div className="usage-acc-rows">
-              {shown.length === 0 && (
-                <span className="usage-pct mono" title="이 계정으로 세션이 응답하면 한도가 보여요">
-                  —
-                </span>
-              )}
-              {shown.map(([label, w]) => {
-                const bar = rateBar(w)!;
-                return (
-                  <span className="usage-win" key={label} title={resetAtText(w!.resetsAt, now)}>
-                    <span className="usage-wl">{label}</span>
-                    <span className="usage-mini">
-                      <span style={{ width: `${bar.width}%` }} />
-                    </span>
-                    <span className="usage-pct mono">{bar.text}</span>
-                    <span className="usage-reset">{resetLeft(w!.resetsAt, now)}</span>
-                  </span>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })}
-      <span className="usage-tick mono">· {tickSecs}초</span>
-    </div>
-  );
-}
-
 type Props = {
   /** 카드 아래에 붙는 영역(Claude 계정 전환). */
   children?: React.ReactNode;
@@ -185,8 +124,15 @@ export default function AccountsPanel({ usages, tickSecs, onClose, onRefresh, ti
   const mm = String(now.getMinutes()).padStart(2, "0");
   const ss = String(now.getSeconds()).padStart(2, "0");
 
+  // 계정 전환 확인이 떠 있으면 Esc는 그 확인만 취소한다.
+  useEsc(() => {
+    const cancel = document.querySelector<HTMLButtonElement>("[data-esc-cancel]");
+    if (cancel) cancel.click();
+    else onClose();
+  });
+
   return (
-    <div className="accounts-overlay" role="dialog" aria-modal="true" aria-label="계정 · 사용량">
+    <div className="accounts-overlay" data-overlay role="dialog" aria-modal="true" aria-label="계정 · 사용량">
       <div className="accounts-panel">
         <div className="accounts-header">
           <div className="accounts-title-block">
@@ -330,11 +276,6 @@ function useTickSecs(tickAt: number): number {
     return () => clearInterval(id);
   }, []);
   return Math.min(total, Math.max(0, total - Math.floor((Date.now() - tickAt) / 1000)));
-}
-
-export function LiveUsageCluster(props: { usages: AccountSummary[]; tickAt: number; onOpen: () => void }) {
-  const { tickAt, ...rest } = props;
-  return <UsageCluster {...rest} tickSecs={useTickSecs(tickAt)} />;
 }
 
 export function LiveAccountsPanel(props: Omit<Props, "tickSecs"> & { tickAt: number }) {

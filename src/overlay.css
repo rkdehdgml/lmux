@@ -1,0 +1,7 @@
+/* 설정 창: 묶음 제목과 아래 저장 줄 */
+.settings-main { flex:1; min-width:0; display:flex; flex-direction:column }
+.settings-main > .settings-content { min-height:0 }
+.settings-nav-group { display:flex; flex-direction:column; gap:2px }
+.settings-nav-title { font-size:12px; font-weight:600; padding:10px 12px 3px }
+.settings-savebar { flex:none; display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:10px 28px; border-top:1px solid var(--control) }
+.settings-savebar > span { flex:1; font-weight:500 }

@@ -176,11 +176,11 @@ check '끌어 옮긴 뒤에도 입력이 맞는 셸로' '[[ $(who k3.txt) == "B"
 shot 05-after-drag
 
 echo '== 저장·불러오기'
-button '저장 · 불러오기 ▾'; sleep 1
+button '저장된 화면: 저장 · 불러오기'; sleep 1
 ab fill '#layout-name' '작업 화면' >/dev/null; button '지금 화면 저장'; sleep 1
 check '저장됨' '[[ $(saved "s.savedLayouts[0].name") == "작업 화면" ]]'
 button '1개'; sleep 1
-button '저장 · 불러오기 ▾'; sleep 1; shot 06-saved-dialog; button '작업 화면 불러오기'; sleep 2
+button '저장된 화면: 저장 · 불러오기'; sleep 1; shot 06-saved-dialog; button '작업 화면 불러오기'; sleep 2
 for _ in $(seq 10); do [[ $(order) == "C,B,A" && $(xterms) == 3 ]] && break; sleep 1; done
 check '불러오면 배치 복원' '[[ $(order) == "C,B,A" && $(xterms) == 3 ]]'
 button '작업 화면 ▾'; sleep 1; button '작업 화면 삭제'; sleep 1
@@ -203,7 +203,7 @@ shot 07-reopened
 js "($(pane 0)).querySelector('.term-error button').click()" >/dev/null; sleep 4
 check '시작 단추' '[[ $(xterms) == 1 ]]'
 button '1개'; sleep 1
-button '저장 · 불러오기 ▾'; sleep 1
+button '저장된 화면: 저장 · 불러오기'; sleep 1
 button '다시 저장 불러오기'; sleep 2
 check '지운 세션이 남은 저장 화면도 열림' '[[ $(order) == "C,B,-" && $(js "document.body.innerText") == *"다시 저장 ▾"* ]]'
 

@@ -69,7 +69,8 @@ export function Dialog(props: Props) {
             <CloseIcon />
           </button>
         </div>
-        {props.children && <div className="dialog-body">{props.children}</div>}
+        {/* 저장하는 동안 고친 내용은 저장되지 않으므로 받지 않는다 */}
+        {props.children && <div className="dialog-body" inert={busy}>{props.children}</div>}
         {error && (
           <div className="dialog-error" role="alert">
             {error}

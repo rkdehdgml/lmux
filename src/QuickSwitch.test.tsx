@@ -65,3 +65,49 @@ test("sidebarOrder: 프로젝트 순서, 묶음은 첫 멤버 자리에 멤버 �
   } as unknown as StoredState;
   expect(sidebarOrder(state).map((s) => s.id)).toEqual(["b", "a", "x", "c"]);
 });
+
+function openAll() {
+  const log: string[] = [];
+  const onPick = vi.fn();
+  const cmd = (id: string, section: "프로젝트" | "명령" | "설정", label: string) =>
+    ({ id, section, label, run: () => log.push(`run:${id}`) });
+  render(
+    <QuickSwitch
+      sessions={sessions}
+      projects={projects}
+      onPick={onPick}
+      onClose={() => log.push("close")}
+      groups={[{ id: "g", projectId: "p1", name: "묶음 1", members: ["a", "b"] }]}
+      onOpenGroup={(g) => log.push(`group:${g.id}`)}
+      commands={[cmd("set", "설정", "모양"), cmd("new", "명령", "새 세션"), cmd("web", "프로젝트", "웹 열기")]}
+    />,
+  );
+  return { log, onPick, input: screen.getByLabelText("세션 찾기") };
+}
+
+test("세션 → 묶음 → 프로젝트 → 명령 → 설정 순서, 빈 입력 Enter는 첫 세션", () => {
+  const { input, onPick } = openAll();
+  const names = screen.getAllByRole("option").map((o) => o.querySelector(".quick-switch-name")!.textContent);
+  expect(names).toEqual(["프런트", "빌드", "API", "묶음 1", "웹 열기", "새 세션", "모양"]);
+  expect(input.getAttribute("aria-activedescendant")).toBe(screen.getAllByRole("option")[0].id);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(onPick).toHaveBeenCalledWith("a");
+});
+
+test("명령·묶음은 닫은 뒤에 실행한다", () => {
+  const { input, log } = openAll();
+  fireEvent.change(input, { target: { value: "세션 새" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(log).toEqual(["close", "run:new"]);
+  log.length = 0;
+  fireEvent.change(input, { target: { value: "묶음" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(log).toEqual(["close", "group:g"]);
+});
+
+test("한글 조합 중 Enter는 무시한다", () => {
+  const { input, onPick, log } = openAll();
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  expect(onPick).not.toHaveBeenCalled();
+  expect(log).toEqual([]);
+});

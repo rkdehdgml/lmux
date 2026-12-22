@@ -179,3 +179,11 @@ test("편집 중 보관함 경로를 바꾸면 확인을 거치고, 쓰기에는
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("vault_set_root", { path: "D:\\other" }));
   await waitFor(() => expect(screen.queryByLabelText("노트 원문")).toBeNull());
 });
+
+test("규칙은 확인 필요와 전달 중으로 나눠 보인다", async () => {
+  setup({ root: "D:\\v", installed: true });
+  fireEvent.click(await screen.findByText("실수 규칙 관리"));
+  const need = await screen.findByLabelText("확인이 필요해요");
+  expect(need.textContent).toContain(lesson.dont);
+  expect(screen.queryByLabelText("에이전트에게 전달 중")).toBeNull();
+});

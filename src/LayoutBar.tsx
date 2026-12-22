@@ -46,17 +46,14 @@ export function LayoutBar({ tree, maximized, saved, ...props }: Props) {
           </button>
         ))}
       </div>
-      <button className="btn ghost" onClick={props.onTranspose} disabled={tree.type === "pane"}>
+      <button className="btn ghost icon-btn" aria-label="좌우 ↔ 상하" title="좌우 ↔ 상하" onClick={props.onTranspose} disabled={tree.type === "pane"}>
         <SwapIcon />
-        좌우 ↔ 상하
       </button>
       <span className="dim layout-name">
         {maximized ? "최대화" : side ? `${text} · ${side} 크게` : text}
       </span>
-      <span className="grow" />
-      <span className="dim layout-name">저장된 화면</span>
-      <button className="btn" onClick={props.onOpenSaved}>
-        {match?.name ?? "저장 · 불러오기"} ▾
+      <button className="btn ghost" title="저장된 화면" aria-label={`저장된 화면: ${match?.name ?? "저장 · 불러오기"}`} onClick={props.onOpenSaved}>
+        <span className="layout-save-text">{match?.name ?? "저장"} </span>▾
       </button>
     </div>
   );

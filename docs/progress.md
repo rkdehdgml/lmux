@@ -359,3 +359,14 @@ D141. 바뀐 파일: src/workflow.ts, workflowLaunch.ts, WorkflowEditor.tsx, New
 - 한 일: D146. `workflow.rs` `handoff_mark`·`handoff_body`, `control/wf_api.rs`, `control/app_api.rs` `send_unlogged`·`deliver_to`, `control/state.rs` `current_input_line`(넘어간 줄 이어 붙이기)·`handoff_in_input`.
 - 검증: tsc 0, vitest 368, cargo lib 683(무시 12), lmuxctl 29, clippy 깨끗. Codex 41차 통과.
 - 남은 문제: 인계 표시를 받은 에이전트가 실제로 `context`를 먼저 부르는지, 홈 "다음 단계 보내기", 6~8칸은 사용자 확인 필요.
+
+## 디자인 개편 B안 (2026-12-22)
+- 결함(8.1): 커밋·되돌리기 확인이 항상 통과하던 문제(`ChangesPanel.tsx`, 권한 `dialog:allow-message`), 덮는 창·홈 뒤 화면을 `inert`로 차단, 홈에서 배치 단축키 차단, 설정·계정·변경 사항 창의 Esc와 미저장 확인.
+- 틀(8.3): 상단 한 줄, Windows·WSL 사용량 묶음(`UsageBar.tsx`), 확인 필요 목록(`NeedList.tsx`, `workflow.ts` `workflowTurns`), 패널 머리글 30px와 정보 카드(`SessionPanel.tsx`), 사이드바 폭·숨김 저장(`SidebarGrip.tsx`), `shell.css`.
+- 통합 찾기(8.4): `QuickSwitch.tsx`, `quickItems.ts`, `App.tsx` `quickCommands`. 단축키와 같은 실행 함수를 쓴다.
+- 색 변수(8.2)의 1·4번: 역할 변수 추가, 라이트 대비 4.5:1 이상.
+- 설정·워크플로·옵시디언(8.6): 설정 3묶음과 바뀐 때만 보이는 저장 줄, 워크플로 목록+미리보기+복제, 편집기 "세부 설정" 접기, 보관함 경로 한 줄, 규칙 두 묶음.
+- 효과가 없던 설정: 스크롤백·GPU 가속·대기/완료 알림·컨텍스트 알림·절전 방지를 실제로 연결. 구현이 없는 항목은 화면에서 뺐다(저장 필드는 유지).
+- 검증: tsc 0, vitest 384, cargo lib 684(무시 12), lmuxctl 29, clippy 깨끗. Codex 47차 통과. 화면은 가짜 백엔드를 붙인 브라우저에서 960·1280·1600px, 다크·라이트·핑크로 일부 확인.
+- 실제 앱 확인: 식별자와 데이터 폴더를 따로 둔 시험용 빌드에서 cmd 세션 2개로 설정 저장, 터미널 크기 맞춤, 사이드바 폭, GPU 가속 끔·켬, 정보 카드, 홈·설정 뒤 화면 차단, 통합 찾기, 확인 대화상자 열림을 확인. 5번 돌려 1번은 폭 저장이, 1번은 터미널 그리기가 실패했다. 다시 돌리면 통과했고 원인은 확정하지 못했다(시험 중 실제 마우스 이동이나 창 최소화로 추정).
+- 남은 문제: Claude·Codex 세션, 분할 여러 칸, 라이트·핑크의 끌어 묶기는 실제 앱에서 확인하지 않음. `scripts/e2e`는 단추 이름만 맞추고 돌리지 않음(실행 중인 모든 Lmux를 닫는 방식이라 설치판이 떠 있으면 돌리면 안 된다).

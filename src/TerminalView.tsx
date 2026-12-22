@@ -75,7 +75,7 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
     const term = new Terminal({
       ...look,
       cursorBlink: true,
-      scrollback: 10_000,
+      scrollback: getTerminalPrefs().scrollbackLines,
       windowsPty: { backend: "conpty", buildNumber: osBuild },
       theme: terminalTheme(),
       minimumContrastRatio: terminalContrast(),
@@ -100,7 +100,7 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
       const next = terminalOptions(getTerminalPrefs());
       void loadFont(next).then(() => {
         if (disposed || mine !== applySeq) return;
-        Object.assign(term.options, next);
+        Object.assign(term.options, next, { scrollback: getTerminalPrefs().scrollbackLines });
         if (opened) refit(); // 칸 수가 바뀌면 onResize가 셸에 알린다
       });
     });
@@ -123,12 +123,15 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
       if (disposed) return;
       term.open(el);
       opened = true;
-      try {
-        const webgl = new WebglAddon();
-        webgl.onContextLoss(() => webgl.dispose());
-        term.loadAddon(webgl);
-      } catch (error) {
-        console.warn("WebGL을 쓸 수 없어 기본 렌더러를 씁니다", error);
+      // GPU 가속을 끄면 붙이지 않는다(새로 여는 터미널부터).
+      if (getTerminalPrefs().webgl) {
+        try {
+          const webgl = new WebglAddon();
+          webgl.onContextLoss(() => webgl.dispose());
+          term.loadAddon(webgl);
+        } catch (error) {
+          console.warn("WebGL을 쓸 수 없어 기본 렌더러를 씁니다", error);
+        }
       }
       fit.fit(); // 첫 크기는 끄는 중이어도 잰다
       // 아래 await 사이에 경계선을 놓아도 놓치지 않도록 먼저 연결한다.

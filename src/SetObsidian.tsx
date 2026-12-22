@@ -2,6 +2,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Lesson, type VaultEntry, type VaultInfo, type VaultNote } from "./api";
 import { linkTarget, renderNote } from "./obsidianMd";
+import "./homeTabs.css";
 
 const DOWNLOAD = "https://obsidian.md/download";
 
@@ -56,7 +57,8 @@ export default function SetObsidian({ onDirtyChange }: { onDirtyChange?: (dirty:
     <div className="set-obsidian">
       <h3>옵시디언</h3>
       {error && <div className="dialog-error" role="alert">{error}</div>}
-      <div className="home-card">
+      <details className="home-card ob-path" open={info && !info.root ? true : undefined}>
+        <summary title={info?.root ?? undefined}>보관함 {info?.root ?? "경로를 정해 주세요"}</summary>
         <div className="field">
           <label htmlFor="ob-path">보관함(Vault) 경로</label>
           <div className="ob-row">
@@ -64,11 +66,10 @@ export default function SetObsidian({ onDirtyChange }: { onDirtyChange?: (dirty:
             <button type="button" className="btn" onClick={() => void browse()}>찾아보기</button>
             <button type="button" className="btn primary" onClick={() => void check()}>경로 확인</button>
           </div>
-          <span className={`hint ${msg ? (msg.ok ? "done-text" : "warn") : "dim"}`} role="status">
-            {msg?.text ?? "보관함 폴더 경로를 입력하거나 찾아보기로 고르세요."}
-          </span>
+          <span className="hint dim">보관함 폴더 경로를 입력하거나 찾아보기로 고르세요.</span>
         </div>
-      </div>
+      </details>
+      <div className={`hint ${msg?.ok ? "done-text" : "warn"}`} role="status">{msg?.text}</div>
       {goRoot && (
         <div className="dialog-error" role="alertdialog" aria-label="보관함 변경 확인">
           저장하지 않은 변경이 있어요. 버리고 보관함을 바꿀까요?{" "}
@@ -242,19 +243,12 @@ function Rules() {
   }, []);
   useEffect(load, [load]);
   const act = (job: Promise<void>) => job.then(load, (e) => { setError(`${e} — 노트가 바뀌었을 수 있어 목록을 새로 불러왔어요. 내용을 다시 보고 확인하세요.`); load(); });
-  return (
-    <>
-      <p className="tip">
-        Obsidian <code>AI작업법/실수기록/</code>의 노트 한 개가 규칙 한 개예요. 여기서 <b>확인</b>한 규칙만 에이전트에게 전달돼요. 노트 내용을 고치면 확인이 풀려 다시 확인해야 해요.
-      </p>
-      {error && <div className="dialog-error" role="alert">{error}</div>}
-      {lessons?.length === 0 && <p className="dim">규칙 노트가 없어요(front matter에 "하지 말 것"이 있는 노트만 보여요).</p>}
-      {lessons?.map((l) => (
+  const card = (l: Lesson) => (
         <div className="home-card" key={l.id}>
           <div className="home-card-head">
             <b>{l.when || l.title}</b>
             <span className="wf-chip">{l.scope === "전체" ? "전체" : l.project}</span>
-            <span className={`wf-tag ${l.approved ? "old" : "new"}`}>{l.approved ? "확인됨" : l.status === "확인됨" ? "다시 확인 필요" : "초안"}</span>
+            <span className={`wf-tag ${l.approved ? "old" : "new"}`}>{l.approved ? "확인됨" : l.status === "확인됨" ? "다시 확인 필요" : l.status}</span>
             <span className="dim home-ago">재발 {l.recur}회</span>
           </div>
           <div>하지 말 것: {l.dont}</div>
@@ -267,7 +261,27 @@ function Rules() {
             )}
           </div>
         </div>
-      ))}
+  );
+  return (
+    <>
+      <p className="tip">
+        Obsidian <code>AI작업법/실수기록/</code>의 노트 한 개가 규칙 한 개예요. 여기서 <b>확인</b>한 규칙만 에이전트에게 전달돼요. 노트 내용을 고치면 확인이 풀려 다시 확인해야 해요.
+      </p>
+      {error && <div className="dialog-error" role="alert">{error}</div>}
+      {lessons?.length === 0 && <p className="dim">규칙 노트가 없어요(front matter에 "하지 말 것"이 있는 노트만 보여요).</p>}
+      {lessons &&
+        ([
+          ["확인이 필요해요", lessons.filter((l) => !l.approved && (l.status === "초안" || l.status === "확인됨"))],
+          ["에이전트에게 전달 중", lessons.filter((l) => l.approved)],
+          ["그 밖의 상태", lessons.filter((l) => !l.approved && l.status !== "초안" && l.status !== "확인됨")],
+        ] as const).map(([name, group]) =>
+          group.length === 0 ? null : (
+            <section key={name} aria-label={name}>
+              <h4>{name} {group.length}</h4>
+              {group.map(card)}
+            </section>
+          ),
+        )}
     </>
   );
 }

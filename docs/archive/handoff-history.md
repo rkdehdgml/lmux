@@ -171,3 +171,27 @@
 
 **알려진 한계**: 중계가 끊긴 WSL Claude는 대기 판단에 안 잡힘, 전환 예약은 메모리에만 있음, WSL 로그인 파일 권한(0600) 미확인, 라이트 테마 상태색 대비 미달. 지난 한계 목록은 `docs/archive/handoff-history.md`.
 
+## 지난 상태 (2026-12-22, 회사 PC)
+- 버전 **0.3.0**. 결정 D137~D146(`docs/decisions.md`), 기록 `docs/progress.md` 마지막 절들, 검토 `docs/reviews/workflow-r7.md`.
+- 워크플로 전달(D142): 첫 메시지 없이 뜨고 짧은 규칙을 시스템 지침으로, 단계는 `lmuxctl context`. 세션 단위(D143): 에이전트 단계 하나당 세션 하나(최대 8, 모두 한 묶음에 단계마다 한 칸, D145).
+- Codex 21~41차 반영, **41차 높음·중간 0 통과**. 시험: tsc 0, vitest 368, cargo lib 683, lmuxctl 29, clippy 깨끗.
+
+- 커밋: 2026-12-22 작업 전부를 origin/main에 푸시(사용자 지시, 노트북에서 이어서 작업).
+- 사용자가 미리보기에서 확인함: 입력 없이 1→2→3 전달, 5단계 5칸 표시, Esc 중단 뒤 상태 해제.
+- 아직 확인 못 함: 인계 표시(D146)를 받은 에이전트가 `context`를 먼저 부르는지, 홈 "다음 단계 보내기", 6~8칸. 인계 표시가 든 미리보기는 회사 PC에만 있으므로 노트북에서는 새로 빌드한다.
+
+**이어서 할 일(순서대로)**
+1. 위 "아직 확인 못 함" 세 가지를 미리보기에서 사용자 확인.
+2. 디자인 구현 **전에** 고칠 결함: `src/ChangesPanel.tsx:174,197`의 커밋·되돌리기가 확인 없이 실행됨. `window.confirm`을 `await` 없이 쓰는데, Tauri에서는 결과가 Promise라 늘 통과한다는 분석이다. 고치는 법은 `docs/design/orca-uiux-analysis.md` 2.1절·8.1절. **코드 읽기로 찾았고 앱에서 재현하지 않았다.** 고치기 전에는 변경 사항 창의 커밋·되돌리기를 조심한다.
+3. 디자인 개편(B안) 구현. 아래 결정을 따른다.
+4. 사용자 확인 통과 뒤 최종 설치 파일. 그다음 회사 PC의 빌드 캐시·미리보기·임시 스크립트 삭제(사용자 지시).
+
+**디자인 결정(2026-12-22 사용자)**
+- B안으로 확정. 기준은 `docs/design/orca-uiux-analysis.md` 8절과 `docs/mockups/Redesign-B.html`.
+- 상단 사용량은 Windows와 WSL을 따로 묶어 표시(8.3절).
+- 바꿔도 결과가 같은 설정 목록은 8.6절.
+- 분석 문서의 `파일:줄`은 코드가 바뀌어 어긋난 곳이 있다. 고칠 때는 이름으로 찾는다.
+
+**알려진 한계**: 시스템 지침도 강제가 아님, `codex -c`는 도움말에 Deprecated, Windows cmd·Git Bash 호출문 실제 미확인, 요청 대기 중 '진행 중' 표시, 지침서 파일 존재 확인 없음.
+
+**검토 방식**: 옆에 띄운 Codex 세션에 `lmuxctl send`로 `docs/reviews/workflow-brief-rN.md`를 읽게 하고(읽기 전용), 전송 전후 `src src-tauri/src docs/superpowers docs/mockups CLAUDE.md skills` 해시를 비교한다. 빌드·시험은 **한 번에 하나씩**(동시에 돌리면 conhost R6016 충돌). 서브 에이전트는 sonnet.

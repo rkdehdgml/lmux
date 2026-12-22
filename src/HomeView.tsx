@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import type { SessionRecord, StoredState, WorkflowRun } from "./api";
+import type { SessionRecord, StoredState, WfNode, WorkflowRun } from "./api";
 import { attentionItems } from "./AttentionList";
 import type { RunState, SessionHookState } from "./model";
 import SetObsidian from "./SetObsidian";
 import { HomeWorkflows } from "./HomeWorkflows";
 import { WorkflowGraph } from "./WorkflowGraph";
-import { agoText, combos, gst, nextStep } from "./workflow";
+import { agoText, combos, gst, nextStep, workflowTurns } from "./workflow";
 
 type Props = {
   state: StoredState;
@@ -22,6 +22,8 @@ type Props = {
   onDirtyChange?: (dirty: boolean) => void;
   /** 닫혀 있지만 저장하지 않은 글 때문에 남겨 둔 상태. */
   hidden?: boolean;
+  /** "확인 필요"에서 고른 Run: 진행 탭에서 그 카드를 보이고 테두리로 표시한다. */
+  focusRun?: { key: string; tick: number };
   /** 그 묶음·세션의 터미널로 간다. */
   onOpenTerminal: (run: WorkflowRun) => void;
 };
@@ -34,7 +36,7 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 /** 홈: 메뉴(진행·워크플로·옵시디언). '진행' 카드는 상태와, 사람이 누를 때만 다음 단계를 보내는 버튼을 보인다(자동 전송 없음). 1분마다 시각을 새로 그린다. */
-export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEnabled = true, onReload, onOpenTerminal, onDirtyChange, hidden = false }: Props) {
+export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEnabled = true, onReload, onOpenTerminal, onDirtyChange, hidden = false, focusRun }: Props) {
   const [now, setNow] = useState(() => Date.now());
   const [confirmKey, setConfirmKey] = useState<string>();
   const [removeError, setRemoveError] = useState("");
@@ -46,6 +48,20 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
   const [goTab, setGoTab] = useState<Tab>();
   const onObDirty = useCallback((d: boolean) => { setObDirty(d); onDirtyChange?.(d); }, [onDirtyChange]);
   const pickTab = (t: Tab) => (obDirty && t !== tab ? setGoTab(t) : setPicked(t));
+  const root = useRef<HTMLElement>(null);
+  const toShow = useRef<string>(undefined);
+  useEffect(() => {
+    if (!focusRun) return;
+    toShow.current = focusRun.key;
+    pickTab("run"); // 저장하지 않은 노트가 있으면 이동 확인부터 묻는다
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusRun]);
+  useEffect(() => {
+    // 진행 탭이 그려진 뒤에야 카드가 있다.
+    if (tab !== "run" || !toShow.current) return;
+    [...(root.current?.querySelectorAll<HTMLElement>("[data-run]") ?? [])].find((c) => c.dataset.run === toShow.current)?.scrollIntoView?.({ block: "nearest" });
+    toShow.current = undefined;
+  }, [focusRun, tab]);
   useEffect(() => {
     if (!obDirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -75,8 +91,10 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
   /** "다음 단계 보내기"·"확인 후 다음으로"의 결과 문구(카드별). */
   const [stepMsg, setStepMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [stepBusy, setStepBusy] = useState<string>();
-  const sendNext = async (run: WorkflowRun, live: string[] | null) => {
-    const ns = nextStep(run);
+  /** `userStep`이 있으면 "지금 단계"와 따로 확인할 수 있는 그 사용자 단계를 기록한다. */
+  const sendNext = async (run: WorkflowRun, live: string[] | null, userStep?: { no: number; node: WfNode }) => {
+    const next = nextStep(run);
+    const ns = next && userStep ? { ...next, ...userStep } : next;
     if (!ns || stepBusy) return;
     const say = (ok: boolean, text: string) => setStepMsg((m) => ({ ...m, [run.key]: { ok, text } }));
     setStepBusy(run.key);
@@ -108,7 +126,7 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
     }
   };
   return (
-    <section className="home-view" aria-label="홈" style={hidden ? { display: "none" } : undefined}>
+    <section ref={root} className="home-view" aria-label="홈" style={hidden ? { display: "none" } : undefined}>
       <h3>
         홈 {tab === "run" && <span className="dim">· 지금 진행 중인 일</span>}
       </h3>
@@ -125,7 +143,7 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
         <div className="dialog-error" role="alertdialog" aria-label="이탈 확인">
           저장하지 않은 변경이 있어요. 버리고 이동할까요?{" "}
           <button type="button" className="btn" onClick={() => { setPicked(goTab); setGoTab(undefined); }}>버리고 이동</button>{" "}
-          <button type="button" className="btn" onClick={() => setGoTab(undefined)}>계속 편집</button>
+          <button type="button" className="btn" onClick={() => { toShow.current = undefined; setGoTab(undefined); }}>계속 편집</button>
         </div>
       )}
       {tab === "wf" && <HomeWorkflows />}
@@ -137,7 +155,7 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
         const live = liveSessions(run);
         const st = gst(run, (live ?? []).some((id) => waiting.has(id)));
         return (
-          <div className="home-card" key={run.key} data-run={run.key}>
+          <div className={`home-card${focusRun?.key === run.key ? " hit" : ""}`} key={run.key} data-run={run.key}>
             <div className="home-card-head">
               <b>{w.name}</b>
               <span className="dim">
@@ -197,6 +215,15 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
                     <span className="dim">{multi && ns.session ? `세션 [${ns.session}]` : "세션"} 터미널에 요청을 입력하세요</span>
                   )}
                   {ns.missing.length > 0 && <span className="dim">먼저 끝나야 할 단계 {ns.missing.join(", ")}이(가) 아직이에요</span>}
+                  {workflowTurns([run]).filter((t) => t.nodeId && t.nodeId !== ns.node.id).map((t) => {
+                    const no = w.nodes.findIndex((n) => n.id === t.nodeId) + 1;
+                    const node = w.nodes[no - 1];
+                    return (
+                      <button key={node.id} className="btn" disabled={stepBusy === run.key} onClick={() => void sendNext(run, live, { no, node })}>
+                        {`${no}단계 '${node.title}' 확인 완료`}
+                      </button>
+                    );
+                  })}
                   {msg && <span className={msg.ok ? "dim" : "warn"} role="status">{msg.text}</span>}
                 </div>
               );

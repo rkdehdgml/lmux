@@ -7,6 +7,8 @@ function Icon({ d }: { d: string }) {
 }
 
 export const PlusIcon = () => <Icon d="M12 5v14M5 12h14" />;
+export const SearchIcon = () => <Icon d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4 4" />;
+export const MenuIcon = () => <Icon d="M4 6h16M4 12h16M4 18h16" />;
 export const PencilIcon = () => <Icon d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4" />;
 export const CloseIcon = () => <Icon d="M6 6l12 12M18 6L6 18" />;
 export const FolderIcon = () => (

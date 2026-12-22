@@ -6,6 +6,7 @@
   "permissions": [
     "core:default",
     "dialog:allow-open",
+    "dialog:allow-message",
     "allow-app-state",
     "allow-shells-list",
     "allow-agent-options",

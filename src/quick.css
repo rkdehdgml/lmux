@@ -1,0 +1,4 @@
+/* Ctrl+K 통합 찾기의 구역 제목·단축키. 창 자체의 모양은 styles.css의 .quick-switch */
+.quick-switch-section { margin: 8px 0 2px; padding: 0 12px; font-size: 12px; font-weight: 600; color: var(--dim) }
+.quick-switch-item kbd { flex: none; font-family: var(--mono); font-size: 11px; color: var(--muted); border: 1px solid var(--control); border-radius: 5px; padding: 1px 6px }
+.quick-switch-item.active kbd { border-color: var(--dim) }

@@ -1,4 +1,3 @@
-import { useState } from "react";
 import type { SessionRecord } from "./api";
 import { exitCode, type RunState, type SessionHookState } from "./model";
 
@@ -30,39 +29,4 @@ export function attentionItems(
     }
   }
   return [...waiting, ...exited, ...stalled];
-}
-
-type Props = {
-  sessions: SessionRecord[];
-  runs: Record<string, RunState>;
-  hooks: Record<string, SessionHookState>;
-  /** 멈춤으로 표시된 세션 → 그 실행 번호. */
-  stalls: Record<string, number>;
-  onOpen: (session: SessionRecord) => void;
-};
-
-/** 사이드바 맨 위 "확인 필요" 목록. 접힌 프로젝트·묶음·숨긴 세션도 모두 모은다. 비었으면 그리지 않는다. */
-export function AttentionList({ sessions, runs, hooks, stalls, onOpen }: Props) {
-  const [open, setOpen] = useState(true);
-  const items = attentionItems(sessions, runs, hooks, stalls);
-  if (items.length === 0) return null;
-  return (
-    <section className="attention" aria-label="확인 필요">
-      <button className="attention-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span>확인 필요</span>
-        <span className="attention-count">{items.length}</span>
-      </button>
-      {open && (
-        <div className="attention-items">
-          {items.map((item) => (
-            <button key={item.session.id} className={`attention-item ${item.kind}`} onClick={() => onOpen(item.session)}>
-              <span className={`dot ${item.kind === "exited" ? "failed" : item.kind}`} />
-              <span className="attention-name">{item.session.name}</span>
-              <span className="attention-why">{item.text}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </section>
-  );
 }

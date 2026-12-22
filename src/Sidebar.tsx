@@ -1,6 +1,5 @@
 import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import type { ClaudeSwitchInfo, Project, SessionGroup, SessionRecord, Shell, StoredState, WorkflowRun } from "./api";
-import { AttentionList, attentionItems } from "./AttentionList";
 import { chipLabel } from "./workflow";
 import { Dialog } from "./Dialog";
 import { FULL_MESSAGE, type Hit } from "./groups";
@@ -22,8 +21,6 @@ type Props = {
   state: StoredState;
   runs: Record<string, RunState>;
   hooks: Record<string, SessionHookState>;
-  /** 멈춤으로 표시된 세션 → 그 실행 번호(`session-stalled`). */
-  stalls?: Record<string, number>;
   shells: Shell[];
   /** 초점 패널의 세션. */
   selected?: string;
@@ -66,8 +63,6 @@ type Props = {
   /** 홈 화면을 연다. 없으면 홈 항목을 그리지 않는다. */
   onHome?: () => void;
   homeActive?: boolean;
-  /** 세션 찾기 창(Ctrl+K)을 연다. 없으면 찾기 단추를 그리지 않는다. */
-  onQuickSwitch?: () => void;
 };
 
 /** 상태 칩으로 거를 수 있는 훅 상태. */
@@ -483,16 +478,6 @@ export function Sidebar(props: Props) {
       {props.onHome && (
         <button className={`side-home${props.homeActive ? " on" : ""}`} aria-pressed={!!props.homeActive} onClick={props.onHome}>
           <span>⌂ 홈</span>
-          {(() => {
-            const n = attentionItems(state.sessions, runs, hooks, props.stalls ?? {}).length;
-            return n > 0 && <span className="wf-chip wait side-count">확인 필요 {n}</span>;
-          })()}
-        </button>
-      )}
-      {props.onQuickSwitch && (
-        <button className="side-search" aria-label="세션 찾기" onClick={props.onQuickSwitch}>
-          <span>세션 찾기</span>
-          <kbd>Ctrl K</kbd>
         </button>
       )}
       <div className="side-chips" role="group" aria-label="상태 필터">
@@ -514,7 +499,6 @@ export function Sidebar(props: Props) {
           );
         })}
       </div>
-      <AttentionList sessions={state.sessions} runs={runs} hooks={hooks} stalls={props.stalls ?? {}} onOpen={open} />
       {(() => {
         const list = pinned.map((id) => state.sessions.find((s) => s.id === id)).filter((s): s is SessionRecord => !!s && matches(s));
         return (

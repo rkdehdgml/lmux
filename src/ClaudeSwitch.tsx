@@ -293,7 +293,7 @@ export function AccountSwitch({ kind, onNotice }: { kind: SwitchKind; onNotice: 
             >
               지금 바로 전환
             </button>
-            <button className="btn" onClick={() => setAsking(null)}>
+            <button className="btn" data-esc-cancel onClick={() => setAsking(null)}>
               취소
             </button>
           </div>

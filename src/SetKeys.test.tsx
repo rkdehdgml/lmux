@@ -20,7 +20,7 @@ test("검색은 설명과 키로 거른다", () => {
   expect(screen.getByText("오른쪽으로 분할")).toBeTruthy();
   expect(screen.queryByText("새 세션")).toBeNull();
   fireEvent.change(search, { target: { value: "ctrl+k" } });
-  expect(screen.getByText("세션 찾아 열기")).toBeTruthy();
+  expect(screen.getByText("세션 · 명령 찾기")).toBeTruthy();
   expect(screen.queryByText("/compact 보내기")).toBeNull(); // Ctrl+Shift+K는 "ctrl+k"가 아니다
   fireEvent.change(search, { target: { value: "없는것" } });
   expect(screen.getByText("맞는 단축키가 없어요")).toBeTruthy();

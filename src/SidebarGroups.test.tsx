@@ -111,16 +111,6 @@ test("필터 중에도 묶음 멤버 번호는 원래 순서를 지키고, 이�
   expect(screen.getByRole("button", { name: /^완료 1$/ }).getAttribute("aria-pressed")).toBe("true");
 });
 
-test("세션 찾기 단추는 onQuickSwitch를 부르고, 없으면 그리지 않는다", () => {
-  const onQuickSwitch = vi.fn();
-  show({ onQuickSwitch });
-  fireEvent.click(screen.getByRole("button", { name: "세션 찾기" }));
-  expect(onQuickSwitch).toHaveBeenCalledTimes(1);
-  cleanup();
-  show();
-  expect(screen.queryByRole("button", { name: "세션 찾기" })).toBeNull();
-});
-
 test("끌어놓기 대상 표식이 있다(세션 줄, 묶음 안 줄, 묶음 카드, 빈 영역)", () => {
   const { container } = show();
   expect(container.querySelector('[data-sess="s2"]')).not.toBeNull();

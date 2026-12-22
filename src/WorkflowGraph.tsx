@@ -5,12 +5,12 @@ const MARK = { done: "✓", run: "●", ask: "?" } as const;
 const SUB = { done: " · 완료", run: " · 진행 중", ask: " · 확인 대기" } as const;
 
 /** 홈의 가로 진행 그래프(SVG). 분기는 갈라짐, 합류는 모임, 되돌림은 점선. */
-export function WorkflowGraph({ run }: { run: WorkflowRun }) {
+export function WorkflowGraph({ run, label }: { run: Pick<WorkflowRun, "workflow" | "nodeState">; label?: string }) {
   const w = run.workflow;
   const L = graphLayout(w);
   const fwd = w.edges.filter((e) => !e.loop);
   return (
-    <svg className="wf-graph" viewBox={`0 0 ${L.width} ${L.height}`} width={L.width} role="img" aria-label={`${w.name} 진행 그래프`}>
+    <svg className="wf-graph" viewBox={`0 0 ${L.width} ${L.height}`} width={L.width} role="img" aria-label={label ?? `${w.name} 진행 그래프`}>
       {fwd.map((e, i) => {
         const A = L.pos[e.from], B = L.pos[e.to];
         if (!A || !B) return null;
@@ -31,7 +31,7 @@ export function WorkflowGraph({ run }: { run: WorkflowRun }) {
       {w.nodes.map((n, i) => {
         const [x, y] = L.pos[n.id];
         const st = run.nodeState[n.id] ?? "";
-        const bad = !!st && isBad(w, run, n.id);
+        const bad = !!st && isBad(w, run as WorkflowRun, n.id);
         return (
           <g key={n.id} data-node={n.id} data-state={st}>
             <rect className={`wf-gn ${st} ${bad ? "bad" : ""}`} x={x} y={y} width={G.NW} height={G.NH} rx={9} />

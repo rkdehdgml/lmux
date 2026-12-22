@@ -32,7 +32,7 @@ function setup(save: (w: Workflow) => unknown = (w) => [w]) {
   render(<HomeWorkflows />);
 }
 async function openEdit() {
-  fireEvent.click(await screen.findByText("검증 흐름"));
+  fireEvent.click(await screen.findByRole("button", { name: "수정" }));
   await screen.findByTestId("plan");
 }
 
@@ -102,14 +102,13 @@ test("＋ 추가는 새 워크플로 모달을 열고 저장하면 목록에 보
 });
 
 test("수정 모달에서 삭제하면 목록에서 사라진다", async () => {
-  setup();
   invoke.mockImplementation((cmd: string) => {
     if (cmd === "workflow_list") return Promise.resolve([saved]);
     if (cmd === "workflow_delete") return Promise.resolve([]);
     return Promise.resolve([]);
   });
   render(<HomeWorkflows />);
-  fireEvent.click(await screen.findByText("검증 흐름", { selector: "b" }));
+  fireEvent.click(await screen.findByRole("button", { name: "수정" }));
   fireEvent.click(await screen.findByText("이 워크플로 삭제"));
   fireEvent.click(await screen.findByRole("button", { name: "삭제" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("workflow_delete", { id: "w1" }));
@@ -124,7 +123,7 @@ test("모델·계정 select와 스킬 체크 목록: 옵션 렌더, 직접 입�
     return Promise.resolve([]);
   });
   render(<HomeWorkflows />);
-  fireEvent.click(await screen.findByText("검증 흐름"));
+  fireEvent.click(await screen.findByRole("button", { name: "수정" }));
   fireEvent.click(await screen.findByTestId("node-a"));
   expect(await screen.findByText(/일부 스킬을 읽지 못했어요/)).toBeTruthy();
   expect(invoke).toHaveBeenCalledWith("agent_options", { env: "WSL" });
@@ -150,7 +149,7 @@ test("agent_options가 실패해도 편집은 되고 이유가 보인다", async
     return Promise.resolve([]);
   });
   render(<HomeWorkflows />);
-  fireEvent.click(await screen.findByText("검증 흐름"));
+  fireEvent.click(await screen.findByRole("button", { name: "수정" }));
   fireEvent.click(await screen.findByTestId("node-a"));
   expect((await screen.findByTestId("opt-status")).textContent).toContain("명령 없음");
 });
@@ -299,4 +298,33 @@ test("사용자 확인 노드는 지시문 칸이 '사용자에게 물을 내용
   const box = screen.getByLabelText("사용자에게 물을 내용") as HTMLTextAreaElement;
   expect(box.placeholder).toContain("이 결과로 진행할까요?");
   expect(screen.queryByLabelText("지시문")).toBeNull();
+});
+
+test("미리보기의 복제는 새 이름·새 id로 편집기를 열고, 삭제는 확인 뒤 지운다", async () => {
+  const save = vi.fn((w: Workflow) => [saved, w]);
+  setup(save);
+  expect(await screen.findByLabelText("검증 흐름 흐름 미리보기")).toBeTruthy();
+  fireEvent.click(screen.getByText("복제"));
+  fireEvent.click(screen.getByText("저장"));
+  await waitFor(() => expect(save).toHaveBeenCalled());
+  expect(save.mock.calls[0][0].name).toBe("검증 흐름 (2)");
+  expect(save.mock.calls[0][0].id).not.toBe("w1");
+  fireEvent.click(await screen.findByLabelText("검증 흐름 (2) 삭제"));
+  fireEvent.click(screen.getByRole("button", { name: "삭제" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("workflow_delete", expect.anything()));
+});
+
+test("고친 내용이 있으면 닫기 전에 묻고, 고친 것이 없으면 바로 닫는다", async () => {
+  setup();
+  await openEdit();
+  fireEvent.click(screen.getByRole("button", { name: "닫기" }));
+  expect(screen.queryByTestId("plan")).toBeNull();
+  await openEdit();
+  fireEvent.click(screen.getByTestId("node-b"));
+  fireEvent.change(screen.getByLabelText("이름"), { target: { value: "바꿈" } });
+  fireEvent.click(screen.getByRole("button", { name: "닫기" }));
+  expect(screen.getByTestId("plan")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "버리고 닫기" }));
+  await waitFor(() => expect(screen.queryByTestId("plan")).toBeNull());
+  expect(invoke).not.toHaveBeenCalledWith("workflow_save", expect.anything());
 });

@@ -16,7 +16,6 @@ export default function SetAbout() {
           <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 3 }}>
             가벼운 AI 에이전트 멀티플렉서 · <span className="mono">v{__APP_VERSION__}</span>
           </div>
-          <div style={{ fontSize: 12.5, color: "var(--done)", marginTop: 6 }}>✓ 최신 버전이에요 · 방금 확인</div>
         </div>
         <button disabled className="btn" title="다음 버전에서 추가돼요">업데이트 확인</button>
       </div>
@@ -74,28 +73,6 @@ export default function SetAbout() {
         </div>
       </section>
 
-      {/* 진단 */}
-      <section>
-        <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>진단</h3>
-        <div className="settings-card">
-          <div className="settings-item">
-            <span style={{ flex: 1 }}>
-              익명 사용 통계 보내기
-              <br />
-              <span style={{ fontSize: 12, color: "var(--dim)" }}>기본은 꺼짐이에요. 켜도 경로, 파일, 터미널 내용은 보내지 않아요</span>
-            </span>
-            <button className="settings-sw" role="switch" aria-checked={false} aria-label="익명 통계"><span /></button>
-          </div>
-          <div className="settings-item">
-            <span style={{ flex: 1 }}>
-              진단 로그 내보내기
-              <br />
-              <span style={{ fontSize: 12, color: "var(--dim)" }}>이슈에 첨부할 수 있게 경로와 토큰을 가린 로그를 만들어요</span>
-            </span>
-            <button className="btn">내보내기</button>
-          </div>
-        </div>
-      </section>
     </div>
   );
 }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { describe, test, it, expect, afterEach, vi } from "vitest";
-import AccountsPanel, { UsageCluster, formatTokens, windowTotal, rateBar, resetText, resetLeft, resetAtText, ageText } from "./AccountsPanel";
+import AccountsPanel, { formatTokens, windowTotal, rateBar, resetText, resetLeft, resetAtText, ageText } from "./AccountsPanel";
 import type { AccountSummary } from "./api";
 
 describe("formatTokens", () => {
@@ -136,59 +136,6 @@ describe("resetAtText", () => {
   });
 });
 
-describe("UsageCluster", () => {
-  afterEach(() => cleanup());
-  const soon = Date.now() / 1000;
-  const claude = (name: string, email: string | null) =>
-    makeUsage({
-      name,
-      email,
-      rateLimits: {
-        fiveHour: { usedPercentage: 2, resetsAt: soon + 4 * 3600 + 35 * 60 + 30 },
-        sevenDay: { usedPercentage: 25, resetsAt: soon + 4 * 86400 + 20 * 3600 + 30 },
-        updatedMs: Date.now(),
-      },
-    });
-
-  test("계정마다 이름·이메일·5시간/주간 사용량·남은 시간을 모두 보인다", () => {
-    const codex = makeUsage({
-      name: "Codex",
-      kind: "codex",
-      email: "c@x.com",
-      rateLimits: { fiveHour: null, sevenDay: { usedPercentage: 2, resetsAt: soon + 6 * 86400 + 21 * 3600 + 30 }, updatedMs: Date.now() },
-    });
-    render(
-      <UsageCluster
-        usages={[claude("기본 계정", "a@x.com"), claude("WSL:Ubuntu/user", "b@x.com"), codex]}
-        tickSecs={21}
-        onOpen={() => {}}
-      />,
-    );
-    for (const s of ["a@x.com", "b@x.com", "c@x.com"]) {
-      expect(screen.getByText(s)).toBeTruthy();
-    }
-    expect(screen.getAllByText("Claude").length).toBe(2);
-    expect(screen.getByText("Codex")).toBeTruthy();
-    expect(screen.getAllByText("4시간 35분").length).toBe(2);
-    expect(screen.getAllByText("4일 20시간").length).toBe(2);
-    expect(screen.getAllByText("6일 21시간").length).toBe(1);
-    expect(screen.getAllByText("5h").length).toBe(2); // Codex는 주간만 준다
-    expect(screen.getAllByText("7d").length).toBe(3);
-  });
-
-  test("한도를 받은 적 없는 계정은 이메일과 함께 —로 보인다", () => {
-    render(
-      <UsageCluster
-        usages={[claude("기본 계정", "a@x.com"), makeUsage({ name: "WSL", email: null, rateLimits: null })]}
-        tickSecs={5}
-        onOpen={() => {}}
-      />,
-    );
-    expect(screen.getByText("a@x.com")).toBeTruthy();
-    expect(screen.getByText("—")).toBeTruthy();
-  });
-});
-
 describe("AccountsPanel Codex", () => {
   afterEach(() => cleanup());
   const noop = () => {};
@@ -208,21 +155,6 @@ describe("AccountsPanel Codex", () => {
     render(<AccountsPanel usages={[codex]} tickSecs={5} onClose={noop} onRefresh={noop} />);
     expect(screen.queryByText("5시간 사용량")).toBeNull();
     expect(screen.getByText("주간 사용량")).not.toBeNull();
-  });
-});
-
-describe("LiveUsageCluster", () => {
-  it("카운트다운을 스스로 센다(부모를 다시 그리지 않아도 줄어든다)", async () => {
-    vi.useFakeTimers();
-    const { LiveUsageCluster } = await import("./AccountsPanel");
-    const { act } = await import("@testing-library/react");
-    const { container } = render(<LiveUsageCluster usages={[]} tickAt={Date.now()} onOpen={() => {}} />);
-    expect(container.textContent).toContain("30초");
-    act(() => {
-      vi.advanceTimersByTime(5000);
-    });
-    expect(container.textContent).toContain("25초");
-    vi.useRealTimers();
   });
 });
 
@@ -276,4 +208,11 @@ describe("usagesFor", () => {
     expect(names(usagesFor(all, [{ shell: "powershell" }]))).toEqual(["w:windows", "b:windows"]);
     expect(names(usagesFor(all, [{ shell: "powershell" }, { shell: "wsl:Ubuntu" }]))).toEqual(["w:windows", "l:wsl", "b:windows+wsl"]);
   });
+});
+
+test("계정 창은 Esc로 닫힌다", () => {
+  const onClose = vi.fn();
+  render(<AccountsPanel usages={[]} tickSecs={0} tickAt={0} onClose={onClose} onRefresh={async () => {}} />);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

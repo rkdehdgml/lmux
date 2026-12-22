@@ -9,8 +9,6 @@ type Props = {
 const ROWS: { label: string; pc: keyof AppSettings; phone?: null; sound?: null }[] = [
   { label: "에이전트가 입력이나 승인을 기다릴 때", pc: "notifyWaiting" },
   { label: "작업이 끝났을 때", pc: "notifyDone" },
-  { label: "오류로 멈췄을 때", pc: "notifyError" },
-  { label: "두 세션이 같은 파일을 고쳤을 때", pc: "notifyConflict" },
 ];
 
 export default function SetNotify({ settings, onChange }: Props) {
@@ -25,7 +23,6 @@ export default function SetNotify({ settings, onChange }: Props) {
             어떤 일이 생겼을 때 어디로 알려드릴지 정해요.
           </p>
         </div>
-        <button className="btn">테스트 알림 보내기</button>
       </div>
 
       <section style={{ marginBottom: 22 }}>

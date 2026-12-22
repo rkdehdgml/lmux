@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type ChangedFile, type ChangeSummary, type GitWorktreeInfo, type Project, type SessionRecord } from "./api";
+import useEsc from "./useEsc";
 
 type Props = {
   project: Project;
@@ -18,9 +19,9 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 function KindBadge({ kind }: { kind: "svn" | "git" | "folder" }) {
-  const color = kind === "svn" ? "#2A2140" : "#1A2F20";
+  const color = `color-mix(in srgb, var(--${kind === "svn" ? "svn" : "git"}-text) 18%, transparent)`;
   const text = kind === "svn" ? "SVN" : "Git";
-  const textColor = kind === "svn" ? "#C3A8FF" : "#4CC79A";
+  const textColor = `var(--${kind === "svn" ? "svn" : "git"}-text)`;
   if (kind === "folder") return null;
   return (
     <span style={{ background: color, color: textColor, fontSize: "10.5px", fontWeight: 600, borderRadius: 5, padding: "1px 6px", lineHeight: "16px" }}>
@@ -35,13 +36,13 @@ function SessionBadge({ sessionIds, sessions }: { sessionIds: string[]; sessions
     const name = sessions.find(s => s.id === sessionIds[0])?.name ?? sessionIds[0];
     const short = name.length > 6 ? name.slice(0, 6) + "…" : name;
     return (
-      <span style={{ background: "#1C2130", color: "#8DBAFF", fontSize: "10.5px", borderRadius: 5, padding: "1px 6px", lineHeight: "16px", fontFamily: "inherit" }}>
+      <span style={{ background: "var(--selected)", color: "var(--working)", fontSize: "10.5px", borderRadius: 5, padding: "1px 6px", lineHeight: "16px", fontFamily: "inherit" }}>
         {short}
       </span>
     );
   }
   return (
-    <span style={{ background: "#3A2C0C", color: "#F2B54A", fontSize: "10.5px", borderRadius: 5, padding: "1px 6px", lineHeight: "16px", fontFamily: "inherit" }}>
+    <span style={{ background: "var(--warn-bg)", color: "var(--warn-text)", fontSize: "10.5px", borderRadius: 5, padding: "1px 6px", lineHeight: "16px", fontFamily: "inherit" }}>
       {sessionIds.length}개 세션
     </span>
   );
@@ -72,7 +73,7 @@ function FileLine({
       <input
         type="checkbox"
         checked={checked}
-        style={{ accentColor: "#6EA8FF" }}
+        style={{ accentColor: "var(--accent)" }}
         onChange={e => { e.stopPropagation(); onCheck(e.target.checked); }}
         onClick={e => e.stopPropagation()}
         aria-label={`${file.relPath} 커밋에 포함`}
@@ -111,6 +112,16 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
   rootRef.current = root;
   // diff는 폴더를 왕복하거나 파일을 연달아 눌러도 가장 마지막 요청의 응답만 보여 준다.
   const diffSeq = useRef(0);
+
+  // 확인창이 비동기라 단추를 연달아 누를 수 있다. 잠금은 ref로 하고 busy는 화면 표시용이다.
+  const busyRef = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const closingRef = useRef(false);
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -167,12 +178,16 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
   }, []);
 
   const handleCommit = useCallback(async () => {
-    if (loading || !summary) return;
+    if (busyRef.current || loading || !summary) return;
     if (!commitMsg.trim()) { showToast("커밋 메시지를 입력해 주세요."); return; }
     const files = [...checkedFiles];
     if (files.length === 0) { showToast("커밋할 파일을 선택해 주세요."); return; }
-    if (!window.confirm(`${files.length}개 파일을 커밋할까요?`)) return;
+    busyRef.current = true;
+    setBusy(true);
     try {
+      // Tauri dialog 플러그인의 confirm은 Promise를 돌려준다.
+      const ok = await window.confirm(`${files.length}개 파일을 커밋할까요?`);
+      if (ok !== true || !aliveRef.current || rootRef.current !== project.path) return;
       if (project.kind === "svn") {
         await api.svnCommit(project.path, files, commitMsg);
       } else {
@@ -187,15 +202,21 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
       load();
     } catch (e) {
       showToast(String(e));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
   }, [project, checkedFiles, commitMsg, loading, summary, load, showToast]);
 
   const handleRevert = useCallback(async () => {
-    if (project.kind !== "svn") return;
+    if (busyRef.current || project.kind !== "svn") return;
     const files = [...checkedFiles];
     if (files.length === 0) { showToast("되돌릴 파일을 선택해 주세요."); return; }
-    if (!window.confirm(`${files.length}개 파일을 되돌릴까요?`)) return;
+    busyRef.current = true;
+    setBusy(true);
     try {
+      const ok = await window.confirm(`${files.length}개 파일을 되돌릴까요?`);
+      if (ok !== true || !aliveRef.current || rootRef.current !== project.path) return;
       await api.svnRevert(project.path, files);
       if (rootRef.current !== project.path) {
         showToast("다른 폴더로 바꾼 사이 이전 폴더의 되돌리기가 끝났어요.");
@@ -205,6 +226,9 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
       load();
     } catch (e) {
       showToast(String(e));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
   }, [project, checkedFiles, load, showToast]);
 
@@ -221,6 +245,21 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
       showToast(String(e));
     }
   }, [project, load, showToast]);
+
+  // 작성한 커밋 메시지가 있으면 닫기 전에 확인한다.
+  const close = async () => {
+    if (closingRef.current) return;
+    if (!commitMsg.trim()) return onClose();
+    closingRef.current = true;
+    try {
+      if ((await window.confirm("작성한 커밋 메시지가 사라져요. 닫을까요?")) === true) onClose();
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      closingRef.current = false;
+    }
+  };
+  useEsc(() => void close());
 
   const visibleFiles = summary?.files.filter(f =>
     filter === "all" || f.sessionIds.includes(filter)
@@ -241,7 +280,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
   ).map(id => sessions.find(s => s.id === id)).filter(Boolean) as SessionRecord[];
 
   return (
-    <div className="changes-overlay" role="dialog" aria-labelledby="mg-title">
+    <div className="changes-overlay" data-overlay role="dialog" aria-labelledby="mg-title">
       <div className="changes-panel">
         {/* Header */}
         <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "20px 24px", flexWrap: "wrap" }}>
@@ -312,7 +351,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
             </div>
           )}
 
-          <button className="btn" style={{ background: "transparent", padding: 6 }} onClick={onClose} aria-label="닫기">
+          <button className="btn" style={{ background: "transparent", padding: 6 }} onClick={() => void close()} aria-label="닫기">
             <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M6 6l12 12M18 6L6 18" />
             </svg>
@@ -389,10 +428,10 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
             {project.kind === "svn" && (
               <>
                 <button className="btn" onClick={handleUpdate}>업데이트 (svn update)</button>
-                <button className="btn" onClick={handleRevert}>되돌리기 (svn revert)</button>
+                <button className="btn" disabled={busy} onClick={handleRevert}>되돌리기 (svn revert)</button>
               </>
             )}
-            <button className="btn primary" disabled={loading || !summary} onClick={handleCommit}>
+            <button className="btn primary" disabled={busy || loading || !summary} onClick={handleCommit}>
               {project.kind === "svn" ? `파일 ${checkedCount}개 SVN 커밋` : `파일 ${checkedCount}개 Git 커밋`}
             </button>
           </div>

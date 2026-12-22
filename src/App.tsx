@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   type AccountSummary,
@@ -12,15 +12,15 @@ import {
   type StoredState,
   type WorkflowRun,
 } from "./api";
-import { LiveAccountsPanel, LiveUsageCluster, usagesFor } from "./AccountsPanel";
+import { LiveAccountsPanel, usagesFor } from "./AccountsPanel";
 import ClaudeSwitch from "./ClaudeSwitch";
 import CodexSwitch from "./CodexSwitch";
 import ChangesPanel from "./ChangesPanel";
-import SettingsPanel, { type Tab as SettingsTab } from "./SettingsPanel";
+import SettingsPanel, { SETTINGS_TABS, type Tab as SettingsTab } from "./SettingsPanel";
 import { Dialog } from "./Dialog";
 import SkillPrompt from "./SkillPrompt";
-import { GearIcon, Logo, PhoneIcon } from "./icons";
-import { appShortcut, focusOf, nextIn, shortcutCovered } from "./keys";
+import { GearIcon, Logo, MenuIcon, PhoneIcon, SearchIcon } from "./icons";
+import { type AppShortcut, appShortcut, focusOf, HOME_BLOCKED, nextIn, shortcutCovered } from "./keys";
 import { LayoutBar, LayoutDialog } from "./LayoutBar";
 import { describeDrop, dropOnto, groupOf, runMembers, type Hit } from "./groups";
 import {
@@ -50,7 +50,12 @@ import { PaneGrid } from "./PaneGrid";
 import QuickSwitch, { sidebarOrder } from "./QuickSwitch";
 import { SessionPanel } from "./SessionPanel";
 import { Sidebar, shellName } from "./Sidebar";
-import type { SessionStalled } from "./AttentionList";
+import { attentionItems, type SessionStalled } from "./AttentionList";
+import { NeedList } from "./NeedList";
+import type { QuickCommand } from "./quickItems";
+import { loadSideWidth, SidebarGrip } from "./SidebarGrip";
+import { UsageBar } from "./UsageBar";
+import { workflowTurns } from "./workflow";
 import { coalesced, latestOnly } from "./serial";
 import { applyTheme } from "./theme";
 import { setTerminalPrefs } from "./terminalPrefs";
@@ -69,7 +74,8 @@ type Modal =
   | { type: "accounts" }
   | { type: "changes"; project: Project }
   | { type: "settings"; tab?: SettingsTab }
-  | { type: "quick" };
+  | { type: "quick" }
+  | { type: "need" };
 
 /** 패널을 나눠도 두 쪽이 쓸 만한 크기인지. 아니면 안내를 띄운다. */
 function fits(index: number, dir: "row" | "col"): boolean {
@@ -119,7 +125,24 @@ export default function App() {
     const mine = ++runsSeq.current;
     api.runList().then((l) => mine === runsSeq.current && Array.isArray(l) && setWfRuns(l), () => {});
   }, []);
-  const [sidebarHidden, setSidebarHidden] = useState(false); // Ctrl+B. 저장하지 않는다.
+  const [homeFocus, setHomeFocus] = useState<{ key: string; tick: number }>(); // "확인 필요"에서 고른 Run
+  const [sidebarHidden, setSidebarHidden] = useState(() => {
+    try {
+      return localStorage.getItem("lmux.sidebarHidden") === "1";
+    } catch {
+      return false;
+    }
+  }); // Ctrl+B
+  useEffect(() => {
+    try {
+      localStorage.setItem("lmux.sidebarHidden", sidebarHidden ? "1" : "0");
+    } catch {
+      // 저장 못 해도 이번 실행에서는 그대로 쓴다
+    }
+  }, [sidebarHidden]);
+  const [sideWidth, setSideWidth] = useState(loadSideWidth);
+  /** 단축키와 통합 찾기가 함께 쓰는 실행 함수(최신 화면 상태로 매번 바뀐다). */
+  const execRef = useRef<(shortcut: AppShortcut) => void>(() => {});
   const [switchInfos, setSwitchInfos] = useState<ClaudeSwitchInfo[]>([]);
   useEffect(() => {
     // 응답이 뒤바뀌어 도착해도 가장 나중에 요청한 것만 반영한다.
@@ -447,38 +470,15 @@ export default function App() {
 
   // 터미널보다 먼저 받아, 앱 단축키는 셸에 보내지 않는다. 판정은 설정 화면의 표와 같은 `appShortcut`이다.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // 터미널과 겹치는 키(표의 terminalFirst)는 터미널에 포커스가 있으면 터미널로 보낸다.
-      const shortcut = appShortcut(e, focusOf(document.activeElement));
-      // 저장한 배치를 읽기 전에는 바꾸지 않는다.
-      if (!shortcut || !state) return;
-      if (shortcutCovered(shortcut.type, homeOpen)) {
-        // 덮인 터미널에 초점이 남아 있어도 승인 키가 그대로 흘러가지 않게 한다.
-        if (shortcut.type === "approve") {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-        return;
-      }
-      const focusedId = leaves(view.tree)[view.focus] ?? undefined;
-      // 실행 중인 세션의 지금 실행 훅 상태만 본다(이전 실행·끝난 세션의 승인 대기는 무효).
-      const liveOf = (id: string | undefined) =>
-        id && hooks[id] && sessionStatus(runs[id]) === "running" && hooks[id].run === runs[id]?.started?.run
-          ? hooks[id].live
-          : undefined;
-      // Lmux가 답할 수 있는 승인 대기(요청 식별자가 있음)가 아니면 Alt+1~3은 터미널로 보낸다.
-      if (shortcut.type === "approve") {
-        const live = liveOf(focusedId);
-        if (live?.type !== "waiting" || !live.request) return;
-      }
-      // Claude 세션이 아니면 Ctrl+Shift+K도 터미널로 보낸다.
-      if (shortcut.type === "compact" && state.sessions.find((s) => s.id === focusedId)?.agent !== "claude") return;
-      // 없는 패널 번호는 셸이 쓰도록 터미널로 보낸다.
-      const count = leaves(view.tree).length;
-      if ((shortcut.type === "focus" || shortcut.type === "swap") && shortcut.index >= count) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.repeat) return;
+    if (!state) return; // 저장한 배치를 읽기 전에는 바꾸지 않는다
+    const focusedId = leaves(view.tree)[view.focus] ?? undefined;
+    // 실행 중인 세션의 지금 실행 훅 상태만 본다(이전 실행·끝난 세션의 승인 대기는 무효).
+    const liveOf = (id: string | undefined) =>
+      id && hooks[id] && sessionStatus(runs[id]) === "running" && hooks[id].run === runs[id]?.started?.run
+        ? hooks[id].live
+        : undefined;
+    const count = leaves(view.tree).length;
+    const exec = (shortcut: AppShortcut) => {
       const session = state.sessions.find((s) => s.id === focusedId);
       const order = () => sidebarOrder(state).map((s) => s.id);
       const reveal = (id: string | undefined) => {
@@ -566,6 +566,33 @@ export default function App() {
       }
       setFocusTick((n) => n + 1);
     };
+    execRef.current = exec;
+    const onKey = (e: KeyboardEvent) => {
+      // 터미널과 겹치는 키(표의 terminalFirst)는 터미널에 포커스가 있으면 터미널로 보낸다.
+      const shortcut = appShortcut(e, focusOf(document.activeElement));
+      if (!shortcut) return;
+      if (shortcutCovered(shortcut.type, homeOpen)) {
+        // 덮인 터미널에 초점이 남아 있어도 승인 키가 그대로 흘러가지 않게 한다.
+        if (shortcut.type === "approve") {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
+      // Lmux가 답할 수 있는 승인 대기(요청 식별자가 있음)가 아니면 Alt+1~3은 터미널로 보낸다.
+      if (shortcut.type === "approve") {
+        const live = liveOf(focusedId);
+        if (live?.type !== "waiting" || !live.request) return;
+      }
+      // Claude 세션이 아니면 Ctrl+Shift+K도 터미널로 보낸다.
+      if (shortcut.type === "compact" && state.sessions.find((s) => s.id === focusedId)?.agent !== "claude") return;
+      // 없는 패널 번호는 셸이 쓰도록 터미널로 보낸다.
+      if ((shortcut.type === "focus" || shortcut.type === "swap") && shortcut.index >= count) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
+      exec(shortcut);
+    };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [state, view, focusPane, hooks, runs, start, approve, homeOpen]);
@@ -648,6 +675,7 @@ export default function App() {
     });
   }
   const arrange = (next: (v: View) => View) => {
+    setHomeOpen(false); // 홈에서 배치 단추를 누르면 바뀐 화면이 보이게 한다
     setMaximized(false);
     setView(next);
     setFocusTick((n) => n + 1);
@@ -720,17 +748,81 @@ export default function App() {
     </div>
   );
 
+  const attention = attentionItems(state.sessions, runs, hooks, stalls);
+  const turns = wfEnabled ? workflowTurns(wfRuns) : [];
+  const needN = attention.length + turns.length;
+  /** 전체를 덮는 창 뒤의 화면은 누르거나 Tab으로 갈 수 없게 한다. */
+  const covered = modal?.type === "settings" || modal?.type === "accounts" || modal?.type === "changes";
+  const quickCommands = (): QuickCommand[] => {
+    const app = (shortcut: AppShortcut, label: string, keys?: string): QuickCommand[] =>
+      homeOpen && HOME_BLOCKED.includes(shortcut.type)
+        ? []
+        : [{ id: `${shortcut.type}:${label}`, section: "명령", label, keys, run: () => execRef.current(shortcut) }];
+    const cmd = (id: string, section: QuickCommand["section"], label: string, run: () => void): QuickCommand => ({ id, section, label, run });
+    return [
+      ...state.projects.map((p) => cmd(`project:${p.id}`, "프로젝트", `${p.name}에 새 세션`, () => setModal({ type: "session", projectId: p.id }))),
+      cmd("project:add", "프로젝트", "프로젝트 추가", () => setModal({ type: "project" })),
+      cmd("home", "명령", "홈 열기", () => setHomeOpen(true)),
+      ...app({ type: "newSession" }, "새 세션", "Ctrl+N"),
+      ...app({ type: "nextWaiting" }, "승인 기다리는 세션으로 가기", "Ctrl+J"),
+      ...app({ type: "split", dir: "row" }, "오른쪽으로 분할", "Ctrl+\\"),
+      ...app({ type: "split", dir: "col" }, "아래로 분할", "Ctrl+Shift+\\"),
+      ...app({ type: "maximize" }, "지금 패널 크게 보기 · 되돌리기", "Ctrl+Shift+Enter"),
+      ...app({ type: "equalize" }, "패널 크기 똑같이 맞추기", "Ctrl+Shift+="),
+      ...app({ type: "closePane" }, "패널에서 닫기(세션은 계속 실행)", "Ctrl+W"),
+      ...app({ type: "changes" }, "변경 사항 보기", "Ctrl+Shift+G"),
+      ...app({ type: "sidebar" }, "사이드바 접기 · 펴기", "Ctrl+B"),
+      cmd("accounts", "명령", "계정 사용량 · 전환", () => setModal({ type: "accounts" })),
+      cmd("layouts", "명령", "저장된 화면 관리", () => setModal({ type: "layouts" })),
+      ...state.savedLayouts.map((l) =>
+        cmd(`layout:${l.id}`, "명령", `화면 불러오기: ${l.name}`, () =>
+          arrange(() => ({ tree: prune(l.tree, state.sessions.map((s) => s.id)), focus: 0 })),
+        ),
+      ),
+      ...SETTINGS_TABS.map((t) => cmd(`settings:${t.id}`, "설정", `설정 · ${t.label}`, () => setModal({ type: "settings", tab: t.id }))),
+    ];
+  };
+
   return (
     <div className="app">
-      <header className="topbar">
-        <div className="brand">
+      <header className="topbar" inert={covered}>
+        <button
+          className="btn ghost icon-btn"
+          aria-label="사이드바 접기 · 펴기"
+          title="사이드바 (Ctrl+B)"
+          aria-pressed={!sidebarHidden}
+          onClick={() => setSidebarHidden((h) => !h)}
+        >
+          <MenuIcon />
+        </button>
+        <button className="brand" aria-label="Lmux 홈" title="홈" aria-pressed={homeOpen} onClick={() => setHomeOpen(true)}>
           <Logo />
-          Lmux
-        </div>
+          <span className="brand-text">Lmux</span>
+        </button>
+        <LayoutBar
+          tree={view.tree}
+          maximized={maximized}
+          saved={state.savedLayouts.map((s) => ({
+            ...s,
+            tree: prune(
+              s.tree,
+              state.sessions.map((x) => x.id),
+            ),
+          }))}
+          onPreset={(n) => arrange((v) => preset(v, n))}
+          onTranspose={() => arrange((v) => ({ ...v, tree: transpose(v.tree) }))}
+          onOpenSaved={() => setModal({ type: "layouts" })}
+        />
         <div className="topbar-spacer" />
-        {shownUsages.length > 0 && (
-          <LiveUsageCluster usages={shownUsages} tickAt={tickAt} onOpen={() => setModal({ type: "accounts" })} />
-        )}
+        <button className="btn ghost top-find" aria-label="세션 · 명령 찾기" title="세션 · 명령 찾기 (Ctrl+K)" onClick={() => setModal({ type: "quick" })}>
+          <SearchIcon />
+          <span>찾기</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+        <button className={`btn ghost need${needN ? "" : " zero"}`} aria-haspopup="dialog" onClick={() => setModal({ type: "need" })}>
+          확인 필요 {needN}
+        </button>
+        <UsageBar usages={shownUsages} onOpen={() => setModal({ type: "accounts" })} />
         <button
           className={`btn ghost icon-btn phone-btn${mobileActive ? " active" : ""}`}
           aria-label="모바일 연결"
@@ -746,13 +838,16 @@ export default function App() {
           <GearIcon />
         </button>
       </header>
-      {modal?.type !== "accounts" && noticeBanner}
-      <div className={`workspace${sidebarHidden ? " no-sidebar" : ""}`}>
+      {modal?.type !== "accounts" && noticeBanner && <div inert={covered}>{noticeBanner}</div>}
+      <div
+        className={`workspace${sidebarHidden ? " no-sidebar" : ""}`}
+        style={{ "--side-w": `${sideWidth}px` } as CSSProperties}
+        inert={covered}
+      >
         <Sidebar
           state={state}
           runs={runs}
           hooks={hooks}
-          stalls={stalls}
           shells={shells}
           selected={selected}
           visible={visible}
@@ -770,7 +865,6 @@ export default function App() {
           onDeleteGroup={deleteGroup}
           onRenameGroup={renameGroup}
           onAddProject={() => setModal({ type: "project" })}
-          onQuickSwitch={() => setModal({ type: "quick" })}
           onNewSession={(projectId) => setModal({ type: "session", projectId })}
           onRemoveProject={(project) => setModal({ type: "remove-project", project })}
           onDeleteSession={(session) => setModal({ type: "delete-session", session })}
@@ -787,10 +881,12 @@ export default function App() {
             api.setProjectWorktree(project.id, enabled).then(setState, (error) => setNotice(String(error)))
           }
         />
+        <SidebarGrip width={sideWidth} onWidth={setSideWidth} />
         <main className={`main${homeOpen ? " home-open" : ""}`}>
           {(homeOpen || homeDirty) && (
             <HomeView
               hidden={!homeOpen}
+              focusRun={homeFocus}
               onDirtyChange={setHomeDirty}
               state={state}
               runs={runs}
@@ -807,20 +903,8 @@ export default function App() {
               }}
             />
           )}
-          <LayoutBar
-            tree={view.tree}
-            maximized={maximized}
-            saved={state.savedLayouts.map((s) => ({
-              ...s,
-              tree: prune(
-                s.tree,
-                state.sessions.map((x) => x.id),
-              ),
-            }))}
-            onPreset={(n) => arrange((v) => preset(v, n))}
-            onTranspose={() => arrange((v) => ({ ...v, tree: transpose(v.tree) }))}
-            onOpenSaved={() => setModal({ type: "layouts" })}
-          />
+          {/* 홈이 덮고 있는 동안 뒤 터미널로 초점·입력이 가지 않게 한다 */}
+          <div style={{ display: "contents" }} inert={homeOpen}>
           <PaneGrid
             view={view}
             maximized={maximized}
@@ -833,6 +917,7 @@ export default function App() {
           >
             {pane}
           </PaneGrid>
+          </div>
         </main>
       </div>
 
@@ -975,6 +1060,33 @@ export default function App() {
           onPick={(id) => {
             close();
             open(id);
+          }}
+          groups={state.groups ?? []}
+          onOpenGroup={(g) => openGroup(g)}
+          commands={quickCommands()}
+          onClose={close}
+        />
+      )}
+      {modal?.type === "need" && (
+        <NeedList
+          items={attention}
+          turns={turns}
+          onOpenSession={(s) => {
+            close();
+            // 이미 화면에 있으면 나눈 배치를 그대로 두고 그 칸으로만 간다.
+            const at = leaves(view.tree).indexOf(s.id);
+            if (at >= 0) {
+              setHomeOpen(false);
+              return focusPane(at);
+            }
+            const group = state.groups?.find((g) => g.members.includes(s.id));
+            if (group) openGroup(group, s.id);
+            else openSingle(s.id);
+          }}
+          onOpenRun={(run) => {
+            close();
+            setHomeOpen(true);
+            setHomeFocus((f) => ({ key: run.key, tick: (f?.tick ?? 0) + 1 }));
           }}
           onClose={close}
         />

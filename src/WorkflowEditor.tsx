@@ -5,11 +5,12 @@ import { api, type AgentOptions, type WfAgent, type WfNode, type Workflow } from
 import { Dialog } from "./Dialog";
 import {
   addEdge, addNode, AGENT_NAME, classifyLink, combos, comboLabel, ENV_LABEL, fitScale, MAX_SESSIONS, NODE_H, NODE_W,
-  planText, removeEdge, removeNode, sessionPlan, setAgent, unverified, yamlText,
+  planText, removeEdge, removeNode, sessionPlan, setAgent, unverified, validate, yamlText,
 } from "./workflow";
 import { COORD_MAX } from "./workflowJson";
 import { routeEdge, type Rect } from "./edgeRoute";
 import { AccountSelect, ModelSelect, SkillPicker } from "./WorkflowPickers";
+import "./homeTabs.css";
 
 type Props = { workflow: Workflow; onChange: (w: Workflow) => void };
 
@@ -375,8 +376,29 @@ export function WorkflowEditor({ workflow: w, onChange }: Props) {
                   <option value="user">사용자 확인(멈춤)</option>
                 </select>
               </div>
+              <div className="field">
+                <label htmlFor="wf-p">{node.agent === "user" ? "사용자에게 물을 내용" : "지시문"}</label>
+                <textarea id="wf-p" className="input wf-prompt" rows={8} maxLength={2000} placeholder={node.agent === "user" ? "예: 이 결과로 진행할까요? 승인하면 다음 단계로 가요" : "이 단계에서 시킬 일"} value={node.prompt} onChange={(e) => setNode(node.id, { prompt: e.target.value })} />
+              </div>
+              <div className="field">
+                <label>연결</label>
+                {edgeRows.filter((o) => o.e.to === node.id).map((o) => (
+                  <div className="wf-edgerow" key={o.i}>{o.e.loop ? "↩ 되돌림 ← " : "← "}{title(o.e.from)}<button type="button" className="link-btn" aria-label="연결 지우기" onClick={() => onChange(removeEdge(w, o.i))}>✕</button></div>
+                ))}
+                {!edgeRows.some((o) => o.e.to === node.id) && <div className="dim">앞 단계 없음(시작)</div>}
+                {edgeRows.filter((o) => o.e.from === node.id).map((o) => (
+                  <div className="wf-edgerow" key={o.i}>{o.e.loop ? "↩ 되돌림 → " : "→ "}{title(o.e.to)}<button type="button" className="link-btn" aria-label="연결 지우기" onClick={() => onChange(removeEdge(w, o.i))}>✕</button></div>
+                ))}
+              </div>
               {node.agent !== "user" && (
-                <>
+                <details key={node.id} className="wf-more" ref={(el) => { if (el && node.guide && validate(w)?.startsWith("지침서")) el.open = true; }}>
+                  <summary>
+                    세부 설정
+                    <span className="dim">
+                      {[node.model && `모델 ${node.model}`, node.account && "계정 지정", node.skills.length && `스킬 ${node.skills.length}개`, node.readonly && "읽기 전용", node.guide && "지침서"]
+                        .filter(Boolean).map((t) => ` · ${t}`).join("")}
+                    </span>
+                  </summary>
                   <div className="field">
                     <label htmlFor="wf-m">모델 <Tag /></label>
                     <ModelSelect key={node.id + node.agent} id="wf-m" agent={node.agent} value={node.model} models={opts?.[node.agent as "claude" | "codex"].models ?? []} onChange={(v) => setNode(node.id, { model: v })} />
@@ -398,41 +420,25 @@ export function WorkflowEditor({ workflow: w, onChange }: Props) {
                     {opts?.warnings.map((m, k) => <div key={k}>⚠ {m}</div>)}
                     {" "}<button type="button" className="link-btn" onClick={() => loadOpts(w.env)}>새로고침</button>
                   </div>
-                </>
-              )}
-              {node.agent === "codex" && (
-                <label className="wf-ck">
-                  <input type="checkbox" checked={node.readonly} onChange={(e) => setNode(node.id, { readonly: e.target.checked })} /> 읽기 전용(수정 금지) <Tag />
-                </label>
-              )}
-              {node.agent !== "user" && (
-                <div className="field">
-                  <label>지침서(.md)</label>
-                  <div className="dim" data-testid="wf-guide">{node.guide || "지정 안 함"}</div>
-                  <div>
-                    <button type="button" className="btn" onClick={async () => {
-                      const f = await open({ multiple: false, title: "지침서 선택", filters: [{ name: "지침서", extensions: ["md"] }] }).catch(() => null);
-                      if (typeof f === "string" && f) setNode(node.id, { guide: f });
-                    }}>찾아보기</button>
-                    {node.guide && <button type="button" className="btn" onClick={() => setNode(node.id, { guide: "" })}>지정 해제</button>}
+                  {node.agent === "codex" && (
+                    <label className="wf-ck">
+                      <input type="checkbox" checked={node.readonly} onChange={(e) => setNode(node.id, { readonly: e.target.checked })} /> 읽기 전용(수정 금지) <Tag />
+                    </label>
+                  )}
+                  <div className="field">
+                    <label>지침서(.md)</label>
+                    <div className="dim" data-testid="wf-guide">{node.guide || "지정 안 함"}</div>
+                    <div>
+                      <button type="button" className="btn" onClick={async () => {
+                        const f = await open({ multiple: false, title: "지침서 선택", filters: [{ name: "지침서", extensions: ["md"] }] }).catch(() => null);
+                        if (typeof f === "string" && f) setNode(node.id, { guide: f });
+                      }}>찾아보기</button>
+                      {node.guide && <button type="button" className="btn" onClick={() => setNode(node.id, { guide: "" })}>지정 해제</button>}
+                    </div>
+                    <span className="hint dim">이 단계를 맡은 에이전트가 `lmuxctl context`로 경로를 받아 먼저 읽고 따라요(내용은 넣지 않아요). 절대 경로만 가능해요.</span>
                   </div>
-                  <span className="hint dim">이 단계를 맡은 에이전트가 `lmuxctl context`로 경로를 받아 먼저 읽고 따라요(내용은 넣지 않아요). 절대 경로만 가능해요.</span>
-                </div>
+                </details>
               )}
-              <div className="field">
-                <label htmlFor="wf-p">{node.agent === "user" ? "사용자에게 물을 내용" : "지시문"}</label>
-                <textarea id="wf-p" className="input wf-prompt" rows={10} maxLength={2000} placeholder={node.agent === "user" ? "예: 이 결과로 진행할까요? 승인하면 다음 단계로 가요" : "이 단계에서 시킬 일"} value={node.prompt} onChange={(e) => setNode(node.id, { prompt: e.target.value })} />
-              </div>
-              <div className="field">
-                <label>연결</label>
-                {edgeRows.filter((o) => o.e.to === node.id).map((o) => (
-                  <div className="wf-edgerow" key={o.i}>{o.e.loop ? "↩ 되돌림 ← " : "← "}{title(o.e.from)}<button type="button" className="link-btn" aria-label="연결 지우기" onClick={() => onChange(removeEdge(w, o.i))}>✕</button></div>
-                ))}
-                {!edgeRows.some((o) => o.e.to === node.id) && <div className="dim">앞 단계 없음(시작)</div>}
-                {edgeRows.filter((o) => o.e.from === node.id).map((o) => (
-                  <div className="wf-edgerow" key={o.i}>{o.e.loop ? "↩ 되돌림 → " : "→ "}{title(o.e.to)}<button type="button" className="link-btn" aria-label="연결 지우기" onClick={() => onChange(removeEdge(w, o.i))}>✕</button></div>
-                ))}
-              </div>
               <button type="button" className="btn danger" onClick={() => { onChange(removeNode(w, node.id)); setSel(null); }}>이 노드 삭제</button>
             </>
           )}

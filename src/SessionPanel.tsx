@@ -1,4 +1,4 @@
-import { type CSSProperties, type PointerEventHandler, useState } from "react";
+import { type CSSProperties, type PointerEventHandler, useEffect, useRef, useState } from "react";
 import { AGENTS, type Project, type SessionRecord } from "./api";
 import ConflictBanner from "./ConflictBanner";
 import NextQueue from "./NextQueue";
@@ -55,12 +55,34 @@ export function SessionPanel({ project, session, run, hook, ...props }: Props) {
   // 다음 지시 대기열은 앱이 상태를 알아보는 Claude·Codex 세션에서만 쓴다.
   const queueable = session.agent === "claude" || session.agent === "codex";
   const [queueOpen, setQueueOpen] = useState(false);
+  // 프로젝트·경로·셸은 이름을 누르면 뜨는 정보 카드로 옮겼다. 바깥을 누르거나 Esc로 닫는다.
+  const [infoOpen, setInfoOpen] = useState(false);
+  const head = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!infoOpen) return;
+    const down = (e: PointerEvent) => {
+      if (!(e.target instanceof Element) || !head.current?.contains(e.target) || !e.target.closest(".ph-info, .name")) setInfoOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation(); // 에이전트를 중단시키는 Esc로 새지 않게 한다
+      setInfoOpen(false);
+    };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("keydown", key, true);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("keydown", key, true);
+    };
+  }, [infoOpen]);
   const agent =
     session.agent === "custom"
       ? session.customCommand
       : AGENTS.find((a) => a.id === session.agent)?.name;
   return (
     <section
+      ref={head}
       className={`panel${isWaiting ? " panel-waiting" : ""}`}
       aria-label={session.name}
     >
@@ -68,7 +90,15 @@ export function SessionPanel({ project, session, run, hook, ...props }: Props) {
         <div className="ph-text">
           <div className="ph-title">
             <span className={`dot ${live ? live.type : status}`} />
-            <span className="name">{session.name}</span>
+            <button
+              type="button"
+              className="name"
+              aria-expanded={infoOpen}
+              title={`${session.name}\n${project.name} · ${session.worktreePath ?? project.path}\n${props.shell} · ${agent}`}
+              onClick={() => setInfoOpen((open) => !open)}
+            >
+              {session.name}
+            </button>
             <span className={`state ${live ? live.type : status}`}>
               {hookStatusText(live) ?? statusText(run)}
             </span>
@@ -83,20 +113,12 @@ export function SessionPanel({ project, session, run, hook, ...props }: Props) {
                   />
                 </svg>
                 <span className={`ctx-ring-num ctx-${color}`}>
-                  {formatContext(ctx)}{ctx.estimated && <span className="ctx-est"> 추정</span>}
+                  {pct}%{ctx.estimated && <span className="ctx-est"> 추정</span>}
                 </span>
               </span>
             )}
-          </div>
-          <div className="ph-sub dim" title={project.path}>
-            {project.name} · <span className="mono">{project.path}</span> · {props.shell} · {agent}
-            {tmux && (
-              <span
-                className={`tmux-badge ${tmux === "tmux" ? "on" : "off"}`}
-                title={tmux === "tmux"
-                  ? "Lmux를 닫아도 이 세션은 WSL에 남아 있어요"
-                  : "WSL에 tmux와 socat을 설치하면 재시작 후 화면이 이어져요"}
-              >
+            {tmux === "tmux 없음" && (
+              <span className="tmux-badge off" title="WSL에 tmux와 socat을 설치하면 재시작 후 화면이 이어져요">
                 {tmux}
               </span>
             )}
@@ -122,6 +144,32 @@ export function SessionPanel({ project, session, run, hook, ...props }: Props) {
           <TrashIcon />
         </button>
       </div>
+      {infoOpen && (
+        <div className="ph-info" role="group" aria-label={`${session.name} 정보`}>
+          <dl>
+            <dt>프로젝트</dt>
+            <dd>{project.name}</dd>
+            <dt>경로</dt>
+            <dd className="mono">{session.worktreePath ?? project.path}</dd>
+            <dt>셸</dt>
+            <dd>{props.shell}{tmux === "tmux" && " · tmux (Lmux를 닫아도 WSL에 남아 있어요)"}</dd>
+            <dt>에이전트</dt>
+            <dd>{agent}</dd>
+            {session.account && (
+              <>
+                <dt>계정</dt>
+                <dd>{session.account}</dd>
+              </>
+            )}
+            {ctx !== undefined && (
+              <>
+                <dt>컨텍스트</dt>
+                <dd>{formatContext(ctx)}{ctx.estimated && " (추정)"}</dd>
+              </>
+            )}
+          </dl>
+        </div>
+      )}
       {queueable && queueOpen && <NextQueue sessionId={session.id} />}
       <ConflictBanner files={props.conflictFiles ?? []} onOpenChanges={props.onOpenChanges ?? (() => {})} />
       {isWaiting && live.request !== "" && (

@@ -29,7 +29,7 @@ vi.mock("@xterm/xterm", () => ({
   },
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit = fits; } }));
-vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() {} dispose() {} } }));
+vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { constructor() { order.push("webgl"); } onContextLoss() {} dispose() {} } }));
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string) => {
@@ -119,4 +119,16 @@ test("터미널을 닫은 뒤의 설정 변경은 아무것도 건드리지 않�
     setTerminalPrefs({ ...DEFAULT_SETTINGS, terminalFont: "Hack" });
   });
   expect(fits).not.toHaveBeenCalled();
+});
+
+test("스크롤백은 설정값을 따르고, GPU 가속을 끄면 WebGL을 붙이지 않는다", async () => {
+  setTerminalPrefs({ ...DEFAULT_SETTINGS, scrollbackLines: 5000, webgl: false });
+  show();
+  await waitFor(() => expect(order).toContain("session_attach"));
+  expect(made[0].options.scrollback).toBe(5000);
+  expect(order).not.toContain("webgl");
+  await act(async () => {
+    setTerminalPrefs({ ...DEFAULT_SETTINGS, scrollbackLines: 50000, webgl: false });
+  });
+  await waitFor(() => expect(made[0].options.scrollback).toBe(50000));
 });

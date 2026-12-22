@@ -774,8 +774,8 @@ fn clear_codex_live(app: &AppHandle, id: &str, run: u64) {
     drop(guard);
     let _ = app.emit("session-state", payload);
     if !any_session_working(&states) {
-        let wake: State<'_, std::sync::mpsc::SyncSender<bool>> = app.state();
-        let _ = wake.try_send(false);
+        let wake: State<'_, std::sync::mpsc::Sender<bool>> = app.state();
+        let _ = wake.send(false);
     }
 }
 
@@ -894,6 +894,7 @@ fn watch_codex_state(app: AppHandle, id: String, run: u64) {
             }
             let next = codex_next_live(seen, &entry.live, used);
             let ctx_changed = read_ctx.is_some() && read_ctx != entry.context;
+            let old_context = entry.context.clone();
             if ctx_changed {
                 entry.context = read_ctx;
             }
@@ -907,14 +908,16 @@ fn watch_codex_state(app: AppHandle, id: String, run: u64) {
                 live: next.clone().map(LivePayload::from),
                 context: entry.context.clone().map(ContextPayload::from),
             };
+            let (name, new_context) = (entry.name.clone(), entry.context.clone());
             drop(guard);
             let _ = app.emit("session-state", payload);
+            notify_context(&app, &name, old_context.as_ref(), new_context.as_ref());
             // 절전 방지: 일하는 세션이 있으면 켜고, 모두 멈췄으면 끈다(Claude 훅과 같은 규칙).
-            let wake: State<'_, std::sync::mpsc::SyncSender<bool>> = app.state();
+            let wake: State<'_, std::sync::mpsc::Sender<bool>> = app.state();
             if matches!(next, Some(Live::Working)) {
-                let _ = wake.try_send(true);
+                let _ = wake.send(true);
             } else if !any_session_working(&states) {
-                let _ = wake.try_send(false);
+                let _ = wake.send(false);
             }
         }
     });
@@ -1687,13 +1690,52 @@ fn get_settings(workspace: Shared<'_>) -> Result<store::Settings, String> {
 }
 
 #[tauri::command(async)]
-fn save_settings(workspace: Shared<'_>, settings: store::Settings) -> Result<(), String> {
-    lock(&workspace)?.store.set_settings(settings)
+fn save_settings(
+    workspace: Shared<'_>,
+    wake: State<'_, std::sync::mpsc::Sender<bool>>,
+    states: State<'_, Arc<HookStates>>,
+    settings: store::Settings,
+) -> Result<(), String> {
+    let prevent = settings.prevent_sleep;
+    lock(&workspace)?.store.set_settings(settings)?;
+    // 다음 상태 변화를 기다리지 않고 바로 맞춘다: 끄면 풀고, 켜면 일하는 세션이 있을 때 막는다.
+    let _ = wake.send(prevent && any_session_working(&states));
+    Ok(())
+}
+
+/// 저장된 설정. 읽지 못하면 None(부르는 쪽은 설정이 없던 때의 동작을 유지한다).
+fn saved_settings(app: &AppHandle) -> Option<store::Settings> {
+    let workspace = app.try_state::<Mutex<Workspace>>()?;
+    let ws = workspace.lock().ok()?;
+    Some(ws.store.state().settings.clone())
+}
+
+/// 컨텍스트 사용률이 기준(%)을 이번에 처음 넘었으면 그 값.
+fn context_crossed(old: Option<&Context>, new: Option<&Context>, threshold: u8) -> Option<u64> {
+    let threshold = if (1..=100).contains(&threshold) { u64::from(threshold) } else { 80 };
+    let pct = |c: &Context| c.used.saturating_mul(100).checked_div(c.size);
+    let now = new.and_then(pct)?;
+    (now >= threshold && old.and_then(pct).is_none_or(|before| before < threshold)).then_some(now)
+}
+
+/// 창이 활성이 아닐 때만 띄운다. `states` 잠금을 쥔 채 부르지 않는다.
+fn notify_context(app: &AppHandle, name: &str, old: Option<&Context>, new: Option<&Context>) {
+    let Some(s) = saved_settings(app).filter(|s| s.notify_context) else {
+        return;
+    };
+    let Some(pct) = context_crossed(old, new, s.notify_context_threshold) else {
+        return;
+    };
+    let focused = app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false);
+    if !focused {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app.notification().builder().title(format!("{name} — 컨텍스트 {pct}%")).show();
+    }
 }
 
 #[tauri::command]
-fn prevent_sleep(tx: State<'_, std::sync::mpsc::SyncSender<bool>>, enable: bool) {
-    let _ = tx.try_send(enable);
+fn prevent_sleep(tx: State<'_, std::sync::mpsc::Sender<bool>>, enable: bool) {
+    let _ = tx.send(enable);
 }
 
 #[tauri::command(async)]
@@ -1893,13 +1935,15 @@ pub fn run() {
 
             // 절전 방지 전용 스레드: SetThreadExecutionState는 호출한 스레드에만 적용돼서
             // 임시 IPC 스레드에서 호출하면 스레드 종료 시 무효화된다.
-            let (sleep_tx, sleep_rx) = std::sync::mpsc::sync_channel::<bool>(2);
+            let (sleep_tx, sleep_rx) = std::sync::mpsc::channel::<bool>(); // 신호를 버리지 않는다(버리면 절전 방지가 풀리지 않을 수 있다)
+            let sleep_app = app.handle().clone();
             std::thread::spawn(move || {
                 use windows_sys::Win32::System::Power::{
                     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
                 };
                 let mut active = false;
                 for enable in sleep_rx {
+                    let enable = enable && saved_settings(&sleep_app).is_none_or(|s| s.prevent_sleep);
                     if enable == active {
                         continue;
                     }
@@ -2210,7 +2254,7 @@ fn handle_start(app: &AppHandle, states: &HookStates, ev: &SessionEvent) {
         let _ = app.emit("session-state", payload);
         // 작업 중 표시를 지웠으므로 절전 방지도 다시 판단한다.
         if !any_session_working(states) {
-            let _ = app.state::<std::sync::mpsc::SyncSender<bool>>().try_send(false);
+            let _ = app.state::<std::sync::mpsc::Sender<bool>>().send(false);
         }
     }
 }
@@ -2223,6 +2267,7 @@ fn handle_status(app: &AppHandle, states: &HookStates, ev: &SessionEvent) {
     let Some(entry) = guard.get_mut(&ev.session) else {
         return; // 등록되지 않은 세션의 늦은 이벤트 무시
     };
+    let old_context = entry.context.clone();
     if status.context.is_some() {
         entry.context = status.context.clone();
     }
@@ -2233,7 +2278,9 @@ fn handle_status(app: &AppHandle, states: &HookStates, ev: &SessionEvent) {
         live: entry.live.clone().map(LivePayload::from),
         context: entry.context.clone().map(ContextPayload::from),
     };
+    let (name, new_context) = (entry.name.clone(), entry.context.clone());
     drop(guard);
+    notify_context(app, &name, old_context.as_ref(), new_context.as_ref());
 
     if status.five_hour.is_some() || status.seven_day.is_some() {
         let email = app.state::<account::ClaudeDirs>().email(&account);
@@ -2316,6 +2363,8 @@ fn process_hook_event(
         }
     }
 
+    // 설정은 `states` 잠금을 잡기 전에 읽는다(작업 공간 잠금과 겹치지 않게).
+    let settings = saved_settings(app);
     let mut guard = states.states.lock().unwrap();
     let Some(entry) = guard.get_mut(&ev.session) else {
         return; // 등록되지 않은 세션의 늦은 이벤트 무시
@@ -2326,6 +2375,13 @@ fn process_hook_event(
     let next_live = events::next(prev.clone(), hook.clone());
     // 사람이 직접 중단한 것은 완료 알림을 띄우지 않는다.
     let notify = ev.hook != hooks::INTERRUPT_EVENT && notifications::should_notify(prev.as_ref(), next_live.as_ref());
+    // 설정에서 끈 상황은 알리지 않는다. 설정을 못 읽으면 알린다.
+    let notify = notify
+        && settings.as_ref().is_none_or(|s| match next_live {
+            Some(Live::Waiting { .. }) => s.notify_waiting,
+            Some(Live::Done) => s.notify_done,
+            _ => true,
+        });
     let notify_title = next_live
         .as_ref()
         .map(|l| notifications::notification_title(&entry.name, l));
@@ -2338,12 +2394,12 @@ fn process_hook_event(
     control::host::note_hook(app, &ev.session, &ev.hook);
     if now_working {
         let _ = app
-            .state::<std::sync::mpsc::SyncSender<bool>>()
-            .try_send(true);
+            .state::<std::sync::mpsc::Sender<bool>>()
+            .send(true);
     } else if !any_session_working(states) {
         let _ = app
-            .state::<std::sync::mpsc::SyncSender<bool>>()
-            .try_send(false);
+            .state::<std::sync::mpsc::Sender<bool>>()
+            .send(false);
     }
 
     // 컨텍스트는 Stop 이벤트에서 transcript를 읽어 갱신 (추후 구현; 현재는 유지)
@@ -2376,6 +2432,20 @@ fn process_hook_event(
         if !is_focused {
             let _ = app.notification().builder().title(&title).show();
         }
+    }
+}
+
+#[cfg(test)]
+mod context_notify_tests {
+    use super::*;
+
+    #[test]
+    fn notifies_only_when_the_threshold_is_first_crossed() {
+        let at = |used| Context { used, size: 100, estimated: false };
+        assert_eq!(context_crossed(Some(&at(79)), Some(&at(80)), 80), Some(80));
+        assert_eq!(context_crossed(Some(&at(80)), Some(&at(90)), 80), None);
+        assert_eq!(context_crossed(None, Some(&at(70)), 80), None);
+        assert_eq!(context_crossed(None, Some(&at(85)), 0), Some(85)); // 이상한 기준은 80
     }
 }
 

@@ -19,6 +19,6 @@ test("설정을 바꾸면 구독한 터미널에 알리고, 같은 값이면 알
 test("터미널 설정만 보관한다(다른 설정이 새어 들어오지 않는다)", () => {
   setTerminalPrefs({ ...DEFAULT_SETTINGS });
   expect(Object.keys(getTerminalPrefs()).sort()).toEqual(
-    ["cursorShape", "terminalFont", "terminalFontSize", "terminalLineHeight"],
+    ["cursorShape", "scrollbackLines", "terminalFont", "terminalFontSize", "terminalLineHeight", "webgl"],
   );
 });

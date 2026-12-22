@@ -67,13 +67,16 @@ export function focusOf(el: Element | null): Focus {
 /** 세션에 글을 써 넣는 단축키. 입력칸에서 쓰는 중이거나 IME 조합 중이면 가로채지 않는다. */
 const WRITES_SESSION: AppShortcut["type"][] = ["approve", "compact"];
 
+/** 홈에서 막는 것: 가려진 세션에 글을 쓰거나 뒤 화면 배치를 바꾸는 단축키. */
+export const HOME_BLOCKED: AppShortcut["type"][] = [...WRITES_SESSION, "closePane", "split", "focus", "swap", "maximize", "equalize", "leave", "changes"];
+
 /**
  * 창이 화면을 덮고 있어 단축키를 적용하면 안 되는지. 대화상자와 전체를 덮는 창(설정·계정·변경 사항)에서는 모두 막고,
  * 홈에서는 보이지 않는 세션을 건드리는 것만 막는다(가려진 세션에 승인이 가지 않게).
  */
 export function shortcutCovered(type: AppShortcut["type"], homeOpen: boolean, doc: ParentNode = document): boolean {
-  if (doc.querySelector("dialog[open], .settings-overlay, .accounts-overlay, .changes-overlay")) return true;
-  return homeOpen && (WRITES_SESSION.includes(type) || type === "closePane");
+  if (doc.querySelector("dialog[open], [data-overlay]")) return true;
+  return homeOpen && HOME_BLOCKED.includes(type);
 }
 
 /**
@@ -148,7 +151,7 @@ export const SHORTCUTS: ShortcutRow[] = [
   { type: "compact", section: "에이전트", label: "/compact 보내기", keys: ["Ctrl+Shift+K"],
     note: "다음 지시 대기열에 넣어, 쉬는 중이 되면 보내요" },
   { type: "changes", section: "에이전트", label: "변경 사항 · 커밋 열기", keys: ["Ctrl+Shift+G"] },
-  { type: "quickSwitch", section: "앱", label: "세션 찾아 열기", keys: ["Ctrl+K"], ...first },
+  { type: "quickSwitch", section: "앱", label: "세션 · 명령 찾기", keys: ["Ctrl+K"], ...first },
   { type: "settings", section: "앱", label: "설정", keys: ["Ctrl+,"] },
   { type: "sidebar", section: "앱", label: "사이드바 숨기기 · 보이기", keys: ["Ctrl+B"], ...first },
 ];

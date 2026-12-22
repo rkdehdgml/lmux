@@ -219,3 +219,21 @@ test("닫힌 홈은 화면에서만 숨기고 내용은 남긴다", () => {
   expect(container.querySelector("section")).toBe(section);
   expect(section.style.display).toBe("none");
 });
+
+test("동시에 확인할 수 있는 사용자 단계가 둘이면 뒤쪽 것도 확인 단추가 있다", async () => {
+  const w = { ...run.workflow, nodes: [nd("a", "claude", "분석"), nd("u1", "user", "문구"), nd("u2", "user", "화면")], edges: [{ from: "a", to: "u1", loop: false }, { from: "a", to: "u2", loop: false }] };
+  const r = { ...run, workflow: w, sessions: ["s1"], nodeState: { a: "done" as const } };
+  render(<HomeView {...base} workflowRuns={[r]} />);
+  fireEvent.click(screen.getByRole("button", { name: "3단계 '화면' 확인 완료" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("run_confirm", expect.objectContaining({ key: "g:g1", no: 3, round: 2 })));
+});
+
+test("확인 필요에서 고른 Run은 다른 탭에 있어도 진행 탭의 그 카드로 간다", async () => {
+  const seen = vi.fn();
+  Element.prototype.scrollIntoView = function () { seen((this as HTMLElement).dataset.run); };
+  const view = render(<HomeView {...base} />);
+  fireEvent.click(screen.getByRole("tab", { name: "워크플로" }));
+  view.rerender(<HomeView {...base} focusRun={{ key: "g:g1", tick: 1 }} />);
+  await waitFor(() => expect(seen).toHaveBeenCalledWith("g:g1"));
+  expect(view.container.querySelector(".home-card.hit")).toBeTruthy();
+});

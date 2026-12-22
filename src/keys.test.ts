@@ -183,12 +183,16 @@ test("세션에 쓰는 단축키는 입력칸·IME 조합 중에는 가로채지
 
 test("화면을 덮은 창 뒤의 세션에는 단축키를 적용하지 않는다", () => {
   const page = (cls: string | null) => ({ querySelector: (q: string) => (cls && q.includes(cls) ? {} : null) }) as unknown as ParentNode;
-  for (const cls of ["dialog[open]", ".settings-overlay", ".accounts-overlay", ".changes-overlay"]) {
+  for (const cls of ["dialog[open]", "[data-overlay]"]) {
     expect(shortcutCovered("approve", false, page(cls))).toBe(true);
     expect(shortcutCovered("cycle", false, page(cls))).toBe(true);
   }
   expect(shortcutCovered("approve", false, page(null))).toBe(false);
   expect(shortcutCovered("approve", true, page(null))).toBe(true); // 홈
   expect(shortcutCovered("compact", true, page(null))).toBe(true);
+  for (const t of ["split", "focus", "swap", "maximize", "equalize", "leave", "changes", "closePane"] as const) {
+    expect(shortcutCovered(t, true, page(null))).toBe(true); // 홈 뒤의 배치를 바꾸지 않는다
+    expect(shortcutCovered(t, false, page(null))).toBe(false);
+  }
   expect(shortcutCovered("cycle", true, page(null))).toBe(false); // 홈을 닫고 그 세션으로 간다
 });

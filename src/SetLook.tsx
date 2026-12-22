@@ -94,43 +94,6 @@ export default function SetLook({ settings, onChange }: Props) {
               ))}
             </div>
           </div>
-          <div className="settings-item">
-            <span style={{ flex: 1 }}>언어</span>
-            <select
-              className="settings-input"
-              aria-label="언어"
-              value={settings.language}
-              onChange={(e) => onChange({ language: e.target.value })}
-            >
-              <option value="ko">한국어</option>
-              <option value="en">English</option>
-            </select>
-          </div>
-          <div className="settings-item">
-            <span style={{ flex: 1 }}>
-              밀도
-              <br />
-              <span style={{ fontSize: 12, color: "var(--dim)" }}>조밀하게 하면 패널 헤더와 목록 간격이 줄어요</span>
-            </span>
-            <div role="radiogroup" aria-label="밀도" style={{ display: "flex", gap: 2, background: "var(--bg)", borderRadius: 8, padding: 3 }}>
-              {[{ value: "normal", label: "기본" }, { value: "compact", label: "조밀" }].map((d) => (
-                <button
-                  key={d.value}
-                  className="btn"
-                  role="radio"
-                  aria-checked={settings.density === d.value}
-                  onClick={() => onChange({ density: d.value })}
-                  style={{
-                    padding: "5px 12px",
-                    background: settings.density === d.value ? "var(--control)" : "transparent",
-                    color: settings.density === d.value ? "var(--text)" : "var(--muted)",
-                  }}
-                >
-                  {d.label}
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
       </section>
 

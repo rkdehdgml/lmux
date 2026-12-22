@@ -1,0 +1,11 @@
+.wf-split { display: grid; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); gap: 12px; align-items: start }
+.wf-split-list .wf-li[aria-current="true"] { box-shadow: 0 0 0 2px var(--accent) }
+.wf-split-view { min-width: 0 }
+.wf-split-graph { overflow-x: auto }
+/* 긴 흐름은 줄이지 않고 가로로 넘겨 본다(글자가 읽히게) */
+.wf-split-graph .wf-graph { max-width: none }
+@media (max-width: 720px) { .wf-split { grid-template-columns: minmax(0, 1fr) } }
+.wf-more { margin-bottom: 12px }
+.wf-more > summary { cursor: pointer; margin-bottom: 8px }
+.ob-path > summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.ob-path[open] > summary { margin-bottom: 10px }

@@ -117,11 +117,11 @@ test("이전 폴더에서 시작한 커밋이 끝나도 지금 폴더의 화면�
     if (cmd === "git_commit_cmd") return new Promise((resolve) => { finishCommit = resolve; });
     return Promise.resolve([]);
   });
-  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.spyOn(window, "confirm").mockResolvedValue(true as never);
   render(<ChangesPanel project={gitProj} sessions={wtSessions} onClose={() => {}} />);
   await screen.findByLabelText("a.txt 커밋에 포함");
   fireEvent.change(screen.getByLabelText("커밋 메시지"), { target: { value: "msg" } });
-  fireEvent.click(screen.getByRole("button", { name: /Git 커밋/ }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Git 커밋/ })); });
 
   fireEvent.change(screen.getByLabelText("작업 폴더"), { target: { value: "C:/proj.worktrees/s1" } });
   await screen.findByLabelText("b.txt 커밋에 포함");
@@ -131,4 +131,31 @@ test("이전 폴더에서 시작한 커밋이 끝나도 지금 폴더의 화면�
   expect(asked.slice(before)).not.toContain("C:/proj");
   expect(screen.getByLabelText("b.txt 커밋에 포함")).toBeTruthy();
   expect(screen.queryByLabelText("a.txt 커밋에 포함")).toBeNull();
+});
+
+test.each([
+  ["git", /Git 커밋/],
+  ["svn", /SVN 커밋/],
+  ["svn", /svn revert/],
+] as const)("확인을 취소하면 %s 작업(%s)을 실행하지 않는다", async (kind, button) => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const calls: string[] = [];
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
+    calls.push(cmd);
+    return Promise.resolve(cmd === "get_changes" ? { ...summary("a.txt"), kind } : []);
+  });
+  vi.spyOn(window, "confirm").mockResolvedValue(false as never);
+  render(<ChangesPanel project={{ ...proj, kind }} sessions={[]} onClose={() => {}} />);
+  await screen.findByLabelText("a.txt 커밋에 포함");
+  fireEvent.change(screen.getByLabelText("커밋 메시지"), { target: { value: "msg" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: button })); });
+  expect(window.confirm).toHaveBeenCalled();
+  expect(calls.filter((c) => /commit|revert/.test(c))).toEqual([]);
+});
+
+test("Esc로 닫힌다", () => {
+  const onClose = vi.fn();
+  render(<ChangesPanel project={proj} sessions={[]} onClose={onClose} />);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

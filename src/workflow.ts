@@ -285,6 +285,23 @@ export function nextStep(run: Pick<WorkflowRun, "workflow" | "nodeState" | "sess
   return null;
 }
 
+/** 사람이 답할 차례. `nodeId`가 null이면 회차 한도로 멈춘 Run이다. */
+export type WorkflowTurn = { run: WorkflowRun; nodeId: string | null; text: string };
+
+/** 사용자 확인을 기다리는 단계들: 끝나지 않은 사용자 단계 중 앞 단계(되돌림 제외)가 모두 끝난 것(백엔드 `confirm_step`이 받는 조건과 같다). 멈춘 Run은 한 건만 센다. */
+export function workflowTurns(runs: WorkflowRun[]): WorkflowTurn[] {
+  return runs.flatMap((run): WorkflowTurn[] => {
+    const w = run.workflow;
+    if (run.sessions.length !== agentNodes(w).length) return []; // 옛 조합의 기록
+    if (run.hold) return [{ run, nodeId: null, text: "회차 한도로 멈춤" }];
+    const done = (id: string) => run.nodeState[id] === "done";
+    return w.nodes
+      .filter((n) => n.agent === "user" && !done(n.id))
+      .filter((n) => forward(w).filter((e) => e.to === n.id).every((e) => done(e.from)))
+      .map((n) => ({ run, nodeId: n.id, text: `${w.nodes.indexOf(n) + 1}단계 확인 차례` }));
+  });
+}
+
 /** "마지막 보고" 문구. */
 export function agoText(at: number | undefined, now: number): string {
   if (!at) return "기록 없음";
