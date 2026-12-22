@@ -1,168 +1,153 @@
-# Lmux
+<p align="center">
+  <img src="docs/images/header.svg" alt="Lmux — 에이전트는 여럿, 창은 하나" width="100%" />
+</p>
 
-**[한국어](#한국어) | [English](#english)**
+<p align="center">
+  <b>한국어</b> · <a href="docs/README.en.md">English</a>
+</p>
 
----
+**Lmux(엘묵스)** 는 Windows용 AI 코딩 에이전트 멀티플렉서입니다.
+Claude Code와 Codex, 평소 쓰던 셸을 한 창에 나란히 띄우고, 지금 누가 일하고 있고 누가 내 답을 기다리는지 한눈에 봅니다.
 
-## 한국어
+![네 개의 세션을 한 창에 나눠 띄운 Lmux](docs/images/main.png)
 
-Windows용 가벼운 AI 코딩 에이전트 멀티플렉서.  
-여러 Claude Code 세션을 한 창에서 분할 보기하고, 상태·컨텍스트·사용량을 한눈에 확인합니다.
+<p align="center">
+  <a href="#하루를-이렇게-씁니다">사용 흐름</a> ·
+  <a href="#손에-익히면-좋은-키">단축키</a> ·
+  <a href="#직접-빌드하기">빌드</a> ·
+  <a href="#에이전트가-에이전트를-부를-때">lmuxctl</a> ·
+  <a href="#아직-안-되는-것">아직 안 되는 것</a>
+</p>
 
-### 특징
+## 하루를 이렇게 씁니다
 
-- **멀티 세션** — 여러 Claude Code 세션을 탭/분할 패널로 동시에 실행
-- **실시간 터미널** — xterm.js + ConPTY 기반 진짜 터미널 (PowerShell 7, WSL, Git Bash, cmd)
-- **컨텍스트 추적** — 훅(hook)으로 세션별 컨텍스트 사용률·상태를 실시간 표시
-- **계정 사용량** — 로컬 로그 집계로 오늘/5시간/주간 토큰 사용률 모니터링
-- **SVN·Git 통합** — 세션별 변경 파일 표시, 같은 파일 동시 수정 경고
-- **설정 화면** — 셸 프로필, 테마, 알림, API 키, 성능 옵션
-- **모바일 접속 (Tailscale)** — Tailscale 사설망 경유 PWA로 터미널·파일 원격 열람
+### ① 띄운다
 
-### 기술 스택
+프로젝트를 고르고 셸과 에이전트를 정하면 그 폴더에서 바로 시작합니다.
+PowerShell 7, Git Bash, cmd, WSL을 지원하고, 에이전트 없이 셸만 열어도 됩니다.
 
-| 계층 | 기술 |
-|------|------|
-| 프레임워크 | [Tauri 2](https://tauri.app) |
-| 백엔드 | Rust · portable-pty (ConPTY) · axum 0.7 |
-| 프론트엔드 | React 19 · TypeScript · Vite |
-| 터미널 | xterm.js + WebGL 애드온 |
-| 폰트 | Noto Sans KR (UI) · JetBrains Mono (터미널) |
+<p align="center"><img src="docs/images/new-session.png" alt="프로젝트, 셸, 에이전트를 고르는 새 세션 창" width="820" /></p>
 
-### 시스템 요구사항
+### ② 나란히 본다
 
-- **Windows 10/11** (x64)
-- [WebView2 런타임](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (Windows 11에 기본 포함)
-- [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022) — C++ 데스크톱 워크로드
-- Rust 1.90+ (`rustup` 설치 권장)
-- Node.js 24.15 이상 (24.x LTS)
-- **[Claude Code](https://claude.ai/code)** — 세션에서 `claude` 명령이 PATH에 있어야 합니다
-- SVN 연동: `svn` CLI가 PATH에 있어야 합니다 (선택)
-- Git 연동: `git` CLI가 PATH에 있어야 합니다 (선택)
-- 모바일 접속: PC와 모바일 기기 모두 [Tailscale](https://tailscale.com) 연결 필요
+최대 8칸까지 나눕니다. 세션을 끌어다 원하는 칸에 놓고, 자주 쓰는 배치는 저장해 두었다가 다시 부르세요.
+Claude 세션은 훅으로 상태와 컨텍스트 사용률을 읽어 옵니다. 승인을 기다리거나 비정상 종료된 세션은 상단의 **확인 필요**에 모입니다.
 
-### 개발 환경 설정
+> [!NOTE]
+> **확인 필요**에는 승인 단추가 없습니다. 내용을 보지 않고 승인하는 일이 없도록 그 세션으로 데려다주기만 합니다.
+
+세션이 많아지면 <kbd>Ctrl</kbd>+<kbd>K</kbd>로 세션과 명령을 한 번에 찾습니다.
+
+<p align="center"><img src="docs/images/find.png" alt="Ctrl+K로 여는 통합 찾기" width="820" /></p>
+
+### ③ 고친 것을 확인하고 커밋한다
+
+에이전트가 바꾼 파일과 diff를 앱 안에서 보고, **체크한 파일만** 커밋합니다. Git과 SVN을 모두 지원합니다.
+두 세션이 같은 파일을 고치면 경고합니다.
+
+<p align="center"><img src="docs/images/changes.png" alt="변경된 파일과 diff, 커밋 메시지를 보여 주는 변경 사항 창" width="820" /></p>
+
+### ④ 반복되는 흐름은 묶어 둔다
+
+"계획은 Claude, 검토는 Codex, 마지막은 내가 확인"처럼 늘 하던 순서를 워크플로로 그려 두세요.
+시작하면 단계마다 세션이 하나씩 열려 한 화면에 묶입니다. 검토에서 걸리면 앞 단계로 되돌리는 선도 그릴 수 있습니다.
+
+<p align="center"><img src="docs/images/workflow.png" alt="계획, 구현, 교차 검토, 사용자 확인 단계를 이은 워크플로 편집 화면" width="820" /></p>
+
+> [!IMPORTANT]
+> Lmux는 다음 단계를 스스로 실행하지 않습니다. 예약 실행도 없습니다. 시작과 확인은 늘 사람이 합니다.
+
+## 그 밖에
+
+- **사용량** — Claude와 Codex 계정의 5시간·주간 사용량을 상단에서 확인
+- **계정** — 여러 계정을 등록해 전환하고, Claude 세션마다 다른 계정을 지정
+- **옵시디언** — 홈에서 보관함의 노트를 읽고 편집
+- **WSL** — tmux로 연결해 Lmux를 닫아도 세션 유지
+- **트레이** — 창을 닫아도 세션은 계속 실행
+
+### 세 가지 색
+
+| 다크 | 라이트 | 핑크 |
+|:---:|:---:|:---:|
+| ![다크 테마](docs/images/theme-dark.png) | ![라이트 테마](docs/images/theme-light.png) | ![핑크 테마](docs/images/theme-pink.png) |
+
+<sub>모든 화면은 Lmux 0.3.0을 데모 프로젝트로 실행해 찍었습니다. 맨 위 머리 그림만 따로 그렸습니다.</sub>
+
+## 손에 익히면 좋은 키
+
+| 하고 싶은 일 | 키 |
+|---|---|
+| 세션 · 명령 찾기 | <kbd>Ctrl</kbd>+<kbd>K</kbd> |
+| 새 세션 | <kbd>Ctrl</kbd>+<kbd>N</kbd> |
+| 승인을 기다리는 세션으로 가기 | <kbd>Ctrl</kbd>+<kbd>J</kbd> |
+| 오른쪽 / 아래로 나누기 | <kbd>Ctrl</kbd>+<kbd>\\</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>\\</kbd> |
+| 1~8번 칸으로 이동 | <kbd>Ctrl</kbd>+<kbd>1</kbd> ~ <kbd>8</kbd> |
+| 지금 칸 크게 보기 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> |
+| 변경 사항 · 커밋 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> |
+
+<kbd>Ctrl</kbd>+<kbd>K</kbd>, <kbd>N</kbd>, <kbd>J</kbd>는 터미널에 초점이 있으면 터미널로 갑니다. <kbd>Ctrl</kbd>+<kbd>F6</kbd>으로 터미널에서 나온 뒤 누르세요. 전체 목록은 **설정 > 단축키**에 있습니다.
+
+## 직접 빌드하기
+
+아직 내려받을 수 있는 설치 파일이 없어 직접 빌드해야 합니다.
+
+**준비물** — Windows 10/11(x64), Node.js 24.15 이상(24.x), Rust 1.90 이상, [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022)(C++ 데스크톱 워크로드), [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)(Windows 11에는 기본 포함)
 
 ```powershell
-npm install
-npm run tauri dev
+git clone https://github.com/rkdehdgml/lmux.git
+cd lmux
+npm ci
+npx tauri build
 ```
 
-### 빌드
+설치 파일은 `src-tauri/target/release/bundle/nsis/`에 생깁니다. 개발 중에는 `npm run tauri dev`로 실행하세요.
+
+<details>
+<summary><b>쓰는 기능에 따라 더 필요한 것</b></summary>
+
+| 기능 | 필요한 것 |
+|---|---|
+| Claude 세션 | [Claude Code](https://claude.ai/code) (`claude`) |
+| Codex 세션 | [Codex CLI](https://github.com/openai/codex) (`codex`) |
+| 변경 사항 · 커밋 | `git` 또는 `svn` |
+| WSL 세션 | 배포판 안에 `tmux`, `socat` |
+
+</details>
+
+<details>
+<summary><b>시험 돌리기</b></summary>
 
 ```powershell
-# 프로덕션 빌드 (src-tauri/target/release/lmux.exe + NSIS 설치 파일)
-npm run tauri build
-```
-
-### 테스트
-
-```powershell
-cargo test --manifest-path src-tauri/Cargo.toml --lib
 npm test
-```
-
-### 모바일 접속 설정
-
-> **현재 상태:** 모바일 HTTP 서버와 PWA는 구현되어 있으나, Rust 서버의 TLS 통합이 아직 미완성이어서 QR 코드가 표시되지 않습니다. TLS 통합이 완성되면 아래 절차를 사용할 수 있습니다.
-
-**예정 절차 (TLS 통합 완성 후):**
-1. PC와 모바일 기기를 모두 같은 Tailscale 계정에 연결합니다.
-2. `tailscale cert <호스트명>`으로 TLS 인증서를 발급합니다.
-3. Lmux 설정 → **모바일** 탭에서 서버를 시작합니다.
-4. 화면의 QR 코드를 모바일 기기의 카메라로 스캔합니다.
-5. 모바일 화면에 6자리 코드가 표시되면, PC 화면의 코드와 일치하는지 확인한 뒤 PC에서 **승인** 버튼을 눌러 페어링을 완료합니다.
-
-**참고 사항:**
-- 모바일 서버는 Tailscale 100.64.0.0/10 대역에서만 접속을 허용합니다.
-- 터미널 입력 권한은 신뢰하는 기기에만 부여하세요.
-
-### 에이전트 제어 (`lmuxctl`)
-Lmux 세션 안의 Claude가 같은 Lmux의 다른 에이전트 세션(예: 오른쪽에 띄운 Codex)을 찾아 지시하고 결과를 읽게 합니다.
-- 설치 때 `lmuxctl.exe`가 앱과 같은 폴더에 깔리고, Lmux가 띄운 세션에서는 `lmuxctl`만 입력하면 됩니다.
-- `lmuxctl sessions` · `screen` · `send` · `wait` · `spawn` (자세한 사용법은 `lmuxctl help`와 [`skills/lmux-cli/SKILL.md`](skills/lmux-cli/SKILL.md)).
-- 제어 대상은 Lmux에서 **Claude·Codex 에이전트로 띄운 세션**뿐이며, 서버는 127.0.0.1에서만 열리고 토큰이 있어야 합니다. 지시는 대상이 쉬는 중일 때만 보내고, 승인 대기 중이면 보내지 않습니다.
-- Claude가 쓰게 하려면 `skills/lmux-cli/` 폴더를 `~/.claude/skills/lmux-cli/`로 복사하세요(Lmux는 사용자 설정을 자동으로 바꾸지 않습니다). PowerShell 예: `Copy-Item -Recurse -Force skills\lmux-cli $HOME\.claude\skills\`. 이미 있는 폴더는 덮어쓰니 먼저 백업하세요. 복사 뒤 Claude 세션을 새로 열면 적용됩니다. 묶음 안 세션을 우선하는 규칙은 `lmuxctl sessions`의 `[같은 묶음]` 표시로 확인합니다.
-
-### 라이선스
-
-[MIT](LICENSE)
-
----
-
-## English
-
-A lightweight AI coding agent multiplexer for Windows.  
-Run multiple Claude Code sessions side-by-side in a single window with real-time status, context, and usage monitoring.
-
-### Features
-
-- **Multi-session** — Run multiple Claude Code sessions in tabs or split panels
-- **Real terminal** — xterm.js + ConPTY (PowerShell 7, WSL, Git Bash, cmd)
-- **Context tracking** — Per-session context usage and status via Claude hooks
-- **Account usage** — Today / 5-hour / weekly token usage from local logs
-- **SVN & Git integration** — Per-session changed files, same-file conflict warnings
-- **Settings** — Shell profiles, theme, notifications, API keys, performance
-- **Mobile access (Tailscale)** — Browse terminal and files from a phone via PWA over Tailscale
-
-### Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| Framework | [Tauri 2](https://tauri.app) |
-| Backend | Rust · portable-pty (ConPTY) · axum 0.7 |
-| Frontend | React 19 · TypeScript · Vite |
-| Terminal | xterm.js + WebGL addon |
-| Fonts | Noto Sans KR (UI) · JetBrains Mono (terminal) |
-
-### Requirements
-
-- **Windows 10/11** (x64)
-- [WebView2 runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (included in Windows 11)
-- [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022) — Desktop development with C++
-- Rust 1.90+ (via `rustup`)
-- Node.js 24.15+ (24.x LTS)
-- **[Claude Code](https://claude.ai/code)** — `claude` must be on PATH
-- SVN integration: `svn` CLI on PATH (optional)
-- Git integration: `git` CLI on PATH (optional)
-- Mobile access: [Tailscale](https://tailscale.com) on both PC and mobile device
-
-### Quick Start
-
-```powershell
-npm install
-npm run tauri dev    # dev server with hot reload
-npm run tauri build  # production build + NSIS installer
-```
-
-### Testing
-
-```powershell
 cargo test --manifest-path src-tauri/Cargo.toml --lib
-npm test
 ```
 
-### Mobile Setup
+</details>
 
-> **Current status:** The mobile HTTP server and PWA are implemented, but TLS integration in the Rust server is not yet complete, so the QR code is not displayed. The pairing flow will be available once TLS support is added.
+## 에이전트가 에이전트를 부를 때
 
-**Planned flow (once TLS integration is complete):**
-1. Connect both PC and mobile device to the same Tailscale account.
-2. Issue a TLS certificate with `tailscale cert <hostname>`.
-3. Start the server from Lmux Settings → **Mobile** tab.
-4. Scan the QR code on screen with your mobile camera.
-5. When a 6-digit code appears on the mobile screen, verify it matches the code shown on the PC, then click **Approve** to complete pairing.
+Lmux 안의 Claude는 `lmuxctl`로 옆 칸의 Codex에게 일을 맡기고 결과를 읽을 수 있습니다.
 
-**Notes:**
-- The mobile server only accepts connections from Tailscale 100.64.0.0/10 addresses.
-- Grant terminal input permission only to trusted devices.
+```powershell
+lmuxctl sessions    # 지금 떠 있는 세션 보기
+lmuxctl help        # screen · send · wait · spawn 등 전체 사용법
+```
 
-### Agent control (`lmuxctl`)
-Lets a Claude running inside a Lmux session find another agent session in the same Lmux (e.g. a Codex pane), send it instructions and read its screen.
-- `lmuxctl.exe` is installed next to the app; inside Lmux sessions just type `lmuxctl` (`sessions`, `screen`, `send`, `wait`, `spawn`; see `lmuxctl help` and `skills/lmux-cli/SKILL.md`).
-- Only sessions started as **Claude or Codex agents** can be controlled. The server listens on 127.0.0.1 only and requires a token. Instructions are sent only when the target is idle, never while it is waiting for an approval.
-- Copy `skills/lmux-cli/` to `~/.claude/skills/` to let Claude use it (Lmux does not modify your settings).
+- 제어할 수 있는 것은 Lmux에서 **Claude·Codex 에이전트로 띄운 세션**뿐입니다.
+- 서버는 `127.0.0.1`에서만 열리고 토큰이 있어야 합니다.
+- 상대가 쉬고 있을 때만 지시를 보내고, 승인 대기 중이면 보내지 않습니다.
 
-### License
+Claude에게 사용법을 알려 주려면 **설정 > 스킬**에서 `lmux-cli` 스킬을 설치하세요. 내용은 [`SKILL.md`](skills/lmux-cli/SKILL.md)에 있습니다.
 
-[MIT](LICENSE)
+## 아직 안 되는 것
+
+- **휴대폰 접속** — 서버와 화면은 있지만 TLS 연결이 끝나지 않아 QR 코드로 연결할 수 없습니다. 완성되면 [Tailscale](https://tailscale.com) 사설망 안에서만 접속하게 됩니다.
+- **Codex 알림** — Codex 세션은 작업 완료와 승인 대기를 PC 알림으로 알려 주지 않습니다.
+
+## 만든 재료
+
+[Tauri 2](https://tauri.app) · Rust · portable-pty(ConPTY) · React 19 · TypeScript · [xterm.js](https://xtermjs.org) · Noto Sans KR · JetBrains Mono
+
+설계 결정과 작업 기록은 [`docs/`](docs/index.md)에 있습니다.
+
+[MIT 라이선스](LICENSE)
