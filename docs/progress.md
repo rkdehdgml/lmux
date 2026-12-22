@@ -376,3 +376,9 @@ D141. 바뀐 파일: src/workflow.ts, workflowLaunch.ts, WorkflowEditor.tsx, New
 - 수정: `loadFontSoon`이 최대 1초만 기다린다. 늦게 온 글꼴은 글자 크기를 다시 재서 반영한다. 터미널 열기와 설정 변경이 함께 쓴다.
 - 검증: 같은 조건의 실제 앱에서 터미널이 열림, vitest 385, tsc 0. Rust 코드는 바꾸지 않아 다시 돌리지 않음. Codex 48차 재검토 통과.
 - 남은 문제: 새로고침 7번 뒤 요청이 멈추는 현상(`docs/handoff.md`).
+
+## 제목 표시줄을 상단 한 줄에 합치기 (2026-12-22, 노트북)
+- 한 일: D148. `src/WindowButtons.tsx`(새 파일, 시험 6건), `App.tsx` titlebar 틀 두 곳, `shell.css`, `tauri.conf.json` `decorations`, `capabilities/default.json` 창 권한 4개.
+- 검증: tsc 0, vitest 49파일 391, cargo lib 684(무시 12), lmuxctl 29, clippy `--all-targets -D warnings` 깨끗. Codex 1차 중간 1·낮음 1 수정, 2차 0건(`docs/reviews/titlebar.md`).
+- 실제 앱 확인(DevTools로 마우스·키 입력을 보냄, cmd 세션): 창 단추 셋, 최대화 시 작업 영역에 맞음, 최소 폭에서 겹침 없음, 설정·계정 창이 열린 동안 창 단추, 단추를 누른 뒤 터미널 입력 유지, 닫기 → 트레이 숨김, 사이드바, 세션 만들기·이름·고정·삭제·다시 시작, 배치·끌어 놓기·경계선·저장된 화면, 찾기, 확인 필요, 홈 탭, 워크플로 편집기, 설정 9탭·테마 3종 저장, 변경 사항(확인 취소 → 커밋 안 됨, 확인 → 고른 파일만), 단축키. 콘솔 오류 0.
+- 남은 문제: 상단 끌기·두 번 누르기·가장자리 크기 조절·트레이에서 열기는 실제 마우스로 미확인(Codex computer use는 자체 안전 규칙으로 터미널 앱을 조작하지 않음. 사용자가 직접 확인하기로 함). Claude·Codex 세션, 워크플로 실행, 계정 전환, 스킬 설치, 모바일은 시험하지 않음. `scripts/e2e`는 돌리지 않음.

@@ -60,6 +60,7 @@ import { coalesced, latestOnly } from "./serial";
 import { applyTheme } from "./theme";
 import { setTerminalPrefs } from "./terminalPrefs";
 import { useMinimized } from "./useMinimized";
+import { WindowButtons } from "./WindowButtons";
 import { useSessionDrag } from "./useSessionDrag";
 
 type Exit = { id: string; run: number; code: number };
@@ -600,6 +601,11 @@ export default function App() {
   if (!state) {
     return (
       <div className="app">
+        {/* 상태를 읽지 못해도 창을 옮기고 닫을 수 있어야 한다 */}
+        <div className="titlebar" data-tauri-drag-region>
+          <div className="topbar" data-tauri-drag-region />
+          <WindowButtons onError={setNotice} />
+        </div>
         <div className="empty muted">{notice ?? "불러오는 중"}</div>
       </div>
     );
@@ -785,7 +791,9 @@ export default function App() {
 
   return (
     <div className="app">
-      <header className="topbar" inert={covered}>
+      {/* 끌기 영역은 누른 요소 자신에만 적용된다. header가 inert인 동안은 바깥 틀이 받는다. */}
+      <div className="titlebar" data-tauri-drag-region>
+      <header className="topbar" inert={covered} data-tauri-drag-region>
         <button
           className="btn ghost icon-btn"
           aria-label="사이드바 접기 · 펴기"
@@ -813,7 +821,7 @@ export default function App() {
           onTranspose={() => arrange((v) => ({ ...v, tree: transpose(v.tree) }))}
           onOpenSaved={() => setModal({ type: "layouts" })}
         />
-        <div className="topbar-spacer" />
+        <div className="topbar-spacer" data-tauri-drag-region />
         <button className="btn ghost top-find" aria-label="세션 · 명령 찾기" title="세션 · 명령 찾기 (Ctrl+K)" onClick={() => setModal({ type: "quick" })}>
           <SearchIcon />
           <span>찾기</span>
@@ -838,6 +846,8 @@ export default function App() {
           <GearIcon />
         </button>
       </header>
+      <WindowButtons onError={setNotice} />
+      </div>
       {modal?.type !== "accounts" && noticeBanner && <div inert={covered}>{noticeBanner}</div>}
       <div
         className={`workspace${sidebarHidden ? " no-sidebar" : ""}`}

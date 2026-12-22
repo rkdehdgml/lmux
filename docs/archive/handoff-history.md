@@ -195,3 +195,22 @@
 **알려진 한계**: 시스템 지침도 강제가 아님, `codex -c`는 도움말에 Deprecated, Windows cmd·Git Bash 호출문 실제 미확인, 요청 대기 중 '진행 중' 표시, 지침서 파일 존재 확인 없음.
 
 **검토 방식**: 옆에 띄운 Codex 세션에 `lmuxctl send`로 `docs/reviews/workflow-brief-rN.md`를 읽게 하고(읽기 전용), 전송 전후 `src src-tauri/src docs/superpowers docs/mockups CLAUDE.md skills` 해시를 비교한다. 빌드·시험은 **한 번에 하나씩**(동시에 돌리면 conhost R6016 충돌). 서브 에이전트는 sonnet.
+
+---
+
+## 지난 상태 (2026-12-22 오후, 회사 PC)
+- 버전 **0.3.0**. 결정 D137~D147(`docs/decisions.md`), 기록 `docs/progress.md` 마지막 절, 검토 `docs/reviews/workflow-r8.md`.
+- **디자인 개편 B안의 주요 화면을 구현했다**(D147). 상단 한 줄, 확인 필요 목록, Windows·WSL 사용량 묶음, 패널 머리글 30px와 정보 카드, 사이드바 폭 조절, 통합 찾기(Ctrl+K), 설정·워크플로·옵시디언 화면, 라이트 대비.
+- 시험: tsc 0, vitest 385, cargo lib 684, lmuxctl 29, clippy 깨끗. Codex 48차 재검토까지 높음·중간 0.
+- 실제 앱은 시험용 빌드에서 **cmd 세션으로만** 확인했다(항목은 `docs/progress.md`). Claude·Codex 세션과 사용자 확인은 남았다.
+
+**노트북에서 먼저 할 일: 제목 표시줄을 상단 한 줄에 합치기** (2026-12-22 사용자 지시. 코드는 아직 손대지 않았다)
+
+Orca처럼 윈도우 기본 제목 표시줄을 없애고, 최소화·최대화·닫기 단추를 Lmux 상단 줄 오른쪽 끝에 둔다.
+1. `src-tauri/tauri.conf.json` 창 설정에 `"decorations": false`. 미리보기용 설정 파일은 `windows` 배열을 통째로 바꾸므로 **거기에도 같은 값**을 넣는다.
+2. `src-tauri/capabilities/default.json`에 `core:window:allow-start-dragging`, `allow-minimize`, `allow-toggle-maximize`, `allow-close`(앞에 모두 `core:window:`).
+3. `src/App.tsx`의 `<header className="topbar" inert={covered}>`를 새 바깥 틀(`titlebar`)로 감싸고 창 단추는 그 옆에 둔다. header 안에 넣으면 설정을 연 동안 `inert`라 눌리지 않는다. 끌기 영역(`data-tauri-drag-region`)은 틀, header, `.topbar-spacer`에 붙인다(누른 요소 자신에만 적용된다).
+4. 상태를 읽기 전의 "불러오는 중" 화면에도 창 단추를 넣는다. 없으면 읽기에 실패했을 때 창을 닫을 단추가 없다.
+5. `.settings-overlay`·`.accounts-overlay`·`.changes-overlay`는 `inset:0`이라 상단을 덮는다. `top`을 상단 줄 높이(40px)로 내린다.
+6. 닫기는 `getCurrentWindow().close()`를 쓴다. 그래야 트레이로 숨기는 기존 처리(`CloseRequested`)를 그대로 탄다.
+7. 확인: 끌어 옮기기, 두 번 눌러 최대화, 가장자리로 크기 조절, 최대화했을 때 화면 밖으로 넘치지 않는지, 라이트·핑크, 900px 폭, 트레이 숨김. `<dialog>`가 열린 동안은 창 단추도 막힌다(작업 표시줄과 Alt+F4는 된다). 최대화 단추에 마우스를 올릴 때 뜨는 Windows 배치 메뉴는 사라질 수 있다.
