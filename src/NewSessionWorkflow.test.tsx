@@ -51,7 +51,7 @@ test("워크플로를 고르면 조합 안내: 1개 단독, 2개 묶음", async 
   fireEvent.change(pick, { target: { value: "one" } });
   expect(screen.getByTestId("wf-preview").textContent).toContain("세션 1개 · 묶음 없음");
   fireEvent.change(pick, { target: { value: "two" } });
-  expect(screen.getByTestId("wf-preview").textContent).toContain("세션 2개를 띄워 묶음으로 묶어요");
+  expect(screen.getByTestId("wf-preview").textContent).toContain("세션 2개를 띄워 2분할 묶음으로 묶어요");
   expect(screen.queryByLabelText("에이전트")).toBeNull();
 });
 

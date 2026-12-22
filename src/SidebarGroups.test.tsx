@@ -170,7 +170,7 @@ test("묶음 이름 바꾸기: 연필 → 입력 → Enter로 저장, Esc·같�
 
 test("하단에 묶음 규칙 문구", () => {
   show();
-  expect(screen.getByText("최대 4개까지 세션을 묶을 수 있고 4개까지 분할이 가능합니다.")).toBeTruthy();
+  expect(screen.getByText("최대 8개까지 세션을 묶을 수 있고 8개까지 분할이 가능합니다.")).toBeTruthy();
 });
 
 test("놓을 자리 표시: 세션 줄·멤버 앞뒤·묶음 카드·거부·빈 영역", () => {

@@ -247,10 +247,21 @@ pub fn command(
             let script = posix_run("\"${SHELL:-sh}\"");
             cmd.args(["--exec", "sh", "-c", WSL_LOGIN, &script]);
             cmd.env(RUN_ENV, line);
-            // 이 목록에 있는 변수만 WSL 안으로 전달된다.
+        }
+        // 이 목록에 있는 변수만 WSL 안으로 전달된다. 데이터 폴더를 따로 쓰는 앱(미리보기)은 그 폴더도 넘겨
+        // WSL에서 부른 `lmuxctl.exe`가 다른 Lmux(설치판)에 붙지 않게 한다.
+        let mut add: Vec<String> = Vec::new();
+        if run.is_some() {
+            add.push(format!("{RUN_ENV}/u"));
+        }
+        if std::env::var("LMUX_DATA_DIR").is_ok_and(|d| !d.is_empty()) {
+            add.push("LMUX_DATA_DIR".into());
+        }
+        if !add.is_empty() {
+            let add = add.join(":");
             let shared = match cmd.get_env("WSLENV").and_then(|v| v.to_str()) {
-                Some(list) if !list.is_empty() => format!("{list}:{RUN_ENV}/u"),
-                _ => format!("{RUN_ENV}/u"),
+                Some(list) if !list.is_empty() => format!("{list}:{add}"),
+                _ => add,
             };
             cmd.env("WSLENV", shared);
         }

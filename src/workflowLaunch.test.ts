@@ -56,12 +56,12 @@ test("같은 에이전트 3단계도 세션 3개: 이름 [1]..[3]은 단계 제�
   expect(calls("groups_set")[0].groups).toHaveLength(1);
 });
 
-test("5~8개는 앞 4개만 묶음에 넣고 9개 이상은 세션을 만들기 전에 막는다", async () => {
+test("5~8개도 모두 묶음에 넣고 9개 이상은 세션을 만들기 전에 막는다", async () => {
   setup();
   const mk = (k: number) => wf(Array.from({ length: k }, (_, i) => n(`n${i}`, "claude")));
   await launchWorkflow({ workflow: mk(5), projectId: "p", name: "x", shell: "s", lessonsOn: false });
   expect(calls("session_create")).toHaveLength(5);
-  expect((calls("groups_set")[0].groups as { members: string[] }[])[0].members).toEqual(["s1", "s2", "s3", "s4"]);
+  expect((calls("groups_set")[0].groups as { members: string[] }[])[0].members).toEqual(["s1", "s2", "s3", "s4", "s5"]);
   expect(calls("run_start")[0].sessions).toHaveLength(5);
   invoke.mockClear();
   setup();

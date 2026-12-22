@@ -65,7 +65,8 @@ pub fn parse(event: &str, body: &[u8]) -> Result<Hook, String> {
                 });
             Ok(Hook::Permission { request })
         }
-        "Stop" => Ok(Hook::Stop),
+        // 중단도 응답이 끝난 것이다. `Stop`이 오지 않아 이것이 없으면 "작업 중"에 묶인다.
+        "Stop" | crate::hooks::INTERRUPT_EVENT => Ok(Hook::Stop),
         "SessionEnd" | "SubagentStop" => Ok(Hook::End),
         other => Err(format!("unknown event: {other}")),
     }
@@ -229,6 +230,12 @@ mod tests {
     fn parses_stop() {
         let body = br#"{"hook_event_name":"Stop"}"#;
         assert_eq!(parse("Stop", body).unwrap(), Hook::Stop);
+    }
+
+    #[test]
+    fn an_interrupted_turn_ends_as_done() {
+        let hook = parse("Interrupt", br#"{"hook_event_name":"Interrupt","reason":"stop"}"#).unwrap();
+        assert_eq!(next(Some(Live::Working), hook), Some(Live::Done));
     }
 
     #[test]

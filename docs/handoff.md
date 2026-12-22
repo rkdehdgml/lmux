@@ -2,17 +2,26 @@
 
 이 파일에는 **지금 상태 하나만** 둔다. 새 상태를 쓰면 이 절을 고쳐 쓰고, 지난 내용은 `docs/archive/handoff-history.md` 맨 아래에 옮긴다. 문서 목차는 `docs/index.md`.
 
-## 최신 상태 (2026-12-21 18시, 회사 PC → 집 PC)
-- 버전 **0.3.0**. 워크플로·홈·옵시디언·`lmuxctl` 워크플로 명령 전체를 이번 커밋에 담았다(이전에 커밋 안 한 0.2.2 작업분 포함). 결정은 `docs/decisions.md` D137~D142, 기록은 `docs/progress.md` 마지막 절들, 검토는 `docs/reviews/workflow-r7.md`.
-- 워크플로 전달 방식(D142): 세션은 첫 메시지 없이 뜨고, 짧은 규칙을 시스템 지침으로 넣는다(Claude `--append-system-prompt-file`, Codex `-c developer_instructions`). 에이전트는 `lmuxctl context`로 자기 단계만 받는다. 홈 카드의 "다음 단계 보내기"·"확인 후 다음으로"는 사람이 누를 때만 보낸다.
-- **진행 중**: 세션 단위를 "에이전트 단계 하나당 세션 하나"(최대 8개, 앞 4개만 묶음, 나머지는 묶음 밖)로 바꿨다(사용자 요청: 3단계면 세션 3개, D143). Codex 21차(높음 3·중간 2)는 모두 수정, 22차 높음 1(한 세션이 두 Run에 겹칠 때 handoff 대상 Run 불일치)은 커밋 직전에 `control/wf_api.rs` `wf_check_handoff`로 수정 — **Codex 재검토(23차)는 아직 안 함.** 커밋 시점 시험: tsc 0, vitest 363, cargo lib 661, lmuxctl 29, clippy 깨끗.
+## 최신 상태 (2026-12-22, 회사 PC)
+- 버전 **0.3.0**. 결정 D137~D146(`docs/decisions.md`), 기록 `docs/progress.md` 마지막 절들, 검토 `docs/reviews/workflow-r7.md`.
+- 워크플로 전달(D142): 첫 메시지 없이 뜨고 짧은 규칙을 시스템 지침으로, 단계는 `lmuxctl context`. 세션 단위(D143): 에이전트 단계 하나당 세션 하나(최대 8, 모두 한 묶음에 단계마다 한 칸, D145).
+- Codex 21~41차 반영, **41차 높음·중간 0 통과**. 시험: tsc 0, vitest 368, cargo lib 683, lmuxctl 29, clippy 깨끗.
+
+- 커밋: 2026-12-22 작업 전부를 origin/main에 푸시(사용자 지시, 노트북에서 이어서 작업).
+- 사용자가 미리보기에서 확인함: 입력 없이 1→2→3 전달, 5단계 5칸 표시, Esc 중단 뒤 상태 해제.
+- 아직 확인 못 함: 인계 표시(D146)를 받은 에이전트가 `context`를 먼저 부르는지, 홈 "다음 단계 보내기", 6~8칸. 인계 표시가 든 미리보기는 회사 PC에만 있으므로 노트북에서는 새로 빌드한다.
 
 **이어서 할 일(순서대로)**
-1. Codex 23차: `docs/reviews/workflow-brief-r22.md`의 수정 내용 + 22차 H1 수정(`wf_check_handoff`가 대상의 `run_index`도 같은 Run인지 확인)을 재검토. 동작 변화 확인: Run 구성원이 Run 밖 세션(예: 검토용 Codex)으로 handoff하면 이제 403 — 사용자에게 이게 괜찮은지 물을 것.
-2. 높음·중간 0까지 반복 → `docs/reviews/workflow-r7.md`에 21~23차 기록.
-3. 미리보기 빌드로 사용자 확인: 3단계 워크플로 → 세션 3개, 빈 화면으로 뜨는지, 요청 입력 후 `context`·handoff를 에이전트가 따르는지, 홈 버튼, 연결선(따라오기·곡선·우회·Esc).
-4. 사용자 확인 통과 뒤 최종 설치 파일. 그다음 빌드 캐시 삭제(사용자 지시).
-5. 그 뒤 디자인 개선: Orca(https://github.com/stablyai/orca) UI/UX 참고 — **워크플로 기능이 정상화된 뒤에만**(사용자 지시).
+1. 위 "아직 확인 못 함" 세 가지를 미리보기에서 사용자 확인.
+2. 디자인 구현 **전에** 고칠 결함: `src/ChangesPanel.tsx:174,197`의 커밋·되돌리기가 확인 없이 실행됨. `window.confirm`을 `await` 없이 쓰는데, Tauri에서는 결과가 Promise라 늘 통과한다는 분석이다. 고치는 법은 `docs/design/orca-uiux-analysis.md` 2.1절·8.1절. **코드 읽기로 찾았고 앱에서 재현하지 않았다.** 고치기 전에는 변경 사항 창의 커밋·되돌리기를 조심한다.
+3. 디자인 개편(B안) 구현. 아래 결정을 따른다.
+4. 사용자 확인 통과 뒤 최종 설치 파일. 그다음 회사 PC의 빌드 캐시·미리보기·임시 스크립트 삭제(사용자 지시).
+
+**디자인 결정(2026-12-22 사용자)**
+- B안으로 확정. 기준은 `docs/design/orca-uiux-analysis.md` 8절과 `docs/mockups/Redesign-B.html`.
+- 상단 사용량은 Windows와 WSL을 따로 묶어 표시(8.3절).
+- 바꿔도 결과가 같은 설정 목록은 8.6절.
+- 분석 문서의 `파일:줄`은 코드가 바뀌어 어긋난 곳이 있다. 고칠 때는 이름으로 찾는다.
 
 **알려진 한계**: 시스템 지침도 강제가 아님, `codex -c`는 도움말에 Deprecated, Windows cmd·Git Bash 호출문 실제 미확인, 요청 대기 중 '진행 중' 표시, 지침서 파일 존재 확인 없음.
 

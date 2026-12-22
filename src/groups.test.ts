@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { SessionGroup, SessionRecord } from "./api";
-import { CROSS_MESSAGE, describeDrop, dropOnto, FULL_MESSAGE, groupOf, type Hit, MAX_GROUP } from "./groups";
+import { CROSS_MESSAGE, describeDrop, dropOnto, FULL_MESSAGE, groupOf, type Hit, MAX_GROUP, runMembers } from "./groups";
 
 const rec = (id: string, projectId = "p1"): SessionRecord => ({
   id, projectId, name: id, shell: "powershell", agent: "none", customCommand: "",
@@ -41,13 +41,13 @@ test("다른 프로젝트 세션은 묶을 수 없고 입력은 그대로", () =
   expect(JSON.stringify(before)).toBe(copy);
 });
 
-test("묶음 카드에 놓으면 끝에 붙고, 4개가 차 있으면 거부한다", () => {
+test("묶음 카드에 놓으면 끝에 붙고, 8개가 차 있으면 거부한다", () => {
   const out = groupsOf(run([g("g1", ["a", "b"])], "c", { kind: "group", group: "g1" }));
   expect(out[0].members).toEqual(["a", "b", "c"]);
-  const full = [g("g1", ["a", "b", "c", "d"])];
+  const full = [g("g1", ["a", "b", "c", "d", "f1", "f2", "f3", "f4"])];
   expect(run(full, "e", { kind: "group", group: "g1" })).toEqual({ error: FULL_MESSAGE });
   expect(run(full, "e", { kind: "member", group: "g1", id: "a", after: true })).toEqual({ error: FULL_MESSAGE });
-  expect(MAX_GROUP).toBe(4);
+  expect(MAX_GROUP).toBe(8);
 });
 
 test("멤버 앞·뒤에 놓으면 묶음 안 순서만 바뀐다(길이 그대로, 중복 없음)", () => {
@@ -93,7 +93,7 @@ test("다른 묶음에 든 세션 위에 놓으면 그 묶음에 합류한다(�
 
 test("describeDrop은 dropOnto와 같은 판단을 문구로 돌려준다", () => {
   expect(describeDrop([], sessions, "b", { kind: "session", id: "a" })).toContain("새 묶음");
-  expect(describeDrop([g("g1", ["a", "b", "c", "d"])], sessions, "e", { kind: "group", group: "g1" })).toBe(FULL_MESSAGE);
+  expect(describeDrop([g("g1", ["a", "b", "c", "d", "f1", "f2", "f3", "f4"])], sessions, "e", { kind: "group", group: "g1" })).toBe(FULL_MESSAGE);
   expect(describeDrop([], sessions, "a", { kind: "session", id: "a" })).toBeNull();
   expect(describeDrop([g("g1", ["a", "b"])], sessions, "a", { kind: "member", group: "g1", id: "b", after: true })).toContain("순서");
 });
@@ -102,4 +102,13 @@ test("groupOf는 세션이 든 묶음을 찾는다", () => {
   const all = [g("g1", ["a", "b"])];
   expect(groupOf(all, "b")?.id).toBe("g1");
   expect(groupOf(all, "c")).toBeUndefined();
+});
+
+test("워크플로 터미널: 묶음에 없는 단계도 뒤에 붙이고, 지운 세션은 빼고 8개까지", () => {
+  expect(runMembers(g("g1", ["b", "a"]), ["a", "b", "c", "ghost"], sessions)).toEqual(["b", "a", "c"]);
+  // 단계 하나를 빼고 다른 세션을 넣었어도 단계가 밀려나지 않는다.
+  const steps = ["a", "b", "c", "d", "f1", "f2", "f3", "f4"];
+  const known = [...sessions, ...steps.slice(4).map((id) => rec(id))];
+  expect(runMembers(g("g1", ["e", ...steps.slice(1)]), steps, known)).toEqual([...steps.slice(1), "a"]);
+  expect(runMembers(g("g1", ["e", "a"]), ["a", "b"], sessions)).toEqual(["e", "a", "b"]);
 });

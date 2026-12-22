@@ -35,7 +35,7 @@ export function layoutShortcut(e: Key & { metaKey?: boolean }): LayoutShortcut |
   if (e.code === "Enter") return e.shiftKey ? { type: "maximize" } : null;
   // 터미널은 Tab을 셸에 보내므로, 터미널 밖으로 나가는 키가 따로 필요하다.
   if (e.code === "F6") return e.shiftKey ? null : { type: "leave" };
-  const digit = /^Digit([1-4])$/.exec(e.code);
+  const digit = /^Digit([1-8])$/.exec(e.code);
   if (!digit) return null;
   const index = Number(digit[1]) - 1;
   // Ctrl+Shift+N: 초점 패널의 세션을 N번 패널과 바꾼다.
@@ -66,6 +66,15 @@ export function focusOf(el: Element | null): Focus {
 
 /** 세션에 글을 써 넣는 단축키. 입력칸에서 쓰는 중이거나 IME 조합 중이면 가로채지 않는다. */
 const WRITES_SESSION: AppShortcut["type"][] = ["approve", "compact"];
+
+/**
+ * 창이 화면을 덮고 있어 단축키를 적용하면 안 되는지. 대화상자와 전체를 덮는 창(설정·계정·변경 사항)에서는 모두 막고,
+ * 홈에서는 보이지 않는 세션을 건드리는 것만 막는다(가려진 세션에 승인이 가지 않게).
+ */
+export function shortcutCovered(type: AppShortcut["type"], homeOpen: boolean, doc: ParentNode = document): boolean {
+  if (doc.querySelector("dialog[open], .settings-overlay, .accounts-overlay, .changes-overlay")) return true;
+  return homeOpen && (WRITES_SESSION.includes(type) || type === "closePane");
+}
 
 /**
  * 앱이 가져가는 단축키. 그 밖의 키는 터미널로 간다(`null`).
@@ -129,8 +138,8 @@ export const SHORTCUTS: ShortcutRow[] = [
   { type: "nextWaiting", section: "세션", label: "승인 기다리는 세션으로 바로 가기", keys: ["Ctrl+J"], ...first },
   { type: "split", section: "화면 분할", label: "오른쪽으로 분할", keys: ["Ctrl+\\"] },
   { type: "split", section: "화면 분할", label: "아래로 분할", keys: ["Ctrl+Shift+\\"] },
-  { type: "focus", section: "화면 분할", label: "패널로 이동", keys: ["Ctrl+1 ~ 4"] },
-  { type: "swap", section: "화면 분할", label: "지금 패널을 그 번호 패널과 바꾸기", keys: ["Ctrl+Shift+1 ~ 4"] },
+  { type: "focus", section: "화면 분할", label: "패널로 이동", keys: ["Ctrl+1 ~ 8"] },
+  { type: "swap", section: "화면 분할", label: "지금 패널을 그 번호 패널과 바꾸기", keys: ["Ctrl+Shift+1 ~ 8"] },
   { type: "maximize", section: "화면 분할", label: "지금 패널 크게 보기 · 되돌리기", keys: ["Ctrl+Shift+Enter"] },
   { type: "equalize", section: "화면 분할", label: "패널 크기 똑같이 맞추기", keys: ["Ctrl+Shift+="] },
   { type: "leave", section: "화면 분할", label: "터미널에서 레이아웃 단추로 나가기 · 돌아오기", keys: ["Ctrl+F6"] },

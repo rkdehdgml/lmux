@@ -251,7 +251,7 @@ pub struct SessionGroup {
 }
 
 /// 한 묶음의 최대 세션 수(화면 분할 최대 수와 같다).
-pub const MAX_GROUP: usize = 4;
+pub const MAX_GROUP: usize = 8;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -279,7 +279,7 @@ pub struct State {
 }
 
 impl State {
-    /// 없는 세션·다른 프로젝트 세션·겹친 세션을 빼고, 2개 미만이거나 4개를 넘는 묶음은 없앤다.
+    /// 없는 세션·다른 프로젝트 세션·겹친 세션을 빼고, 2개 미만이거나 8개를 넘는 묶음은 없앤다.
     /// 세션·프로젝트를 지운 뒤와 저장 파일을 열 때 부른다.
     fn prune_groups(&mut self) {
         let mut used = std::collections::HashSet::new();
@@ -759,7 +759,7 @@ impl Store {
         })
     }
 
-    /// 묶음 전체를 바꾼다. 규칙(같은 프로젝트·세션당 한 묶음·2~4개)을 어기면 아무것도 저장하지 않는다.
+    /// 묶음 전체를 바꾼다. 규칙(같은 프로젝트·세션당 한 묶음·2~8개)을 어기면 아무것도 저장하지 않는다.
     pub fn set_groups(&mut self, groups: Vec<SessionGroup>) -> Result<(), String> {
         self.change(|state| {
             let mut ids = std::collections::HashSet::new();
@@ -773,7 +773,7 @@ impl Store {
                     return Err("묶음 번호가 겹쳐요".into());
                 }
                 if !(2..=MAX_GROUP).contains(&g.members.len()) {
-                    return Err("최대 4개까지 세션을 묶을 수 있고 4개까지 분할이 가능합니다.".into());
+                    return Err("최대 8개까지 세션을 묶을 수 있고 8개까지 분할이 가능합니다.".into());
                 }
                 for m in &g.members {
                     let session = state.sessions.iter().find(|s| &s.id == m).ok_or("없는 세션이 묶음에 있어요")?;
@@ -1365,13 +1365,13 @@ mod tests {
         }
     }
 
-    /// 프로젝트 둘, 첫 프로젝트에 세션 5개, 둘째에 1개.
+    /// 프로젝트 둘, 첫 프로젝트에 세션 9개, 둘째에 1개.
     fn group_fixture(label: &str) -> (Temp, Store, String, String, Vec<String>, String) {
         let temp = Temp::new(label);
         let (mut store, _) = Store::open(&temp.0.join("data"));
         let a = add(&mut store, &temp.sub("a")).unwrap();
         let b = add(&mut store, &temp.sub("b")).unwrap();
-        let mine: Vec<String> = (0..5)
+        let mine: Vec<String> = (0..9)
             .map(|_| store.add_session(&a.id, "", "powershell", Agent::None, "").unwrap().id)
             .collect();
         let other = store.add_session(&b.id, "", "powershell", Agent::None, "").unwrap().id;
@@ -1379,11 +1379,12 @@ mod tests {
     }
 
     #[test]
-    fn groups_must_be_two_to_four_sessions_of_one_project() {
+    fn groups_must_be_two_to_eight_sessions_of_one_project() {
         let (_t, mut store, a, _b, s, other) = group_fixture("groups-rules");
         let ok = |m: &[&str]| group("g1", &a, m);
         assert!(store.set_groups(vec![ok(&[&s[0]])]).is_err(), "1개");
-        assert!(store.set_groups(vec![ok(&[&s[0], &s[1], &s[2], &s[3], &s[4]])]).is_err(), "5개");
+        let all: Vec<&str> = s.iter().map(String::as_str).collect();
+        assert!(store.set_groups(vec![ok(&all)]).is_err(), "9개");
         assert!(store.set_groups(vec![ok(&[&s[0], "nope"])]).is_err(), "없는 세션");
         assert!(store.set_groups(vec![ok(&[&s[0], &other])]).is_err(), "다른 프로젝트");
         assert!(store.set_groups(vec![ok(&[&s[0], &s[0]])]).is_err(), "같은 세션 두 번");
@@ -1404,8 +1405,8 @@ mod tests {
         assert!(store.state().groups.is_empty(), "거절된 것은 저장하지 않는다");
         store.set_groups(vec![ok(&[&s[0], &s[1]]), group("g2", &a, &[&s[2], &s[3], &s[4]])]).unwrap();
         assert_eq!(store.state().groups.len(), 2);
-        store.set_groups(vec![group("g1", &a, &[&s[0], &s[1], &s[2], &s[3]])]).unwrap();
-        assert_eq!(store.state().groups[0].members.len(), 4);
+        store.set_groups(vec![group("g1", &a, &all[..8])]).unwrap();
+        assert_eq!(store.state().groups[0].members.len(), 8);
     }
 
     #[test]
@@ -2013,8 +2014,8 @@ mod tests {
     fn rejects_layouts_the_screen_cannot_show() {
         let temp = Temp::new("layout-reject");
         let (mut store, _) = Store::open(&temp.0);
-        let five = (0..4).fold(pane("s0"), |tree, _| split(0.5, tree, pane("s")));
-        assert!(store.set_layout(five.clone()).is_err());
+        let nine = (0..8).fold(pane("s0"), |tree, _| split(0.5, tree, pane("s")));
+        assert!(store.set_layout(nine.clone()).is_err());
         for ratio in [0.1, 0.9, f64::NAN] {
             assert!(
                 store
@@ -2023,7 +2024,7 @@ mod tests {
                 "{ratio}"
             );
         }
-        assert!(store.save_layout("a", five).is_err());
+        assert!(store.save_layout("a", nine).is_err());
         assert!(store.save_layout("  ", pane("a")).is_err());
         assert!(store.save_layout(&"가".repeat(41), pane("a")).is_err());
         for n in 0..20 {

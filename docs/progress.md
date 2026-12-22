@@ -327,3 +327,35 @@ D141. 바뀐 파일: src/workflow.ts, workflowLaunch.ts, WorkflowEditor.tsx, New
 - 프런트: `npm ci --offline --no-audit --no-fund` 113개 설치, `npm run build`(tsc + vite) 종료 0(500kB 초과 청크 경고 1건), `npm test` 46파일 363 통과(종료 0). 처음에 `npm ci`를 다른 명령과 묶어 실행했을 때는 승인 필요로 거절됐고, 단독 실행은 통과.
 - 검증 범위: 지정한 clippy 명령은 `--all-targets`가 없어 시험 코드는 린트하지 않음(시험 빌드의 rustc 경고는 없음). `package.json`에 lint 스크립트 없음.
 - 안 함: Codex 23차 검토, 미리보기 빌드, 실제 앱 화면 확인.
+
+
+## 21~28차 반영·노트북 작업 합치기 (2026-12-22, 커밋 안 함)
+- 한 일: 노트북 커밋 `52e280b`(홈 전송 직전 재확인 `send_gated`, 방어 시험)을 받아 검토. `control/app_api.rs` 보내기 루프의 gate 뒤 재확인 순서 수정, `workflow.rs:968` clippy 수정.
+- 검증: tsc 0, vitest 46파일 363, cargo lib 675(무시 12), lmuxctl 29, clippy `--all-targets -D warnings` 깨끗. Codex 28차 통과.
+- 남은 문제: 미리보기로 사용자 확인(세션 3개, 빈 화면, context·handoff, 홈 버튼, 연결선). Run 밖 세션 handoff 403은 유지하기로 결정(D144).
+
+## 미리보기 WSL 세션이 설치판 Lmux에 붙던 문제 (2026-12-22, 커밋 안 함)
+- 증상(사용자 화면): 미리보기에서 띄운 WSL 세션의 `lmuxctl context`가 "없는 경로예요"로 실패, `sessions`에는 설치판 세션(s131…)만 보임.
+- 원인: WSL 세션에는 WSLENV로 `LMUX_SESSION_ID`만 넘기고 `LMUX_DATA_DIR`은 넘기지 않아, WSL에서 부른 `lmuxctl.exe`가 기본 데이터 폴더(설치판)로 붙었다. 미리보기 세션 id가 설치판 세션 id와 겹치면 다른 세션에 지시가 갈 수 있는 위험.
+- 수정: `wsl_tmux.rs` `session_env`가 앱에 `LMUX_DATA_DIR`이 있으면 그 값을 WSL 세션에 넣고 WSLENV에 올린다. 설치판(LMUX_DATA_DIR 없음)은 동작 변화 없음.
+- 검증: Codex 29~31차(31차 통과). 데이터 폴더를 못 넘기면 WSL 세션 시작 거절, tmux 없는 경로도 WSLENV로 전달. 새로 띄운 WSL 세션부터 적용(이미 뜬 세션은 다시 만들어야 함).
+
+## 막 뜬 Claude 세션으로 handoff가 막히던 문제 (2026-12-22, 커밋 안 함)
+- 증상(사용자 화면): 1단계→2단계 handoff가 "대상 상태를 알 수 없어서 보내지 않았어요"로 거절. 2단계 세션에 사람이 한 번 입력해야 풀렸다.
+- 원인: Claude 상태는 훅으로만 아는데, 첫 지시 없이 뜬 세션(D142)은 입력 전까지 상태가 없어 Unknown이었다.
+- 수정: 이번 실행에서 `SessionStart`를 받았고 다른 상태가 없으면 제어 쪽에서만 쉬는 중으로 본다(`control/host.rs` `hook`). `SessionEnd`를 받으면 표시를 가장 먼저 지운다(`lib.rs`). 화면 배지·작업 수는 그대로다.
+- 검증: Codex 32~33차(33차 통과). 실제 앱에서 1→2→3단계 전달은 사용자 확인 필요.
+
+## Esc 중단 처리·숨은 승인 키·단계마다 화면 한 칸 (2026-12-22, 커밋 안 함)
+- Esc 중단: `Interrupt` 훅으로 "작업 중"에 멈춰 있던 상태를 풀고, 대기열을 막고, 입력창에 이전 지시가 남았으면 새 지시를 거절한다(`control/{delegate,host,state,app_api}.rs`, `hooks.rs`, `events.rs`, `lib.rs`).
+- 설정·홈 등에 가려진 세션이 Alt+1~3으로 승인되던 문제 수정(`keys.ts` `shortcutCovered`).
+- 묶음·분할 최대 8(D145): `layout.ts`·`groups.ts`·`workflowLaunch.ts`·`keys.ts`·`App.tsx`, `layout.rs`·`store.rs`·`workflow.rs`.
+- 옵시디언에 저장하지 않은 글이 있으면 홈을 닫거나 워크플로를 꺼도 남긴다(`HomeView.tsx`).
+- 검증: tsc 0, vitest 47파일 368, cargo lib 680(무시 12), lmuxctl 29, clippy 깨끗. Codex 38차 통과.
+- 남은 문제: 실제 앱에서 5~8칸 표시(작은 창·터미널 8개 동시)와 Esc 뒤 전달은 사용자 확인 필요.
+
+## handoff 인계 표시 (2026-12-22, 커밋 안 함)
+- 사용자 확인(미리보기): 입력 없이 1→2→3 전달, 5단계 5칸 표시, Esc 중단 뒤 상태 해제 모두 정상.
+- 한 일: D146. `workflow.rs` `handoff_mark`·`handoff_body`, `control/wf_api.rs`, `control/app_api.rs` `send_unlogged`·`deliver_to`, `control/state.rs` `current_input_line`(넘어간 줄 이어 붙이기)·`handoff_in_input`.
+- 검증: tsc 0, vitest 368, cargo lib 683(무시 12), lmuxctl 29, clippy 깨끗. Codex 41차 통과.
+- 남은 문제: 인계 표시를 받은 에이전트가 실제로 `context`를 먼저 부르는지, 홈 "다음 단계 보내기", 6~8칸은 사용자 확인 필요.

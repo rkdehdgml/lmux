@@ -105,8 +105,9 @@ describe("split", () => {
     );
   });
 
-  it("refuses a fifth pane", () => {
-    expect(split(preset(view(pane("a")), 4), "row")).toBeNull();
+  it("refuses a ninth pane", () => {
+    expect(split(preset(view(pane("a")), 7), "row")).not.toBeNull();
+    expect(split(preset(view(pane("a")), 8), "row")).toBeNull();
   });
 });
 
@@ -136,11 +137,11 @@ describe("drop", () => {
     expect(drop(view(row(pane("a"), pane("b"))), "a", 0, "left")).toBeNull();
   });
 
-  it("only replaces when four panes are full, but still moves a visible one", () => {
-    const full = preset(view(pane("a")), 4).tree;
+  it("only replaces when eight panes are full, but still moves a visible one", () => {
+    const full = preset(view(pane("a")), 8).tree;
     expect(dropZone(full, "z", 0, "left")).toBe("center");
     const filled = row(col(pane("a"), pane("b")), col(pane("c"), pane("d")));
-    expect(dropZone(filled, "z", 0, "left")).toBe("center");
+    expect(dropZone(filled, "z", 0, "left")).toBe("left"); // 4칸이면 더 나눌 수 있다
     expect(dropZone(filled, "d", 0, "left")).toBe("left");
     expect(leaves(drop(view(filled), "d", 0, "left")!.tree)).toEqual(["d", "a", "b", "c"]);
   });
@@ -221,8 +222,8 @@ describe("geometry", () => {
 });
 
 describe("묶음 열기", () => {
-  it("묶인 세션을 순서대로 1~4칸에 나눈다", () => {
-    for (const ids of [["a"], ["a", "b"], ["a", "b", "c"], ["a", "b", "c", "d"]]) {
+  it("묶인 세션을 순서대로 1~8칸에 나눈다", () => {
+    for (const ids of [["a"], ["a", "b"], ["a", "b", "c"], ["a", "b", "c", "d"], [..."abcde"], [..."abcdef"], [..."abcdefg"], [..."abcdefgh"]]) {
       const view = forSessions(ids);
       expect(leaves(view.tree)).toEqual(ids);
       expect(presetOf(view.tree)).toBe(ids.length);
@@ -234,7 +235,16 @@ describe("묶음 열기", () => {
     expect(leaves(view.tree)).toEqual(["a"]);
     expect(view.focus).toBe(0);
   });
-  it("4개를 넘기면 앞의 4개만 쓴다", () => {
-    expect(leaves(forSessions(["a", "b", "c", "d", "e"]).tree)).toEqual(["a", "b", "c", "d"]);
+  it("5~8칸은 열 너비가 같고 홀수면 마지막 열만 한 칸이다", () => {
+    for (const n of [5, 6, 7, 8]) {
+      const { panes } = geometry(forSessions([..."abcdefgh"].slice(0, n)).tree);
+      const cols = Math.ceil(n / 2);
+      expect(panes.every((p) => Math.abs(p.w - panes[0].w) < 1e-5)).toBe(true);
+      expect(new Set(panes.map((p) => p.x.toFixed(4))).size).toBe(cols);
+      expect(panes.filter((p) => p.h === panes[0].h * 2)).toHaveLength(n % 2);
+    }
+  });
+  it("8개를 넘기면 앞의 8개만 쓴다", () => {
+    expect(leaves(forSessions([..."abcdefghi"]).tree)).toEqual([..."abcdefgh"]);
   });
 });

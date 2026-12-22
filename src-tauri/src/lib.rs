@@ -689,6 +689,10 @@ fn attach_tmux(workspace: &Shared<'_>, plan: &workspace::TmuxPlan, config_dir: O
     }
     // 이 pane 안에서 lmuxctl을 부르면 누가 불렀는지 알 수 있게 한다.
     let mut env = wsl_tmux::session_env(&plan.distro, &plan.session_name, &plan.session_id, control::env::cli_path().as_deref());
+    // 데이터 폴더를 따로 쓰는 앱(미리보기)이 그 폴더를 세션에 넘기지 못하면 세션 안 `lmuxctl`이 다른 Lmux에 붙는다. 띄우지 않는다.
+    if std::env::var("LMUX_DATA_DIR").is_ok_and(|d| !d.is_empty()) && !env.iter().any(|e| e.starts_with("LMUX_DATA_DIR=")) {
+        return Err("이 WSL 세션에 데이터 폴더를 넘기지 못했어요(tmux 3.2 이상 필요). 이대로 띄우면 다른 Lmux에 연결돼요".into());
+    }
     let settings = lock(workspace)?.hook_settings(&plan.session_id);
     if let Some(path) = settings.filter(|_| wsl_tmux::can_set_env(&plan.distro)) {
         env.push(format!("LMUX_CLAUDE_SETTINGS={}", workspace::windows_to_wsl_path(&path.to_string_lossy())));
@@ -2266,6 +2270,16 @@ fn process_hook_event(
         Ok(h) => h,
         Err(_) => return,
     };
+    if ev.hook == "SessionEnd" {
+        // Claude가 끝났다. 이제 셸만 남았을 수 있으니 "막 떠서 입력을 기다림"으로 보지 않는다(`control::host` hook).
+        // 상태를 비우기 전에, 아직 등록되지 않은 세션이라도 먼저 지운다(그 사이 쉬는 중으로 보이지 않게).
+        states.started.lock().unwrap().remove(&ev.session);
+    }
+
+    if ev.hook == hooks::INTERRUPT_EVENT {
+        // 상태가 쉬는 중으로 바뀌기 전에 알린다(그 틈에 대기열의 다음 지시가 나가지 않게).
+        control::host::note_interrupt(app, &ev.session);
+    }
 
     // 응답이 끝난 때(Stop)의 ID를 저장해 재시작 때 이어받는다. Claude는 첫 응답이 끝나야 대화 기록
     // 파일을 만들므로, 지시를 보낸 직후에 저장하면 그 전에 앱을 닫았을 때 --resume이 실패한다.
@@ -2310,7 +2324,8 @@ fn process_hook_event(
     // 이전 live 상태를 가져와 전이 계산
     let prev = entry.live.clone();
     let next_live = events::next(prev.clone(), hook.clone());
-    let notify = notifications::should_notify(prev.as_ref(), next_live.as_ref());
+    // 사람이 직접 중단한 것은 완료 알림을 띄우지 않는다.
+    let notify = ev.hook != hooks::INTERRUPT_EVENT && notifications::should_notify(prev.as_ref(), next_live.as_ref());
     let notify_title = next_live
         .as_ref()
         .map(|l| notifications::notification_title(&entry.name, l));

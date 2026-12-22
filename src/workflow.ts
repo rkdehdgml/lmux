@@ -1,5 +1,4 @@
 import type { WfAgent, WfEdge, WfEnv, WfNode, Workflow, WorkflowRun } from "./api";
-import { MAX_GROUP } from "./groups";
 
 /** 시안(Workflow-proto.html)의 순수 함수를 옮긴 것. 화면 없이 시험한다. */
 
@@ -167,9 +166,9 @@ export const comboLabel = (c: Pick<Combo, "agent" | "model" | "account">) =>
   AGENT_NAME[c.agent] + (c.model ? ` · ${c.model}` : "") + (c.account ? ` · 계정 ${c.account}` : "");
 
 export type SessionPlan = "none" | "single" | "group" | "blocked";
-/** 시작 가능한 에이전트 단계(=세션) 상한. 화면 분할 묶음은 MAX_GROUP칸까지라 5번째부터는 묶음 밖 세션이다. */
-export const MAX_SESSIONS = 8;
-/** 세션 수 → 0 시작 불가, 1 단독 세션, 2~8 묶음(앞 4개만 칸에), 9 이상 시작 막음. */
+/** 시작 가능한 에이전트 단계(=세션) 상한. 화면 분할 묶음(MAX_GROUP칸)과 같아 모든 단계가 한 화면에 나뉘어 보인다. */
+export const MAX_SESSIONS = 8; // groups.ts MAX_GROUP과 같게
+/** 세션 수 → 0 시작 불가, 1 단독 세션, 2~8 묶음(단계마다 한 칸), 9 이상 시작 막음. */
 export const sessionPlan = (count: number): SessionPlan =>
   count === 0 ? "none" : count === 1 ? "single" : count <= MAX_SESSIONS ? "group" : "blocked";
 
@@ -180,7 +179,7 @@ export function planText(count: number): string {
     case "single":
       return "세션 1개 · 묶음 없음";
     case "group":
-      return count <= MAX_GROUP ? `세션 ${count}개를 띄워 묶음으로 묶어요` : `세션 ${count}개를 띄워요(앞 ${MAX_GROUP}개만 묶음 칸에 넣어요)`;
+      return `세션 ${count}개를 띄워 ${count}분할 묶음으로 묶어요`;
     case "blocked":
       return `에이전트 단계가 ${count}개예요. ${MAX_SESSIONS}개까지만 시작할 수 있어요`;
   }

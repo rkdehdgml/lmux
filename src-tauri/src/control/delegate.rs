@@ -37,6 +37,8 @@ const HELD_LEFTOVER: &str = "보낸 지시가 입력창에 남았을 수 있어 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fired {
     Done,
+    /// 사람이 Esc로 중단했다.
+    Interrupted,
     Waiting,
     Ended,
 }
@@ -145,6 +147,10 @@ pub struct Book {
     leftover: HashMap<String, u64>,
     /// 세션별 Claude 작업 훅(UserPromptSubmit·PreToolUse·PostToolUse) 수신 수.
     work_hooks: HashMap<String, u64>,
+    /// 마지막 응답이 사람의 중단(Esc)으로 끝난 Claude 세션과 그 실행 번호. 다음 지시를 받으면 지운다.
+    interrupted: HashMap<String, u64>,
+    /// 세션별 마지막 중단 때의 작업 표식(`work_hooks`). 감시한 작업이 중단됐는지 본다(그 뒤 새 지시를 받아도 남는다).
+    interrupt_marks: HashMap<String, u64>,
     next_item: u64,
     rev: u64,
     ttl: Duration,
@@ -164,6 +170,8 @@ impl Default for Book {
             input_gen: HashMap::new(),
             leftover: HashMap::new(),
             work_hooks: HashMap::new(),
+            interrupted: HashMap::new(),
+            interrupt_marks: HashMap::new(),
             next_item: 1,
             rev: 0,
             ttl: TTL,
@@ -260,6 +268,7 @@ fn reply_text(fired: Fired, id: &str, agent: Agent) -> String {
     let who = format!("{id}({})", kind_name(agent));
     match fired {
         Fired::Done => format!("[lmux] {who} 작업이 끝났어요. 결과: lmuxctl screen {id}"),
+        Fired::Interrupted => format!("[lmux] {who} 작업을 사용자가 중단했어요. 끝난 결과가 아니에요. 화면: lmuxctl screen {id}"),
         Fired::Waiting => format!("[lmux] {who} 세션이 승인을 기다려요. 사용자가 답해야 해요. 화면: lmuxctl screen {id}"),
         Fired::Ended => format!("[lmux] {who} 세션이 종료되었거나 다시 시작되었어요. 결과는 확인하지 못했어요"),
     }
@@ -318,8 +327,37 @@ impl<H: Host> Control<H> {
     /// Claude 훅 이벤트를 받았다. 작업 훅이면 작업 표식을 늘린다.
     pub fn note_hook(&self, id: &str, hook: &str) {
         if matches!(hook, "UserPromptSubmit" | "PreToolUse" | "PostToolUse") {
-            *self.book().work_hooks.entry(id.into()).or_default() += 1;
+            let mut book = self.book();
+            *book.work_hooks.entry(id.into()).or_default() += 1;
+            if hook == "UserPromptSubmit" {
+                book.interrupted.remove(id);
+            }
         }
+    }
+
+    /// 사람이 Claude의 응답을 중단했다. 남은 대기열은 사람이 고칠 때까지 멈춘다(중단하자마자 다음 지시가 나가지 않게).
+    pub fn note_interrupt(&self, id: &str) {
+        let run = self.host.activity(id).map(|a| a.run);
+        let view = {
+            let mut book = self.book();
+            if let Some(run) = run {
+                book.interrupted.insert(id.into(), run);
+            }
+            let mark = book.work_hooks.get(id).copied().unwrap_or(0);
+            book.interrupt_marks.insert(id.into(), mark);
+            if !book.queues.get(id).is_some_and(|q| !q.items.is_empty() && q.block.is_none()) {
+                return;
+            }
+            let Some(q) = book.queue_mut(id) else { return };
+            q.block = Some(Block { item: None, reason: "작업을 중단해서 멈췄어요. 대기열을 고치면 다시 보내요".into() });
+            q.view()
+        };
+        self.host.queue_changed(id, &view);
+    }
+
+    /// 이 실행의 마지막 응답이 사람의 중단으로 끝났고 아직 새 지시를 받지 않았는지.
+    pub(super) fn was_interrupted(&self, id: &str, run: u64) -> bool {
+        self.book().interrupted.get(id) == Some(&run)
     }
 
     /// 지시를 보내기 전에 잡아 두는 작업 표식.
@@ -448,6 +486,8 @@ impl<H: Host> Control<H> {
             let fired = match seen {
                 None => Some(Fired::Ended),
                 Some((run, ..)) if run != w.run => Some(Fired::Ended),
+                // 이 지시로 시작한 작업이 중단됐다(그 뒤 새 지시로 바쁘거나 끝났어도 이 작업의 결과가 아니다).
+                Some(_) if self.book().interrupt_marks.get(&w.target).is_some_and(|m| *m > w.mark) => Some(Fired::Interrupted),
                 Some((_, _, AgentState::Waiting)) => Some(Fired::Waiting),
                 Some((_, started, state)) => {
                     w.started = started;
@@ -1038,6 +1078,54 @@ mod tests {
         assert!(c.queue_list("s2").items.is_empty());
         let logs = host.0.lock().unwrap().logs.clone();
         assert!(logs.iter().all(|l| !l.contains("첫째")), "대기열 본문은 기록하지 않는다: {logs:?}");
+    }
+
+    #[test]
+    fn interrupting_stops_the_queue_and_the_reply_says_so() {
+        let host = FakeHost::with(&[("s1", claude(Live::Done)), ("s2", claude(Live::Done))]);
+        let c = control(&host);
+        c.send_notify(Some("s1"), "s2", "검증해 줘", None).unwrap();
+        c.note_hook("s2", "UserPromptSubmit");
+        host.set("s2", |f| f.hook = Some(Live::Working));
+        c.queue_add("s2", "다음").unwrap();
+        let before = sent_to(&host, "s2");
+        c.note_interrupt("s2");
+        c.forget_sent("s2");
+        host.set("s2", |f| f.hook = Some(Live::Done));
+        c.tick();
+        assert_eq!(sent_to(&host, "s2"), before, "중단하자마자 다음 지시를 보내지 않는다");
+        assert!(c.queue_list("s2").error.is_some_and(|e| e.contains("중단")));
+        let reply = sent_to(&host, "s1");
+        assert!(reply.len() == 1 && reply[0].contains("중단했어요"), "{reply:?}");
+        // 답변 전에 중단하면 지시가 입력창에 되돌아온다: 그 뒤에 붙이지 않는다.
+        host.set("s2", |f| f.screen = "────\n❯ 검증해 줘\n────".into());
+        let err = ControlApi::send(&c, None, "s2", "새 지시", None).unwrap_err();
+        assert!(err.status == 409 && err.message.contains("입력창"), "{}", err.message);
+        assert_eq!(sent_to(&host, "s2"), before);
+        host.set("s2", |f| f.screen = "∷ Interrupted · What should Claude do instead?\n────\n❯ \n────".into());
+        // 사람이 대기열을 고치면 다시 보낸다.
+        c.queue_add("s2", "그다음").unwrap();
+        c.tick();
+        assert_eq!(sent_to(&host, "s2").last().map(String::as_str), Some("다음"));
+    }
+
+    #[test]
+    fn a_new_prompt_right_after_an_interrupt_does_not_turn_the_reply_into_done() {
+        let host = FakeHost::with(&[("s1", claude(Live::Done)), ("s2", claude(Live::Done))]);
+        let c = control(&host);
+        c.note_hook("s2", "UserPromptSubmit");
+        c.note_interrupt("s2"); // 보내기 전의 중단은 상관없다
+        c.note_hook("s2", "UserPromptSubmit");
+        c.send_notify(Some("s1"), "s2", "검증해 줘", None).unwrap();
+        c.tick();
+        assert!(sent_to(&host, "s1").is_empty());
+        c.note_hook("s2", "UserPromptSubmit");
+        c.note_interrupt("s2");
+        c.note_hook("s2", "UserPromptSubmit"); // 감시 주기 전에 사람이 새 지시를 냈다
+        c.note_hook("s2", "Stop");
+        c.tick();
+        let reply = sent_to(&host, "s1");
+        assert!(reply.len() == 1 && reply[0].contains("중단했어요"), "{reply:?}");
     }
 
     #[test]

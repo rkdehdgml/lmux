@@ -18,6 +18,10 @@ type Props = {
   workflowEnabled?: boolean;
   /** 홈을 열 때 한 번 부른다(App이 목록을 다시 읽는다. `lmux-runs` 구독은 App이 한다). */
   onReload: () => void;
+  /** 옵시디언에 저장하지 않은 글이 있는지 알린다. App은 있으면 홈을 닫아도 지우지 않고 숨겨 둔다. */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** 닫혀 있지만 저장하지 않은 글 때문에 남겨 둔 상태. */
+  hidden?: boolean;
   /** 그 묶음·세션의 터미널로 간다. */
   onOpenTerminal: (run: WorkflowRun) => void;
 };
@@ -30,15 +34,17 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 /** 홈: 메뉴(진행·워크플로·옵시디언). '진행' 카드는 상태와, 사람이 누를 때만 다음 단계를 보내는 버튼을 보인다(자동 전송 없음). 1분마다 시각을 새로 그린다. */
-export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEnabled = true, onReload, onOpenTerminal }: Props) {
+export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEnabled = true, onReload, onOpenTerminal, onDirtyChange, hidden = false }: Props) {
   const [now, setNow] = useState(() => Date.now());
   const [confirmKey, setConfirmKey] = useState<string>();
   const [removeError, setRemoveError] = useState("");
   const [picked, setPicked] = useState<Tab>("run");
-  const tab: Tab = workflowEnabled ? picked : "run";
   const [obDirty, setObDirty] = useState(false);
+  // 설정에서 워크플로를 꺼도 저장하지 않은 노트가 있으면 저장하거나 버릴 때까지 메뉴와 편집기를 남긴다.
+  const menus = workflowEnabled || obDirty;
+  const tab: Tab = menus ? picked : "run";
   const [goTab, setGoTab] = useState<Tab>();
-  const onObDirty = useCallback((d: boolean) => setObDirty(d), []);
+  const onObDirty = useCallback((d: boolean) => { setObDirty(d); onDirtyChange?.(d); }, [onDirtyChange]);
   const pickTab = (t: Tab) => (obDirty && t !== tab ? setGoTab(t) : setPicked(t));
   useEffect(() => {
     if (!obDirty) return;
@@ -61,7 +67,7 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
     if (run.key.startsWith("g:")) return state.groups?.find((g) => g.id === run.key.slice(2))?.name ?? "(없는 묶음)";
     return state.sessions.find((s: SessionRecord) => s.id === run.key.slice(2))?.name ?? "(없는 세션)";
   };
-  /** 워크플로 구성원은 Run의 sessions다(화면 묶음은 4칸까지라 5~8번째 세션은 묶음 밖). 묶음 Run은 묶음이 사라지면 null. */
+  /** 워크플로 구성원은 Run의 sessions다(사용자가 묶음에서 뺀 세션도 구성원이다). 묶음 Run은 묶음이 사라지면 null. */
   const liveSessions = (run: WorkflowRun): string[] | null => {
     if (run.key.startsWith("g:") && !state.groups?.some((x) => x.id === run.key.slice(2))) return null;
     return run.sessions.filter((id) => state.sessions.some((s: SessionRecord) => s.id === id));
@@ -102,11 +108,11 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
     }
   };
   return (
-    <section className="home-view" aria-label="홈">
+    <section className="home-view" aria-label="홈" style={hidden ? { display: "none" } : undefined}>
       <h3>
         홈 {tab === "run" && <span className="dim">· 지금 진행 중인 일</span>}
       </h3>
-      {workflowEnabled && (
+      {menus && (
         <div className="home-tabs" role="tablist" aria-label="홈 메뉴">
           {TABS.map((t) => (
             <button key={t.id} type="button" role="tab" className="home-tab" aria-selected={tab === t.id} onClick={() => pickTab(t.id)}>

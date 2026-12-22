@@ -40,7 +40,7 @@ test("목록 항목 클릭 → 별도 모달에 편집기: 세션 안내·파일
   setup();
   expect(screen.queryByTestId("plan")).toBeNull(); // 모달을 열기 전에는 편집기가 없다
   await openEdit();
-  expect(screen.getByTestId("plan").textContent).toContain("세션 2개를 띄워 묶음으로 묶어요");
+  expect(screen.getByTestId("plan").textContent).toContain("세션 2개를 띄워 2분할 묶음으로 묶어요");
   fireEvent.click(screen.getByText("📄 파일 보기"));
   expect(screen.getByText(/name: 검증 흐름/)).toBeTruthy();
 });

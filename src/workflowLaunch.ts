@@ -1,5 +1,4 @@
 import { api, type Created, type SessionGroup, type StoredState, type Workflow } from "./api";
-import { MAX_GROUP } from "./groups";
 import { agentNodes, type Combo, combos, validate, comboLabel, MAX_SESSIONS } from "./workflow";
 
 /** cmd용: Codex 시작 인수로 넘어가는 규칙문은 cmd 이스케이프에서 `%`가 전각으로 바뀌므로 `%`를 쓰지 않고 문장으로 안내한다. Rust `cli_call`과 같다. */
@@ -73,9 +72,9 @@ export async function launchWorkflow(o: Opts): Promise<Launched> {
     }
     let groupId: string | undefined;
     if (made.length > 1) {
-      // 화면 분할은 MAX_GROUP칸까지: 앞 칸만 묶고 나머지는 묶음 밖 세션으로 둔다.
+      // 단계마다 한 칸씩 모두 묶는다(MAX_SESSIONS = 묶음 최대 수).
       groupId = `g${Date.now().toString(36)}w`;
-      const group: SessionGroup = { id: groupId, projectId: o.projectId, name: cut(o.name, 60), members: made.slice(0, MAX_GROUP) };
+      const group: SessionGroup = { id: groupId, projectId: o.projectId, name: cut(o.name, 60), members: [...made] };
       const current = (await api.appState()).state;
       state = await api.setGroups([...(current.groups ?? []), group]);
     }

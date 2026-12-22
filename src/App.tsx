@@ -20,9 +20,9 @@ import SettingsPanel, { type Tab as SettingsTab } from "./SettingsPanel";
 import { Dialog } from "./Dialog";
 import SkillPrompt from "./SkillPrompt";
 import { GearIcon, Logo, PhoneIcon } from "./icons";
-import { appShortcut, focusOf, nextIn } from "./keys";
+import { appShortcut, focusOf, nextIn, shortcutCovered } from "./keys";
 import { LayoutBar, LayoutDialog } from "./LayoutBar";
-import { describeDrop, dropOnto, groupOf, type Hit } from "./groups";
+import { describeDrop, dropOnto, groupOf, runMembers, type Hit } from "./groups";
 import {
   drop,
   equalize,
@@ -109,6 +109,7 @@ export default function App() {
   // 저장 파일에 있는 배치. 읽은 직후에는 다시 저장하지 않는다.
   const savedTree = useRef<Node>(EMPTY.tree);
   const [modal, setModal] = useState<Modal>();
+  const [homeDirty, setHomeDirty] = useState(false); // 옵시디언에 저장하지 않은 글이 있으면 홈을 닫아도 숨겨 두고 지우지 않는다
   const [homeOpen, setHomeOpen] = useState(false); // 홈 보기는 터미널 위를 덮는다(터미널은 그대로 떠 있다)
   const [wfEnabled, setWfEnabled] = useState(true); // 설정 workflowEnabled. 끄면 숨기기만 한다.
   const [wfRuns, setWfRuns] = useState<WorkflowRun[]>([]);
@@ -450,7 +451,15 @@ export default function App() {
       // 터미널과 겹치는 키(표의 terminalFirst)는 터미널에 포커스가 있으면 터미널로 보낸다.
       const shortcut = appShortcut(e, focusOf(document.activeElement));
       // 저장한 배치를 읽기 전에는 바꾸지 않는다.
-      if (!shortcut || !state || document.querySelector("dialog[open]")) return;
+      if (!shortcut || !state) return;
+      if (shortcutCovered(shortcut.type, homeOpen)) {
+        // 덮인 터미널에 초점이 남아 있어도 승인 키가 그대로 흘러가지 않게 한다.
+        if (shortcut.type === "approve") {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
       const focusedId = leaves(view.tree)[view.focus] ?? undefined;
       // 실행 중인 세션의 지금 실행 훅 상태만 본다(이전 실행·끝난 세션의 승인 대기는 무효).
       const liveOf = (id: string | undefined) =>
@@ -464,6 +473,9 @@ export default function App() {
       }
       // Claude 세션이 아니면 Ctrl+Shift+K도 터미널로 보낸다.
       if (shortcut.type === "compact" && state.sessions.find((s) => s.id === focusedId)?.agent !== "claude") return;
+      // 없는 패널 번호는 셸이 쓰도록 터미널로 보낸다.
+      const count = leaves(view.tree).length;
+      if ((shortcut.type === "focus" || shortcut.type === "swap") && shortcut.index >= count) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat) return;
@@ -471,6 +483,7 @@ export default function App() {
       const order = () => sidebarOrder(state).map((s) => s.id);
       const reveal = (id: string | undefined) => {
         if (!id) return;
+        setHomeOpen(false);
         setView((v) => show(v, id));
         setFocusTick((n) => n + 1);
         if (sessionStatus(runs[id]) === "idle") void start(id);
@@ -524,7 +537,6 @@ export default function App() {
           return;
         }
       }
-      const count = leaves(view.tree).length;
       if (shortcut.type === "leave" && document.activeElement?.closest(".pane")) {
         // 레이아웃 단추로 나간다. 거기서 Tab으로 경계선·사이드바에 갈 수 있다.
         // 직접 나눈 배치에는 눌린 프리셋이 없으므로 첫 단추로 간다.
@@ -540,11 +552,10 @@ export default function App() {
         if (count > 1) setMaximized((m) => !m);
       } else if (shortcut.type === "swap") {
         const mine = leaves(view.tree)[view.focus];
-        if (shortcut.index >= count || !mine || shortcut.index === view.focus) return;
+        if (!mine || shortcut.index === view.focus) return;
         const next = drop(view, mine, shortcut.index, "center");
         if (next) setView(next);
       } else if (shortcut.type === "focus") {
-        if (shortcut.index >= count) return;
         focusPane(shortcut.index);
       } else {
         if (!fits(view.focus, shortcut.dir)) return setNotice(TOO_SMALL);
@@ -557,7 +568,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [state, view, focusPane, hooks, runs, start, approve]);
+  }, [state, view, focusPane, hooks, runs, start, approve, homeOpen]);
 
   if (!state) {
     return (
@@ -777,8 +788,10 @@ export default function App() {
           }
         />
         <main className={`main${homeOpen ? " home-open" : ""}`}>
-          {homeOpen && (
+          {(homeOpen || homeDirty) && (
             <HomeView
+              hidden={!homeOpen}
+              onDirtyChange={setHomeDirty}
               state={state}
               runs={runs}
               hooks={hooks}
@@ -789,7 +802,7 @@ export default function App() {
               onOpenTerminal={(run) => {
                 const id = run.key.slice(2);
                 const group = run.key.startsWith("g:") ? state.groups?.find((g) => g.id === id) : undefined;
-                if (group) openGroup(group);
+                if (group) openGroup({ ...group, members: runMembers(group, run.sessions, state.sessions) });
                 else if (state.sessions.some((x) => x.id === id)) openSingle(id);
               }}
             />

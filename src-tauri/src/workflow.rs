@@ -372,7 +372,7 @@ pub fn check_start(
         }
     } else {
         let members = group_members.ok_or("묶음을 찾을 수 없어요")?;
-        // 화면 분할은 MAX_GROUP칸까지라 앞 칸만 묶음에 들어가고 나머지는 묶음 밖 세션이다.
+        // 단계마다 한 칸(MAX_SESSIONS = MAX_GROUP).
         let slots: HashSet<&String> = sessions.iter().take(crate::store::MAX_GROUP).collect();
         if members.iter().collect::<HashSet<_>>() != slots {
             return Err("묶음의 세션 구성과 넘어온 세션이 달라요".into());
@@ -601,7 +601,7 @@ pub fn run_keys(group: Option<&str>, session_id: &str) -> Vec<String> {
 }
 
 /// 세션이 속한 Run의 위치. `lmuxctl`(context·step·handoff·lessons)과 홈 전송(`wf_send`)이 모두 이 함수 하나로 Run을 정한다.
-/// 1) Run의 `sessions`에 세션 id가 있는 Run. 화면 묶음은 4칸까지라 5~8번째 세션은 묶음이 없어도 이 경로로 찾는다.
+/// 1) Run의 `sessions`에 세션 id가 있는 Run. 사용자가 묶음에서 뺀 세션도 이 경로로 찾는다.
 ///    한 세션이 여러 Run에 있으면 가장 최근에 시작한 Run(같으면 목록에서 뒤쪽)을 쓴다.
 /// 2) 구성원 Run이 없으면 키 후보(`run_keys`)로 찾는다. 이때 찾은 Run은 구성원이 아니므로 호출 쪽이 거절한다.
 pub fn run_index(runs: &[Run], group: Option<&str>, session_id: &str) -> Option<usize> {
@@ -756,7 +756,7 @@ pub struct SendStamp {
 /// 홈 전송의 대상·본문을 정한다. `sessions`는 지금 있는 (세션 id, 셸), `groups`는 지금 있는 (묶음 id, 구성원).
 pub fn plan_home_send(runs: &[Run], key: &str, no: usize, round: u32, sessions: &[(String, String)], groups: &[(String, Vec<String>)]) -> Result<SendStamp, String> {
     let run = runs.iter().find(|r| r.key == key).ok_or("진행 중인 워크플로를 찾을 수 없어요")?;
-    // 구성원은 Run의 `sessions`로 정한다(화면 묶음은 4칸까지라 5~8번째 세션은 묶음 밖이다). 묶음 Run은 묶음이 살아 있어야 한다.
+    // 구성원은 Run의 `sessions`로 정한다(사용자가 묶음에서 뺀 세션도 구성원이다). 묶음 Run은 묶음이 살아 있어야 한다.
     if let Some(g) = key.strip_prefix("g:")
         && !groups.iter().any(|(i, _)| i == g)
     {
@@ -785,6 +785,30 @@ pub fn recheck_home_send(stamp: &SendStamp, runs: &[Run], sessions: &[(String, S
 /// 지침서 경로를 에이전트가 읽을 수 있는 경로로. WSL 환경이면 `D:\x\y.md` → `/mnt/d/x/y.md`.
 fn guide_for(env: &str, g: &str) -> String {
     if env == "WSL" { crate::workspace::windows_to_wsl_path(g) } else { g.to_string() }
+}
+
+/// handoff 본문 앞에 붙이는 인계 표시. 받는 쪽이 사람이 친 글과 구별하고 자기 단계를 확인하게 한다.
+/// 짧게 둔다: Codex 전송 확인은 첫 줄 앞 24글자만 보므로 본문이 그 안에 들어와야 한다. 안내는 `HANDOFF_NOTE`로 뒤에 붙인다.
+/// 단계를 정할 수 없으면(옛 Run 등) `None`.
+pub fn handoff_mark(run: &Run, from: &str, to: &str) -> Option<String> {
+    if !run_matches(run) {
+        return None;
+    }
+    let step = |id: &str| {
+        let k = run.sessions.iter().position(|s| s == id)?;
+        run.workflow.nodes.iter().position(|n| session_of(&run.workflow, n) == Some(k)).map(|i| i + 1)
+    };
+    let (a, b) = (step(from)?, step(to)?);
+    Some(format!("[워크플로 {a}단계 → {b}단계 인계]"))
+}
+
+/// 인계한 본문 뒤에 붙이는 안내.
+const HANDOFF_NOTE: &str = "(다른 단계 세션이 넘긴 작업이에요. 먼저 `context`로 지금 할 단계를 확인하고 시작하세요)";
+
+/// 인계 표시 + 본문 + 안내. 한 줄 본문은 한 줄로 둔다(여러 줄은 붙여넣기 모드가 없는 대상이 거절한다).
+pub fn handoff_body(mark: &str, text: &str) -> String {
+    let sep = if text.contains('\n') { "\n" } else { " " };
+    format!("{mark} {text}{sep}{HANDOFF_NOTE}")
 }
 
 /// `lmuxctl context` 본문: 호출 세션(`me`)이 맡은 현재 단계의 지시만 짧게 보여 준다.
@@ -965,7 +989,7 @@ mod tests {
         assert_eq!(changed_run(&|r| r.round = 2), Err(STALE_VIEW.to_string()), "회차");
         assert_eq!(changed_run(&|r| r.started_at = 101), Err(STALE_VIEW.to_string()), "다시 시작한 Run");
         assert_eq!(changed_run(&|r| r.workflow.id = "w2".into()), Err(STALE_VIEW.to_string()), "워크플로");
-        assert_eq!(changed_run(&|r| r.sessions = vec!["s1".into(), "s9".into()]).is_err(), true, "담당 세션");
+        assert!(changed_run(&|r| r.sessions = vec!["s1".into(), "s9".into()]).is_err(), "담당 세션");
         assert!(recheck_home_send(&stamp, &[], &sessions, &groups).is_err(), "Run 삭제");
 
         let mut newer = runs.clone();
@@ -1481,6 +1505,20 @@ mod tests {
     }
 
     #[test]
+    fn handoff_mark_uses_step_numbers_and_skips_user_steps() {
+        let w = wf(vec![node("a", "claude"), node("u", "user"), node("b", "codex")], vec![e("a", "u", false), e("u", "b", false)]);
+        let mut r = new_run("g:1", &w, "p", vec!["s1".into(), "s2".into()], false, 0).unwrap();
+        let m = handoff_mark(&r, "s1", "s2").unwrap();
+        assert_eq!(m, "[워크플로 1단계 → 3단계 인계]");
+        assert_eq!(handoff_body(&m, "안녕"), format!("{m} 안녕 {HANDOFF_NOTE}"));
+        assert_eq!(handoff_body(&m, "가\n나"), format!("{m} 가\n나\n{HANDOFF_NOTE}"));
+        assert!(handoff_mark(&r, "s2", "s1").unwrap() == "[워크플로 3단계 → 1단계 인계]", "되돌림");
+        assert_eq!(handoff_mark(&r, "s1", "s9"), None);
+        r.sessions.pop(); // 옛 Run
+        assert_eq!(handoff_mark(&r, "s1", "s1"), None);
+    }
+
+    #[test]
     fn context_names_the_handoff_target_by_session_id() {
         let w = chain();
         let r = new_run("g:g1", &w, "p1", vec!["sX1".into(), "sX2".into()], false, 1).unwrap();
@@ -1525,12 +1563,12 @@ mod tests {
     }
 
     #[test]
-    fn check_start_groups_only_first_four_sessions() {
+    fn check_start_groups_every_step() {
         let w = wf((0..5).map(|i| node(&format!("n{i}"), "claude")).collect(), vec![]);
         let ids: Vec<String> = (1..=5).map(|i| format!("s{i}")).collect();
         let f: Vec<SessionFacts> = ids.iter().map(|i| facts(i, "claude", "", "", false)).collect();
-        assert_eq!(check_start("g:g", &w, "p", &ids, &f, Some(&ids[..4])), Ok(()));
-        assert!(check_start("g:g", &w, "p", &ids, &f, Some(&ids)).is_err());
+        assert_eq!(check_start("g:g", &w, "p", &ids, &f, Some(&ids)), Ok(()));
+        assert!(check_start("g:g", &w, "p", &ids, &f, Some(&ids[..4])).is_err());
     }
 
     #[test]

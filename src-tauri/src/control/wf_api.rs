@@ -25,6 +25,8 @@ struct HandoffView {
     scope: HandoffScope,
     allowed: bool,
     target_present: bool,
+    /// 본문 앞에 붙일 인계 표시(같은 Run 구성원끼리일 때만).
+    mark: Option<String>,
 }
 
 fn outside_run() -> ApiError {
@@ -55,7 +57,7 @@ impl<H: Host> Control<H> {
     fn wf_handoff_view(&self, caller: Option<&str>, target_id: &str) -> Result<HandoffView, ApiError> {
         let rows = self.host.rows();
         let target = rows.iter().find(|r| r.id == target_id);
-        let free = HandoffView { scope: None, allowed: true, target_present: target.is_some() };
+        let free = HandoffView { scope: None, allowed: true, target_present: target.is_some(), mark: None };
         let (Some(c), Some(dir)) = (caller, self.host.data_dir()) else { return Ok(free) };
         let Some(row) = rows.iter().find(|r| r.id == c) else { return Ok(free) };
         let runs = wf_store::run_list(&dir, |_| true, false).map_err(|m| ApiError::new(500, m))?;
@@ -68,24 +70,25 @@ impl<H: Host> Control<H> {
         let target_group = target.and_then(|r| r.group.as_deref());
         let allowed = run.sessions.iter().any(|s| s == target_id) && run_index(&runs, target_group, target_id) == Some(i);
         let scope = Some(RunIdentity { key: run.key.clone(), started_at: run.started_at, workflow_id: run.workflow.id.clone() });
-        Ok(HandoffView { scope, allowed, ..free })
+        let mark = allowed.then(|| crate::workflow::handoff_mark(run, &row.id, target_id)).flatten();
+        Ok(HandoffView { scope, allowed, mark, ..free })
     }
 
     /// handoff 검사: 호출 세션이 어떤 Run의 구성원이면 대상은 같은 Run 구성원이어야 한다(다른 Run의 같은 번호 세션으로 오발송 방지).
-    /// 호출 세션이 워크플로 구성원이 아니면 제한하지 않는다. 통과하면 호출 세션의 지금 범위를 돌려준다.
-    pub(super) fn wf_check_handoff(&self, caller: Option<&str>, target_id: &str) -> Result<HandoffScope, ApiError> {
+    /// 호출 세션이 워크플로 구성원이 아니면 제한하지 않는다. 통과하면 호출 세션의 지금 범위와 본문 앞에 붙일 인계 표시를 돌려준다.
+    pub(super) fn wf_check_handoff(&self, caller: Option<&str>, target_id: &str) -> Result<(HandoffScope, Option<String>), ApiError> {
         let view = self.wf_handoff_view(caller, target_id)?;
         if !view.allowed {
             return Err(outside_run());
         }
-        Ok(view.scope)
+        Ok((view.scope, view.mark))
     }
 
-    /// 기다린 뒤 다시 확인한다. 처음에 속했던 Run이 사라졌거나 달라졌으면(대상 조건보다 먼저) 409,
+    /// 기다린 뒤 다시 확인한다. 속한 Run이 생겼거나 사라졌거나 달라졌으면(대상 조건보다 먼저) 409,
     /// 대상이 없어졌으면 409, 지금 범위의 대상 제한을 어기면 403.
     pub(super) fn wf_recheck_handoff(&self, caller: Option<&str>, target_id: &str, initial: &HandoffScope) -> Result<(), ApiError> {
         let view = self.wf_handoff_view(caller, target_id)?;
-        if initial.is_some() && view.scope != *initial {
+        if view.scope != *initial {
             return Err(ApiError::new(409, "기다리는 동안 워크플로가 바뀌어 보내지 않았어요. `context`를 다시 확인하세요"));
         }
         if !view.target_present {

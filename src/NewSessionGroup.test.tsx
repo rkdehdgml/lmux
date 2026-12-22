@@ -23,10 +23,10 @@ const project = (id: string) => ({
 });
 const state: StoredState = {
   projects: [project("p1"), project("p2")],
-  sessions: [sess("a"), sess("b"), sess("c"), sess("d"), sess("e"), sess("f"), sess("u"), sess("x", "p2")],
+  sessions: [sess("a"), sess("b"), sess("c"), sess("d"), sess("e"), sess("f"), ...["g", "h", "i", "j"].map((x) => sess(x)), sess("u"), sess("x", "p2")],
   groups: [
     { id: "g1", projectId: "p1", name: "묶음 1", members: ["a", "b"] },
-    { id: "g2", projectId: "p1", name: "묶음 2", members: ["c", "d", "e", "f"] },
+    { id: "g2", projectId: "p1", name: "묶음 2", members: ["c", "d", "e", "f", "g", "h", "i", "j"] },
   ],
   layout: null, savedLayouts: [],
 };
@@ -47,7 +47,7 @@ test("묶음 선택지: 자리가 남은 같은 프로젝트 묶음과 묶이지
   expect(names).toContain("묶지 않음");
   expect(names).toContain("묶음 1에 넣기 (3분할)");
   expect(names).toContain('"이름u"와 새 묶음 만들기');
-  expect(names.some((n) => n?.startsWith("묶음 2"))).toBe(false); // 4개로 가득 참
+  expect(names.some((n) => n?.startsWith("묶음 2"))).toBe(false); // 8개로 가득 참
   expect(names.some((n) => n?.includes("이름a"))).toBe(false); // 이미 묶인 세션
   expect(names.some((n) => n?.includes("이름x"))).toBe(false); // 다른 프로젝트
 });

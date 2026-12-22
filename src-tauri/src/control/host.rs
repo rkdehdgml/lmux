@@ -80,7 +80,14 @@ impl Host for AppHost {
     fn hook(&self, id: &str) -> Option<Live> {
         let states = self.app.state::<Arc<HookStates>>();
         let map = states.states.lock().ok()?;
-        map.get(id).and_then(|e| e.live.clone())
+        let live = map.get(id).and_then(|e| e.live.clone());
+        // 이번 실행에서 Claude가 막 떴고(`SessionStart`) 아직 아무 훅도 없으면 입력을 기다리는 중이다.
+        // 워크플로 세션은 첫 지시 없이 뜨므로, 이것이 없으면 사람이 한 번 입력하기 전까지 handoff가 막힌다.
+        // `SessionEnd`가 오면 `started`에서 지워 셸만 남은 세션에는 보내지 않는다.
+        if live.is_none() && map.contains_key(id) && states.started.lock().ok()?.contains_key(id) {
+            return Some(Live::Done);
+        }
+        live
     }
 
     fn snapshot(&self, id: &str) -> Option<Snapshot> {
@@ -256,6 +263,13 @@ struct HomeState {
 pub fn note_input(app: &AppHandle, id: &str, run: u64, data: &[u8]) {
     if let Some(control) = app.try_state::<AppControl>() {
         control.note_input(id, run, data);
+    }
+}
+
+/// 사람이 Claude의 응답을 중단했다. 상태를 바꾸기 전에 부른다.
+pub fn note_interrupt(app: &AppHandle, id: &str) {
+    if let Some(control) = app.try_state::<AppControl>() {
+        control.note_interrupt(id);
     }
 }
 

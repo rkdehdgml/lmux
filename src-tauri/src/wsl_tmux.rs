@@ -227,11 +227,14 @@ pub fn session_env(distro: &str, session_name: &str, session_id: &str, cli: Opti
     };
     let current = current.trim();
     let mut env = vec![format!("LMUX_SESSION_ID={session_id}")];
-    env.push(if current.is_empty() {
-        "WSLENV=LMUX_SESSION_ID".to_string()
-    } else {
-        format!("WSLENV={current}:LMUX_SESSION_ID")
-    });
+    let mut shared = "LMUX_SESSION_ID".to_string();
+    // 데이터 폴더를 따로 쓰는 앱(미리보기)이면 WSL에서 부른 `lmuxctl.exe`도 그 앱에 붙어야 한다.
+    // 없으면 기본 폴더의 다른 Lmux(설치판)에 붙어 다른 세션에 지시가 갈 수 있다. 값은 Windows 경로 그대로 넘긴다.
+    if let Some(dir) = std::env::var("LMUX_DATA_DIR").ok().filter(|d| !d.is_empty() && !d.contains(['\n', '\r'])) {
+        env.push(format!("LMUX_DATA_DIR={dir}"));
+        shared.push_str(":LMUX_DATA_DIR");
+    }
+    env.push(if current.is_empty() { format!("WSLENV={shared}") } else { format!("WSLENV={current}:{shared}") });
     if let Some(cli) = cli.and_then(|p| p.to_str()) {
         let args = ["-c".to_string(), "wslpath -u \"$1\"".to_string(), "sh".to_string(), cli.to_string()];
         if let Ok(path) = exec(distro, "sh", &args, None) {

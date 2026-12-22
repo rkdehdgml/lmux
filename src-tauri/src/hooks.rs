@@ -13,8 +13,12 @@ pub const EVENTS: &[&str] = &[
     "PostToolUse",
     "PermissionRequest",
     "Stop",
+    INTERRUPT_EVENT,
     "SessionEnd",
 ];
+
+/// 사람이 Esc로 응답을 중단했을 때(Claude 2.1.335부터). 이때 `Stop`은 오지 않는다.
+pub const INTERRUPT_EVENT: &str = "Interrupt";
 
 /// `claude` 프로세스가 시작될 때. 그 시점의 로그인 계정을 기록한다.
 pub const START_EVENT: &str = "SessionStart";

@@ -4,7 +4,7 @@ import { Dialog } from "./Dialog";
 import { LayoutIcon, SwapIcon } from "./icons";
 import { type Node, type Preset, presetOf } from "./layout";
 
-const PRESETS: { n: Preset; button: string; text: string }[] = [
+const PRESETS: { n: 1 | 2 | 3 | 4; button: string; text: string }[] = [
   { n: 1, button: "1개", text: "1개 · 집중 모드" },
   { n: 2, button: "2개", text: "2개" },
   { n: 3, button: "3개", text: "1 + 2" },
@@ -25,7 +25,7 @@ export function LayoutBar({ tree, maximized, saved, ...props }: Props) {
   const now = JSON.stringify(tree);
   const match = saved.find((s) => JSON.stringify(s.tree) === now);
   const side = current === 3 && tree.type === "split" ? (tree.dir === "row" ? "왼쪽" : "위") : "";
-  const text = PRESETS.find((p) => p.n === current)?.text ?? "직접 나눔";
+  const text = PRESETS.find((p) => p.n === current)?.text ?? (current ? `${current}개` : "직접 나눔");
   return (
     <div className="layout-bar">
       <div

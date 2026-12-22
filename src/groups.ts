@@ -1,8 +1,8 @@
 import type { SessionGroup, SessionRecord } from "./api";
 
 /** 한 묶음의 최대 세션 수. 화면 분할 최대 수(`MAX_PANES`)와 같다. */
-export const MAX_GROUP = 4;
-export const FULL_MESSAGE = "최대 4개까지 세션을 묶을 수 있고 4개까지 분할이 가능합니다.";
+export const MAX_GROUP = 8;
+export const FULL_MESSAGE = "최대 8개까지 세션을 묶을 수 있고 8개까지 분할이 가능합니다.";
 export const CROSS_MESSAGE = "다른 프로젝트의 세션과는 묶을 수 없어요";
 
 /** 끌어서 놓은 자리. 사이드바의 요소가 가리키는 대상이다. */
@@ -18,6 +18,18 @@ export type Outcome = { groups: SessionGroup[]; focus?: { group: string; session
 
 export function groupOf(groups: SessionGroup[], session: string): SessionGroup | undefined {
   return groups.find((g) => g.members.includes(session));
+}
+
+/** 워크플로 터미널을 열 때 보일 세션: 묶음 순서 뒤에, 묶음에 없는 단계(4개까지만 묶던 때의 5번째부터 등)를 붙인다.
+ *  8개를 넘으면 워크플로와 무관한 세션부터 뺀다. */
+export function runMembers(group: SessionGroup, runSessions: string[], sessions: SessionRecord[]): string[] {
+  const missing = runSessions.filter((id) => !group.members.includes(id) && sessions.some((s) => s.id === id));
+  const all = [...group.members, ...missing];
+  let over = all.length - MAX_GROUP;
+  return all
+    .reverse()
+    .filter((id) => runSessions.includes(id) || over-- <= 0)
+    .reverse();
 }
 
 /** 묶음에서 세션을 빼고, 1개만 남으면 묶음을 없앤다. 입력은 바꾸지 않는다. */

@@ -6,7 +6,7 @@ use super::patterns::BUSY_MS;
 use super::screen::{render, render_history};
 use super::send::{payload, sanitize};
 use super::server::MAX_TIMEOUT_SEC;
-use super::state::{AgentState, classify, current_input_line, draft_is_in_input_checked, has_paste_marker, has_working_line, looks_waiting};
+use super::state::{AgentState, classify, claude_input_is_empty, current_input_line, draft_is_in_input_checked, has_paste_marker, handoff_in_input, has_working_line, looks_waiting};
 
 /// 붙여넣은 글이 입력창에 보이는지 확인하는 최대 횟수. 간격은 붙여넣기 뒤 대기 시간(300ms)이라 약 3초다.
 /// 1000자가 넘는 글은 Codex가 입력창에 다 그리기까지 걸려, 한 번만 보면 Enter를 잘못 거부한다.
@@ -286,10 +286,10 @@ impl<H: Host> Control<H> {
                 return Ok(());
             }
             let Some(l) = line else { return Err(unreadable()) };
-            if !draft_is_in_input_checked(l, text, allow_marker) {
+            if !draft_is_in_input_checked(&l, text, allow_marker) {
                 return Ok(());
             }
-            if line != before {
+            if Some(l.as_str()) != before {
                 return Err(ApiError::new(409, "Enter 뒤 입력창이 바뀌어 Enter를 다시 보내지 않았어요. 입력창을 사용자가 확인해 주세요"));
             }
             if attempt == SUBMIT_RETRIES {
@@ -433,12 +433,50 @@ impl<H: Host> Control<H> {
                         "대상이 붙여넣기 모드를 켜지 않아 여러 줄 지시는 보낼 수 없어요(줄마다 제출될 수 있어요). 한 줄로 보내 주세요",
                     ));
                 }
+                if target.agent == Agent::Claude
+                    && self.was_interrupted(&target.id, act.run)
+                    && !claude_input_is_empty(&render(&snap.bytes, snap.cols, snap.rows, 60))
+                {
+                    return Err(ApiError::new(
+                        409,
+                        "대상이 방금 중단됐고 입력창에 이전 지시가 남아 있을 수 있어 보내지 않았어요. 그 세션에서 입력창을 확인하고 직접 한 번 입력하세요",
+                    ));
+                }
+                // 보내다 만 인계문이 입력창에 있으면 새 글과 함께 제출되고, 표시가 같아 우리 글이 들어갔는지도 구별할 수 없다.
+                if target.agent == Agent::Codex
+                    && handoff_in_input(&render(&snap.bytes, snap.cols, snap.rows, 60))
+                {
+                    return Err(ApiError::new(409, "대상 입력창에 보내지 못한 지시가 남아 있어 보내지 않았어요. 그 세션에서 입력창을 확인해 주세요"));
+                }
                 // 붙여넣기 전부터 접힌 표식이 있었다면 그것을 우리 글로 인정하지 않는다.
                 let marker_before = has_paste_marker(&render(&snap.bytes, snap.cols, snap.rows, 60));
                 // 잠금 안에서 보내기 직전에 잡는다(--wait 동안 앞 작업의 훅이 섞이지 않게).
                 let mark = self.work_mark(&target.id);
                 let seen = self.input_gen(&target.id);
                 gate()?;
+                // gate가 디스크를 읽는 동안 사람이 입력했거나 승인 질문이 떴으면 이번에는 보내지 않고 다시 기다린다.
+                let now_state = self
+                    .host
+                    .activity(&target.id)
+                    .filter(|a| !a.exited && a.run == act.run)
+                    .map(|a| self.send_state(target, &a));
+                if now_state != Some(AgentState::Idle) {
+                    // 그 사이 사람이 입력했다면 다음 바퀴에서 세대를 새로 잡지 말고 여기서 거절한다.
+                    if self.input_gen(&target.id) != seen {
+                        return Err(ApiError::new(409, "보내기 직전에 사람이 입력해서 지시를 보내지 않았어요"));
+                    }
+                    drop(guard);
+                    if Instant::now() >= deadline {
+                        let st = now_state.ok_or_else(not_running)?;
+                        return Err(busy_error(self.refine_for_message(target, pinned, st)));
+                    }
+                    std::thread::sleep(self.poll);
+                    continue;
+                }
+                // 사람이 입력창에 쓰기 시작했으면 그 초안 뒤에 붙지 않게 거절한다. 붙여넣기 바로 앞, 마지막 검사로 둔다.
+                if self.input_gen(&target.id) != seen {
+                    return Err(ApiError::new(409, "보내기 직전에 사람이 입력해서 지시를 보내지 않았어요"));
+                }
                 // 여기부터의 실패는 입력창에 글이 남았을 수 있다(같은 글을 다시 보내면 겹친다).
                 self.paste_and_submit(target, act.run, text, snap.bracketed_paste, marker_before, seen)
                     .map_err(|e| {
@@ -505,12 +543,12 @@ impl<H: Host> Control<H> {
                 // 지금 입력줄만 본다(위쪽 `›` 줄은 이미 제출한 지시 기록이다).
                 Agent::Codex => {
                     !has_working_line(&screen)
-                        && current_input_line(&screen).is_some_and(|l| draft_is_in_input_checked(l, text, !marker_before))
+                        && current_input_line(&screen).is_some_and(|l| draft_is_in_input_checked(&l, text, !marker_before))
                 }
                 _ => false,
             };
             if intact {
-                before = current_input_line(&screen).map(str::to_string);
+                before = current_input_line(&screen);
                 break;
             }
             tries += 1;
@@ -565,8 +603,12 @@ impl<H: Host> ControlApi for Control<H> {
             return self.deliver(caller, id, text, wait, None, false).map(|_| ());
         }
         let target = self.resolve(id, caller)?;
-        let scope = self.wf_check_handoff(caller, &target.id)?;
-        let text = sanitize(text).map_err(|m| ApiError::new(400, m))?;
+        let (scope, mark) = self.wf_check_handoff(caller, &target.id)?;
+        let mut text = sanitize(text).map_err(|m| ApiError::new(400, m))?;
+        if let Some(mark) = mark {
+            // 표시를 붙인 최종 본문으로 길이 한도를 다시 본다.
+            text = sanitize(&crate::workflow::handoff_body(&mark, &text)).map_err(|m| ApiError::new(400, m))?;
+        }
         let gate = || self.wf_recheck_handoff(caller, &target.id, &scope);
         self.deliver_to(caller, &target, &text, wait, None, false, &gate).map(|_| ())
     }
@@ -1232,6 +1274,12 @@ mod tests {
 
         c.send_unlogged(Some("s1"), "s2", "다음 단계", None).unwrap();
         assert_eq!(host.writes()[0].0, "s2", "같은 Run 구성원에게는 전달된다");
+        let sent = String::from_utf8_lossy(&host.writes()[0].1).into_owned();
+        assert!(sent.contains("[워크플로 1단계 → 2단계 인계]") && sent.contains("인계] 다음 단계 (다른 단계"), "{sent}");
+
+        c.send_unlogged(Some("s3"), "s1", "그냥 부탁", None).unwrap();
+        let sent = String::from_utf8_lossy(&host.writes().iter().rev().find(|(id, d)| id == "s1" && d != b"\r").unwrap().1).into_owned();
+        assert!(sent.contains("그냥 부탁") && !sent.contains("인계]"), "워크플로 밖에서 보내면 붙이지 않는다: {sent}");
     }
 
     fn save_run(dir: &std::path::Path, key: &str, sessions: [&str; 2], started_at: u64) {
@@ -1244,6 +1292,31 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    /// 보내지 못하고 입력창에 남은 이전 인계문을 새 인계문으로 착각해 제출하지 않는다.
+    #[test]
+    fn a_leftover_handoff_in_the_codex_input_is_refused_before_writing() {
+        let d = tempfile::tempdir().unwrap();
+        save_run(d.path(), "g:g1", ["s1", "s2"], 10);
+        let screen = IDLE_SCREEN.lines().map(|l| if l.trim_start().starts_with('›') { "› [워크플로 1단계 → 2단계 인계] 로그인 오류를 고쳐 주세요" } else { l }).collect::<Vec<_>>().join("\r\n");
+        assert!(screen.contains("인계]"));
+        let host = FakeHost::with(&[("s1", Fake::codex(IDLE_SCREEN)), ("s2", Fake::codex(&screen))]);
+        host.0.lock().unwrap().data_dir = Some(d.path().to_path_buf());
+        let err = control(&host).send_unlogged(Some("s1"), "s2", "본문이 다른 새 지시", None).unwrap_err();
+        assert_eq!(err.status, 409, "{}", err.message);
+        assert!(host.writes().is_empty());
+    }
+
+    #[test]
+    fn the_handoff_mark_counts_toward_the_size_limit() {
+        let d = tempfile::tempdir().unwrap();
+        save_run(d.path(), "g:g1", ["s1", "s2"], 10);
+        let host = FakeHost::with(&[("s1", Fake::codex(IDLE_SCREEN)), ("s2", Fake::codex(IDLE_SCREEN))]);
+        host.0.lock().unwrap().data_dir = Some(d.path().to_path_buf());
+        let err = control(&host).send_unlogged(Some("s1"), "s2", &"a".repeat(16 * 1024), None).unwrap_err();
+        assert_eq!(err.status, 400);
+        assert!(host.writes().is_empty());
     }
 
     type Handoff = (FakeHost, Control<FakeHost>, Result<(), ApiError>);
@@ -1306,11 +1379,11 @@ mod tests {
     }
 
     #[test]
-    fn a_caller_that_joins_a_run_while_waiting_gets_that_runs_restriction() {
-        assert_refused_before_writing(handoff_after_waiting(false, |d| save_run(d, "g:g1", ["s1", "s9"], 20)), 403);
-        let (host, _c, result) = handoff_after_waiting(false, |d| save_run(d, "g:g1", ["s1", "s2"], 20));
-        result.unwrap();
-        assert_eq!(host.writes().len(), 2);
+    fn a_caller_that_joins_a_run_while_waiting_must_call_again() {
+        // 인계 표시 없이 나가지 않도록, 같은 Run에 함께 들어갔어도 다시 부르게 한다.
+        for peers in [["s1", "s9"], ["s1", "s2"]] {
+            assert_refused_before_writing(handoff_after_waiting(false, move |d| save_run(d, "g:g1", peers, 20)), 409);
+        }
     }
 
     #[test]

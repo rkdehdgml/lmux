@@ -29,6 +29,17 @@ pub fn classify(agent: Agent, hook: Option<&Live>, screen: &str, idle_ms: u64) -
     }
 }
 
+/// 중단된 Claude의 입력창이 비어 있는지: 마지막 입력줄(`❯`)에 글자가 없고 바로 위와 아래가 구분선이어야 한다
+/// (여러 줄 글 가운데의 `❯`만 있는 줄과 구별한다).
+/// 답변 전에 중단하면 지시가 입력창에 되돌아온다. 안내문과 구별할 수 없으므로 글자가 있으면 비었다고 하지 않는다.
+pub fn claude_input_is_empty(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let rule = |l: &&str| l.chars().all(|c| c == '─');
+    lines.iter().rposition(|l| l.starts_with('❯')).is_some_and(|i| {
+        lines[i] == "❯" && i > 0 && rule(&lines[i - 1]) && lines.get(i + 1).is_some_and(rule)
+    })
+}
+
 /// 이 글자 수를 넘는 붙여넣기는 Codex가 입력줄에 접어 보인다(1483자는 그대로 보이고 2000자대는 접혔다).
 const COLLAPSED_PASTE_MIN: usize = 1000;
 
@@ -93,11 +104,25 @@ pub fn draft_is_in_input_checked(screen: &str, text: &str, allow_marker: bool) -
 }
 
 /// 지금 편집 중인 입력줄: 맨 아래에 있는 `›` 줄(번호 선택 메뉴 제외). 위쪽의 `›` 줄은 이미 제출한 지시 기록이다.
-pub fn current_input_line(screen: &str) -> Option<&str> {
-    screen
-        .lines()
-        .rev()
-        .find(|l| l.trim_start().starts_with(CODEX_PROMPT_MARK) && !is_numbered_menu_line(l))
+/// 좁은 칸에서 다음 줄로 넘어간 글은 한 줄로 이어 붙인다(빈 줄이나 구분선에서 끝난다).
+pub fn current_input_line(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let at = lines.iter().rposition(|l| l.trim_start().starts_with(CODEX_PROMPT_MARK) && !is_numbered_menu_line(l))?;
+    let mut out = lines[at].to_string();
+    for l in lines[at + 1..].iter().map(|l| l.trim()).take_while(|l| !l.is_empty() && !l.chars().all(|c| c == '─')) {
+        out.push(' ');
+        out.push_str(l);
+    }
+    Some(out)
+}
+
+/// 입력줄에 보내지 못한 인계문(`workflow::handoff_mark`)이 남아 있는지. 그 뒤에 새 글을 붙이면 둘이 함께 제출된다.
+/// 사람이 쓰다 만 일반 글은 Codex 안내문과 구별할 수 없어 보지 않는다.
+pub fn handoff_in_input(screen: &str) -> bool {
+    current_input_line(screen).is_some_and(|l| {
+        let line: String = l.chars().filter(|c| !c.is_whitespace()).collect();
+        line.split_once("[워크플로").is_some_and(|(_, rest)| rest.contains("인계]"))
+    })
 }
 
 /// 화면에 사용자가 답해야 하는 질문(승인·신뢰 확인 등)이 떠 있는지. 보낸 직후 재확인에도 쓴다.
@@ -169,6 +194,17 @@ pub fn codex_screen_state(screen: &str) -> AgentState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_input_is_empty_only_when_the_input_line_has_no_text() {
+        let ok = claude_input_is_empty;
+        assert!(ok("∷ Interrupted · What should Claude do instead?\n────\n❯ \n────\n  auto mode"));
+        assert!(!ok("∷ Interrupted · What should Claude do instead?\n────\n❯ 쓰던 글\n────\n  auto mode"));
+        assert!(!ok("Claude Code\n────\n❯ 되돌아온 지시\n────\n  auto mode"));
+        assert!(!ok("────\n❯\n  둘째 줄\n────"), "여러 줄 글");
+        assert!(!ok("────\n❯ 쓰던 글\n  ❯\n────"), "여러 줄 글의 마지막 줄이 기호뿐");
+        assert!(!ok("$ "));
+    }
 
     #[test]
     fn body_text_mentioning_the_working_marker_is_not_a_working_line() {
@@ -278,9 +314,17 @@ Press enter to confirm or esc to cancel";
     #[test]
     fn only_the_bottom_prompt_line_is_the_current_input() {
         let screen = "› 이미 제출한 지시\n\n• 답변\n\n› 사람이 새로 쓰는 글\n\n  ? for shortcuts";
-        assert_eq!(current_input_line(screen), Some("› 사람이 새로 쓰는 글"));
-        assert!(!draft_is_in_input(current_input_line(screen).unwrap(), "이미 제출한 지시"));
+        assert_eq!(current_input_line(screen).as_deref(), Some("› 사람이 새로 쓰는 글"));
+        assert!(!draft_is_in_input(&current_input_line(screen).unwrap(), "이미 제출한 지시"));
         assert_eq!(current_input_line(APPROVAL), None, "선택 메뉴는 입력줄이 아니다");
+        // 좁은 칸: 넘어간 줄까지 이어 비교하고, 구분선 아래 안내는 섞지 않는다.
+        let text = "[워크플로 1단계 → 2단계 인계] 로그인 오류를 고쳐 주세요";
+        let narrow = "────\n› [워크플로 1단계 → 2단계 인계]\n  로그인 오류를\n  고쳐 주세요\n────\n  ? for shortcuts";
+        assert!(draft_is_in_input(&current_input_line(narrow).unwrap(), text));
+        assert!(!current_input_line(narrow).unwrap().contains("shortcuts"));
+        assert!(handoff_in_input(narrow));
+        assert!(handoff_in_input("› [워크플로 1단계 →\n  2단계 인계] 고쳐 주세요"));
+        assert!(!handoff_in_input("› [워크플로 1단계 → 2단계 인계] 이미 제출\n\n› Ask Codex to do anything"), "제출한 기록은 보지 않는다");
     }
 
     #[test]

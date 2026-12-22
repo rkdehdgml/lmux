@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-const MAX_PANES: usize = 4;
+/// `src/layout.ts`의 `MAX_PANES`와 같다.
+const MAX_PANES: usize = 8;
 /// `src/layout.ts`의 `MIN_RATIO`와 같다.
 const MIN_RATIO: f64 = 0.15;
 
@@ -80,6 +81,13 @@ mod tests {
 
     fn split(first: Node, second: Node) -> Node {
         Node::Split { dir: Dir::Row, ratio: 0.5, first: Box::new(first), second: Box::new(second) }
+    }
+
+    #[test]
+    fn up_to_eight_panes_can_be_saved() {
+        let tree = |n: usize| (1..n).fold(pane(None), |t, _| split(t, pane(None)));
+        assert!(tree(8).check().is_ok());
+        assert!(tree(9).check().is_err());
     }
 
     /// 화면(`src/layout.ts`의 `leaves`)과 같은 순서: 첫째 쪽을 먼저, 깊이 우선.

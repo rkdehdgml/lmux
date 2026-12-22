@@ -211,3 +211,11 @@ test("합류 단계에서 다른 선행이 미완료면 보내기 버튼을 막�
   expect((screen.getByText("다음 단계 보내기") as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByTestId("next-step").textContent).toContain("먼저 끝나야 할 단계 3");
 });
+
+test("닫힌 홈은 화면에서만 숨기고 내용은 남긴다", () => {
+  const { container, rerender } = render(<HomeView {...base} />);
+  const section = container.querySelector("section")!;
+  rerender(<HomeView {...base} hidden />);
+  expect(container.querySelector("section")).toBe(section);
+  expect(section.style.display).toBe("none");
+});

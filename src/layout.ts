@@ -3,7 +3,7 @@ export type Dir = "row" | "col";
 export type Node =
   | { type: "pane"; session: string | null }
   | { type: "split"; dir: Dir; ratio: number; first: Node; second: Node };
-export type Preset = 1 | 2 | 3 | 4;
+export type Preset = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 export type Zone = "center" | "left" | "right" | "top" | "bottom";
 /** `focus`는 `leaves` 순서의 패널 번호. */
 export type View = { tree: Node; focus: number };
@@ -11,7 +11,8 @@ export type Rect = { x: number; y: number; w: number; h: number };
 /** `path`는 뿌리에서 내려가는 길(0 = first, 1 = second). */
 export type Divider = { path: string; dir: Dir; ratio: number; area: Rect };
 
-export const MAX_PANES = 4;
+/** 워크플로 단계(최대 8)를 모두 한 화면에 띄울 수 있는 수. 백엔드 `layout.rs`와 같다. */
+export const MAX_PANES = 8;
 /** 경계선을 옮길 때 패널마다 남기는 크기(머리글과 터미널 몇 줄). */
 export const MIN_PANE = { row: 160, col: 110 };
 
@@ -60,7 +61,12 @@ function template(n: Preset): Node {
   if (n === 1) return empty;
   if (n === 2) return join("row", empty, empty);
   if (n === 3) return join("row", empty, join("col", empty, empty), 0.55);
-  return join("row", join("col", empty, empty), join("col", empty, empty));
+  // 4개부터는 위아래 두 칸짜리 열을 왼쪽부터 채운다. 홀수면 마지막 열은 한 칸.
+  const columns = (k: number, panes: number): Node => {
+    const column = panes === 1 ? empty : join("col", empty, empty);
+    return k === 1 ? column : join("row", join("col", empty, empty), columns(k - 1, panes - 2), 1 / k);
+  };
+  return columns(Math.ceil(n / 2), n);
 }
 
 export function preset(view: View, n: Preset): View {
@@ -80,7 +86,7 @@ export function preset(view: View, n: Preset): View {
   return { tree, focus: Math.max(0, focus) };
 }
 
-/** 묶음을 열 때의 화면: 묶인 세션(최대 4개)을 순서대로 나눈다. */
+/** 묶음을 열 때의 화면: 묶인 세션(최대 8개)을 순서대로 나눈다. */
 export function forSessions(sessions: string[]): View {
   const ids = sessions.slice(0, MAX_PANES);
   const n = Math.max(1, ids.length) as Preset;
@@ -98,7 +104,7 @@ export function presetOf(tree: Node): Preset | null {
     node.type === "pane" ? "p" : `${node.dir}(${shape(node.first)}${shape(node.second)})`;
   const now = shape(tree);
   const same = (n: Preset) => [template(n), transpose(template(n))].some((t) => shape(t) === now);
-  return ([1, 2, 3, 4] as const).find(same) ?? null;
+  return ([1, 2, 3, 4, 5, 6, 7, 8] as const).find(same) ?? null;
 }
 
 /** 이미 보이면 그 패널로, 아니면 초점 패널(비었을 때) → 빈 패널 → 초점 패널 교체 순서로 연다. */

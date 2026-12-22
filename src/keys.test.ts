@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { appShortcut, clipboardAction, isImageOnlyPaste, isTerminalReply, layoutShortcut, nextIn, SHORTCUTS, TERMINAL_FIRST_NOTE } from "./keys";
+import { appShortcut, clipboardAction, isImageOnlyPaste, isTerminalReply, layoutShortcut, nextIn, SHORTCUTS, shortcutCovered, TERMINAL_FIRST_NOTE } from "./keys";
 
 const key = (code: string, mods: Partial<KeyboardEvent> = {}) => ({
   type: "keydown",
@@ -42,7 +42,7 @@ test("분할 단축키", () => {
     dir: "col",
   });
   expect(layoutShortcut(key("Digit1"))).toEqual({ type: "focus", index: 0 });
-  expect(layoutShortcut(key("Digit4"))).toEqual({ type: "focus", index: 3 });
+  expect(layoutShortcut(key("Digit8"))).toEqual({ type: "focus", index: 7 });
   expect(layoutShortcut(key("Enter", { shiftKey: true }))).toEqual({ type: "maximize" });
   expect(layoutShortcut(key("F6"))).toEqual({ type: "leave" });
   expect(layoutShortcut(key("Digit3", { shiftKey: true }))).toEqual({ type: "swap", index: 2 });
@@ -53,8 +53,8 @@ test("그 밖의 조합은 터미널로", () => {
   // AltGr은 Ctrl+Alt로 들어온다.
   expect(layoutShortcut(key("Backslash", { altKey: true }))).toBeNull();
   expect(layoutShortcut(key("Digit1", { metaKey: true }))).toBeNull();
-  expect(layoutShortcut(key("Digit5", { shiftKey: true }))).toBeNull();
-  expect(layoutShortcut(key("Digit5"))).toBeNull();
+  expect(layoutShortcut(key("Digit9", { shiftKey: true }))).toBeNull();
+  expect(layoutShortcut(key("Digit9"))).toBeNull();
   expect(layoutShortcut(key("Enter"))).toBeNull();
   // F6 단독은 셸 프로그램(htop, mc)이 쓴다.
   expect(layoutShortcut(key("F6", { ctrlKey: false }))).toBeNull();
@@ -103,7 +103,7 @@ test("앱 단축키가 아닌 조합은 터미널로", () => {
   expect(appShortcut(key("KeyN", { altKey: true }))).toBeNull();
 });
 
-/** 표의 키 표시("Ctrl+Shift+\\", "Ctrl+1 ~ 4")를 키 입력으로 바꾼다. */
+/** 표의 키 표시("Ctrl+Shift+\\", "Ctrl+1 ~ 8")를 키 입력으로 바꾼다. */
 function parse(display: string) {
   const parts = display.split(" ~")[0].split("+");
   const name = parts.pop()!;
@@ -112,7 +112,7 @@ function parse(display: string) {
   return { type: "keydown", code, ctrlKey: parts.includes("Ctrl"), altKey: parts.includes("Alt"), shiftKey: parts.includes("Shift") };
 }
 
-/** "Ctrl+1 ~ 4"는 Ctrl+1·2·3·4로 펼친다. */
+/** "Ctrl+1 ~ 8"은 Ctrl+1·2·…·8로 펼친다. */
 function expand(display: string): string[] {
   const range = /^(.*)(\d) ~ (\d)$/.exec(display);
   if (!range) return [display];
@@ -133,7 +133,7 @@ test("설정 표의 모든 키가 표에 적힌 동작·인자로 판정된다",
       if (got?.type === "cycle") expect(got.step, k).toBe(k.includes("Shift") ? -1 : 1);
       if (got?.type === "split") expect(got.dir, k).toBe(k.includes("Shift") ? "col" : "row");
     }
-  expect(SHORTCUTS.find((r) => r.type === "focus")!.keys.flatMap(expand)).toHaveLength(4);
+  expect(SHORTCUTS.find((r) => r.type === "focus")!.keys.flatMap(expand)).toHaveLength(8);
 });
 
 test("nextIn: 다음·이전으로 돌고, 목록에 없으면 처음·끝부터", () => {
@@ -179,4 +179,16 @@ test("세션에 쓰는 단축키는 입력칸·IME 조합 중에는 가로채지
   }
   // 다른 앱 키는 입력칸에서도 동작한다.
   expect(appShortcut(key("Backslash"), "input")).toEqual({ type: "split", dir: "row" });
+});
+
+test("화면을 덮은 창 뒤의 세션에는 단축키를 적용하지 않는다", () => {
+  const page = (cls: string | null) => ({ querySelector: (q: string) => (cls && q.includes(cls) ? {} : null) }) as unknown as ParentNode;
+  for (const cls of ["dialog[open]", ".settings-overlay", ".accounts-overlay", ".changes-overlay"]) {
+    expect(shortcutCovered("approve", false, page(cls))).toBe(true);
+    expect(shortcutCovered("cycle", false, page(cls))).toBe(true);
+  }
+  expect(shortcutCovered("approve", false, page(null))).toBe(false);
+  expect(shortcutCovered("approve", true, page(null))).toBe(true); // 홈
+  expect(shortcutCovered("compact", true, page(null))).toBe(true);
+  expect(shortcutCovered("cycle", true, page(null))).toBe(false); // 홈을 닫고 그 세션으로 간다
 });
