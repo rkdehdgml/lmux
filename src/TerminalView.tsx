@@ -40,6 +40,9 @@ type Props = {
   onExited?: (run: number, code: number) => void;
 };
 
+/** 글꼴을 기다리는 최대 시간. 넘으면 대체 글꼴로 먼저 연다. */
+const FONT_WAIT_MS = 1000;
+
 /** 보이는 세션에만 마운트한다. 해제하면 출력은 Rust 링버퍼에만 쌓이고, 다시 마운트하면 그린다. */
 export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Props) {
   const host = useRef<HTMLDivElement>(null);
@@ -95,10 +98,28 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(refit);
     };
+    // 글꼴 응답이 오지 않아도 터미널 열기와 설정 반영은 해야 한다. 늦게 도착하면 글자 크기를 다시 잰다.
+    const loadFontSoon = async (o: { fontSize: number; fontFamily: string }) => {
+      let ready = false;
+      const font = loadFont(o).then(() => {
+        ready = true;
+      });
+      await Promise.race([font, new Promise((done) => setTimeout(done, FONT_WAIT_MS))]);
+      if (ready) return;
+      void font.then(() => {
+        if (disposed || !opened) return;
+        // xterm은 값이 바뀔 때만 글자를 다시 재므로 잠깐 다른 글꼴로 바꿨다가 되돌린다.
+        const family = term.options.fontFamily;
+        term.options.fontFamily = "monospace";
+        term.options.fontFamily = family;
+        term.clearTextureAtlas(); // GPU가 기억한 대체 글꼴 글자를 버린다
+        scheduleFit();
+      });
+    };
     stopPrefs = subscribeTerminalPrefs(() => {
       const mine = ++applySeq;
       const next = terminalOptions(getTerminalPrefs());
-      void loadFont(next).then(() => {
+      void loadFontSoon(next).then(() => {
         if (disposed || mine !== applySeq) return;
         Object.assign(term.options, next, { scrollback: getTerminalPrefs().scrollbackLines });
         if (opened) refit(); // 칸 수가 바뀌면 onResize가 셸에 알린다
@@ -119,7 +140,7 @@ export function TerminalView({ sessionId, run, osBuild, onExited, ...props }: Pr
     });
 
     const start = async () => {
-      await loadFont(look);
+      await loadFontSoon(look);
       if (disposed) return;
       term.open(el);
       opened = true;

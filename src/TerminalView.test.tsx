@@ -20,7 +20,8 @@ vi.mock("@xterm/xterm", () => ({
     }
     loadAddon() {}
     attachCustomKeyEventHandler() {}
-    open() {}
+    open() { order.push("open"); }
+    clearTextureAtlas() { order.push("atlas"); }
     onData() {}
     onBinary() {}
     onResize() { order.push("onResize"); }
@@ -131,4 +132,21 @@ test("스크롤백은 설정값을 따르고, GPU 가속을 끄면 WebGL을 붙�
     setTerminalPrefs({ ...DEFAULT_SETTINGS, scrollbackLines: 50000, webgl: false });
   });
   await waitFor(() => expect(made[0].options.scrollback).toBe(50000));
+});
+
+test("글꼴 응답이 오지 않아도 터미널을 열고, 늦게 오면 다시 잰다", async () => {
+  let arrive = () => {};
+  (document.fonts.load as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise((r) => (arrive = () => r([]))));
+  show();
+  await waitFor(() => expect(order).toContain("session_attach"), { timeout: 3000 });
+  expect(order).toContain("open");
+  expect(order).not.toContain("atlas");
+  fits.mockClear();
+  await act(async () => arrive());
+  await waitFor(() => expect(order).toContain("atlas"));
+  await waitFor(() => expect(fits).toHaveBeenCalled());
+  expect(made[0].options.fontFamily).toBe(fontStack("Fira Code"));
+  // 설정을 바꿀 때 글꼴이 오지 않아도 크기는 반영된다.
+  await act(async () => setTerminalPrefs({ ...DEFAULT_SETTINGS, terminalFont: "Hack", terminalFontSize: 20 }));
+  await waitFor(() => expect(made[0].options.fontSize).toBe(20), { timeout: 3000 });
 });

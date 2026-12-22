@@ -5,12 +5,24 @@
 ## 최신 상태 (2026-12-22 오후, 회사 PC)
 - 버전 **0.3.0**. 결정 D137~D147(`docs/decisions.md`), 기록 `docs/progress.md` 마지막 절, 검토 `docs/reviews/workflow-r8.md`.
 - **디자인 개편 B안의 주요 화면을 구현했다**(D147). 상단 한 줄, 확인 필요 목록, Windows·WSL 사용량 묶음, 패널 머리글 30px와 정보 카드, 사이드바 폭 조절, 통합 찾기(Ctrl+K), 설정·워크플로·옵시디언 화면, 라이트 대비.
-- 시험: tsc 0, vitest 384, cargo lib 684, lmuxctl 29, clippy 깨끗. Codex 47차 높음·중간 0.
+- 시험: tsc 0, vitest 385, cargo lib 684, lmuxctl 29, clippy 깨끗. Codex 48차 재검토까지 높음·중간 0.
 - 실제 앱은 시험용 빌드에서 **cmd 세션으로만** 확인했다(항목은 `docs/progress.md`). Claude·Codex 세션과 사용자 확인은 남았다.
 
-**이어서 할 일(순서대로)**
+**노트북에서 먼저 할 일: 제목 표시줄을 상단 한 줄에 합치기** (2026-12-22 사용자 지시. 코드는 아직 손대지 않았다)
+
+Orca처럼 윈도우 기본 제목 표시줄을 없애고, 최소화·최대화·닫기 단추를 Lmux 상단 줄 오른쪽 끝에 둔다.
+1. `src-tauri/tauri.conf.json` 창 설정에 `"decorations": false`. 미리보기용 설정 파일은 `windows` 배열을 통째로 바꾸므로 **거기에도 같은 값**을 넣는다.
+2. `src-tauri/capabilities/default.json`에 `core:window:allow-start-dragging`, `allow-minimize`, `allow-toggle-maximize`, `allow-close`(앞에 모두 `core:window:`).
+3. `src/App.tsx`의 `<header className="topbar" inert={covered}>`를 새 바깥 틀(`titlebar`)로 감싸고 창 단추는 그 옆에 둔다. header 안에 넣으면 설정을 연 동안 `inert`라 눌리지 않는다. 끌기 영역(`data-tauri-drag-region`)은 틀, header, `.topbar-spacer`에 붙인다(누른 요소 자신에만 적용된다).
+4. 상태를 읽기 전의 "불러오는 중" 화면에도 창 단추를 넣는다. 없으면 읽기에 실패했을 때 창을 닫을 단추가 없다.
+5. `.settings-overlay`·`.accounts-overlay`·`.changes-overlay`는 `inset:0`이라 상단을 덮는다. `top`을 상단 줄 높이(40px)로 내린다.
+6. 닫기는 `getCurrentWindow().close()`를 쓴다. 그래야 트레이로 숨기는 기존 처리(`CloseRequested`)를 그대로 탄다.
+7. 확인: 끌어 옮기기, 두 번 눌러 최대화, 가장자리로 크기 조절, 최대화했을 때 화면 밖으로 넘치지 않는지, 라이트·핑크, 900px 폭, 트레이 숨김. `<dialog>`가 열린 동안은 창 단추도 막힌다(작업 표시줄과 Alt+F4는 된다). 최대화 단추에 마우스를 올릴 때 뜨는 Windows 배치 메뉴는 사라질 수 있다.
+
+**그다음 할 일(순서대로)**
 1. 새 미리보기를 띄워 사용자 확인. 특히: 터미널이 새 틀에서 크기에 맞는지, 사이드바 폭을 끈 뒤 터미널 크기, 라이트·핑크에서 끌어 묶기, Claude·Codex 세션의 승인 줄과 확인 필요 목록.
-   - 시험용 빌드에서 5번 중 1번씩 나온 일: 사이드바 폭이 끈 만큼 저장되지 않음, 터미널이 비어 있음. 다시 나오는지 본다(`docs/progress.md`).
+   - 빈 터미널: 글꼴 응답이 없으면 열리지 않던 원인은 고쳤다. 시험 중 그려진 터미널이 사라진 일이 4번 중 2번 있었는데, 창 상태를 기록한 재시험 7번에서는 나오지 않았다. 시험 창이 최소화된 탓으로 추정한다(확정 아님).
+   - 화면을 빠르게 7번 새로고침하면 앱 안의 파일·명령 요청이 응답하지 않는다. 앱 창은 살아 있다. 원인 미확인. 평소 쓰는 흐름에는 새로고침이 없다.
 2. 변경 사항 창에서 확인을 취소하면 커밋·되돌리기가 실행되지 않는지. **임시 시험 저장소에서만** 확인한다.
 3. 앞서 남은 확인: 인계 표시(D146)를 받은 에이전트가 `context`를 먼저 부르는지, 홈 "다음 단계 보내기", 6~8칸.
 4. `scripts/e2e` 실행. **실행 중인 모든 Lmux를 닫으므로 설치판을 먼저 직접 닫고 돌린다**(`stage-3.sh`의 단추 이름만 맞춰 두었다. `wsl-grouped-resize.sh`, `groups.sh`, `stage-4.sh`, `control.sh`, `context-account.sh`도 화면 틀이 바뀌어 다시 돌려야 한다).
