@@ -1,3 +1,5 @@
+import { MAX_GROUP } from "./groups";
+
 /** 화면 배치: 패널을 잎으로 하는 이진 분할 트리. 모든 함수는 새 값을 돌려준다. */
 export type Dir = "row" | "col";
 export type Node =
@@ -11,16 +13,45 @@ export type Rect = { x: number; y: number; w: number; h: number };
 /** `path`는 뿌리에서 내려가는 길(0 = first, 1 = second). */
 export type Divider = { path: string; dir: Dir; ratio: number; area: Rect };
 
-/** 워크플로 단계(최대 8)를 모두 한 화면에 띄울 수 있는 수. 백엔드 `layout.rs`와 같다. */
-export const MAX_PANES = 8;
-/** 경계선을 옮길 때 패널마다 남기는 크기(머리글과 터미널 몇 줄). */
+/** 경계선을 옮기거나 나눌 때 패널마다 남기는 크기(머리글과 터미널 몇 줄). 패널 수는 이 크기로만 막는다(D153). */
 export const MIN_PANE = { row: 160, col: 110 };
+/** 이웃한 패널 사이의 간격(px). */
+export const GAP = 6;
 
 /** 가로 `w`·세로 `h`픽셀 패널을 `dir`로 나눠도 두 쪽이 최소 크기를 지키는지. */
 export function roomFor(dir: Dir, w: number, h: number): boolean {
-  // 나눈 두 패널 사이의 간격(10px)도 필요하다.
-  return dir === "row" ? w >= 2 * MIN_PANE.row + 10 : h >= 2 * MIN_PANE.col + 10;
+  // 나눈 두 패널 사이의 간격도 필요하다.
+  return dir === "row" ? w >= 2 * MIN_PANE.row + GAP : h >= 2 * MIN_PANE.col + GAP;
 }
+
+/** 이웃한 쪽에만 간격의 절반씩 둔다. */
+export function insets({ x, y, w, h }: Rect): { left: number; top: number; right: number; bottom: number } {
+  const half = GAP / 2;
+  return {
+    left: x > 0 ? half : 0,
+    top: y > 0 ? half : 0,
+    right: x + w < 0.999999 ? half : 0,
+    bottom: y + h < 0.999999 ? half : 0,
+  };
+}
+
+/** 전체가 `w`×`h`픽셀일 때 `index`번째 패널의 크기. 하나를 최대화해 두었어도 나뉜 모양으로 잰다. */
+export function paneSize(tree: Node, index: number, w: number, h: number): { w: number; h: number } {
+  const rect = geometry(tree).panes[index];
+  if (!rect) return { w: 0, h: 0 };
+  const inset = insets(rect);
+  return { w: rect.w * w - inset.left - inset.right, h: rect.h * h - inset.top - inset.bottom };
+}
+
+/** `session`을 `target` 패널의 가장자리에 놓아 `dir`로 나눌 자리가 있는지. 이미 보이는 세션이면 비우고 간 자리까지 넣어 잰다. */
+export function dropRoom(tree: Node, session: string, target: number, dir: Dir, w: number, h: number): boolean {
+  const source = leaves(tree).indexOf(session);
+  if (source === target) return true; // 자기 자리에 놓으면 아무것도 바뀌지 않는다
+  const rest = source < 0 ? tree : atPane(tree, source, () => null)!;
+  const size = paneSize(rest, source >= 0 && source < target ? target - 1 : target, w, h);
+  return roomFor(dir, size.w, size.h);
+}
+
 export const MIN_RATIO = 0.15;
 export const MAX_RATIO = 1 - MIN_RATIO;
 
@@ -86,9 +117,9 @@ export function preset(view: View, n: Preset): View {
   return { tree, focus: Math.max(0, focus) };
 }
 
-/** 묶음을 열 때의 화면: 묶인 세션(최대 8개)을 순서대로 나눈다. */
+/** 묶음을 열 때의 화면: 묶인 세션(`MAX_GROUP`개까지)을 순서대로 나눈다. */
 export function forSessions(sessions: string[]): View {
-  const ids = sessions.slice(0, MAX_PANES);
+  const ids = sessions.slice(0, MAX_GROUP);
   const n = Math.max(1, ids.length) as Preset;
   return { tree: fill(template(n), ids), focus: 0 };
 }
@@ -117,23 +148,40 @@ export function show(view: View, session: string): View {
   return { tree: atPane(view.tree, focus, () => pane(session))!, focus };
 }
 
-export function split(view: View, dir: Dir): View | null {
-  if (leaves(view.tree).length >= MAX_PANES) return null;
+/** 목록에서 세션을 골랐을 때의 화면: 빈 칸을 만들어 두었으면 그 칸을 채우고, 아니면 그 세션만 보여 준다. */
+export function pick(view: View, session: string): View {
+  return leaves(view.tree).includes(null) ? show(view, session) : single(session);
+}
+
+/** 초점 패널 옆에 빈 패널을 더하고 그리로 간다. 자리가 있는지는 부르는 쪽이 `paneSize`와 `roomFor`로 본다. */
+export function split(view: View, dir: Dir): View {
   const tree = atPane(view.tree, view.focus, (s) => join(dir, pane(s), pane(null)))!;
   return { tree, focus: view.focus + 1 };
 }
 
-/** 놓았을 때 실제로 적용할 위치. 빈 패널이거나 더 나눌 수 없으면 가운데로 본다. */
-export function dropZone(tree: Node, session: string, target: number, zone: Zone): Zone {
-  const current = leaves(tree);
-  const full = current.length >= MAX_PANES && !current.includes(session);
-  return current[target] === null || full ? "center" : zone;
+/** 패널을 없애고 이웃이 자리를 채운다(세션은 그대로 돈다). 마지막 한 칸은 비우기만 한다. */
+export function closePane(view: View, index = view.focus): View {
+  const current = leaves(view.tree);
+  if (index < 0 || index >= current.length) return view;
+  if (current.length === 1) return current[0] === null ? view : { tree: pane(null), focus: 0 };
+  const tree = atPane(view.tree, index, () => null)!;
+  if (index !== view.focus) return { tree, focus: view.focus > index ? view.focus - 1 : view.focus };
+  // 닫은 자리의 가운데를 이제 차지한 패널이 이웃이다.
+  const old = geometry(view.tree).panes[index];
+  const [cx, cy] = [old.x + old.w / 2, old.y + old.h / 2];
+  const next = geometry(tree).panes.findIndex((r) => cx >= r.x && cx < r.x + r.w && cy >= r.y && cy < r.y + r.h);
+  return { tree, focus: next >= 0 ? next : Math.min(index, current.length - 2) };
+}
+
+/** 놓았을 때 실제로 적용할 위치. 빈 패널은 어디에 놓아도 채운다. */
+export function dropZone(tree: Node, target: number, zone: Zone): Zone {
+  return leaves(tree)[target] === null ? "center" : zone;
 }
 
 export function drop(view: View, session: string, target: number, zone: Zone): View | null {
   const current = leaves(view.tree);
   const source = current.indexOf(session);
-  const where = dropZone(view.tree, session, target, zone);
+  const where = dropZone(view.tree, target, zone);
   if (where === "center") {
     // 이미 보이던 세션이면 대상에 있던 것과 자리를 바꾼다.
     const next = [...current];
@@ -192,10 +240,21 @@ export function ratioRange(tree: Node, path: string, size: number, min: number):
   return [Math.min(low, tree.ratio), Math.max(high, tree.ratio)];
 }
 
-/** 모든 경계선을 가운데(0.5)로. */
+/** 같은 방향으로 이어진 칸들을 순서대로 한 줄에 편다. */
+const inLine = (node: Node, dir: Dir): Node[] =>
+  node.type === "split" && node.dir === dir ? [...inLine(node.first, dir), ...inLine(node.second, dir)] : [node];
+
+/** 한 줄의 칸을 똑같은 크기로 다시 엮는다. 가운데서 나눠 비율이 한계(`MIN_RATIO`) 안에 머문다. */
+const evenly = (dir: Dir, parts: Node[]): Node => {
+  if (parts.length === 1) return parts[0];
+  const half = Math.floor(parts.length / 2);
+  return join(dir, evenly(dir, parts.slice(0, half)), evenly(dir, parts.slice(half)), Math.round((half / parts.length) * 1e4) / 1e4);
+};
+
+/** 나란히 놓인 칸을 모두 같은 크기로 맞춘다. 칸의 순서는 그대로다. */
 export function equalize(tree: Node): Node {
   if (tree.type === "pane") return tree;
-  return { ...tree, ratio: 0.5, first: equalize(tree.first), second: equalize(tree.second) };
+  return evenly(tree.dir, inLine(tree, tree.dir).map(equalize));
 }
 
 export function transpose(tree: Node): Node {

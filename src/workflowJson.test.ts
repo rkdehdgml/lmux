@@ -41,7 +41,8 @@ test("좌표는 0~5000으로 자르고 비정상이면 전체 재배치한다", 
 
 test("위험 문자 가시화와 이름 충돌 처리", () => {
   expect(hasHidden("a\u202Eb")).toBe(true);
-  expect(hasHidden("abc\n가")).toBe(false);
+  expect(hasHidden("abc\n가\t❤️ 👍🏽")).toBe(false);
+  expect(hasHidden("a\uFE0F")).toBe(true);
   expect(showHidden("a\u202Eb\u200B")).toBe("a⟦U+202E⟧b⟦U+200B⟧");
   expect(uniqueImportName("a", new Set(["a"]))).toBe("a (2)");
   expect(uniqueImportName("a", new Set(["a", "a (2)"]))).toBe("a (3)");

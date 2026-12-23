@@ -39,10 +39,11 @@ fn command(url_base: &str, event: &str, wsl: bool) -> String {
     }
 }
 
-pub fn settings_json(port: u16, session: &str, token: &str, wsl: bool) -> String {
+/// `interrupt`는 이 Claude가 `Interrupt` 훅을 아는지. 모르는 버전에 넣으면 세션을 열 때마다 경고에서 멈춘다.
+pub fn settings_json(port: u16, session: &str, token: &str, wsl: bool, interrupt: bool) -> String {
     let url_base = format!("http://127.0.0.1:{port}/event/{session}/{token}");
     let mut hooks = serde_json::Map::new();
-    for event in EVENTS {
+    for event in EVENTS.iter().filter(|e| interrupt || **e != INTERRUPT_EVENT) {
         hooks.insert(
             (*event).into(),
             serde_json::json!([{"hooks": [{
@@ -59,10 +60,10 @@ pub fn settings_json(port: u16, session: &str, token: &str, wsl: bool) -> String
     .to_string()
 }
 
-pub fn write(dir: &Path, session: &str, port: u16, token: &str, wsl: bool) -> io::Result<PathBuf> {
+pub fn write(dir: &Path, session: &str, port: u16, token: &str, wsl: bool, interrupt: bool) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(format!("{session}.json"));
-    let json = settings_json(port, session, token, wsl);
+    let json = settings_json(port, session, token, wsl, interrupt);
     std::fs::write(&path, json)?;
     Ok(path)
 }
@@ -89,14 +90,14 @@ mod tests {
 
     #[test]
     fn generated_json_is_valid() {
-        let json = settings_json(9000, "sess-1", "tok-abc", false);
+        let json = settings_json(9000, "sess-1", "tok-abc", false, true);
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
         assert!(parsed["hooks"].is_object());
     }
 
     #[test]
     fn url_contains_session_and_token_only() {
-        let json = settings_json(9000, "sess-XYZ", "tok-123", false);
+        let json = settings_json(9000, "sess-XYZ", "tok-123", false, true);
         assert!(json.contains("sess-XYZ"));
         assert!(json.contains("tok-123"));
         // 외부 입력(경로·프롬프트)이 URL에 없음
@@ -105,7 +106,7 @@ mod tests {
 
     #[test]
     fn all_hook_events_present() {
-        let json = settings_json(9000, "s", "t", false);
+        let json = settings_json(9000, "s", "t", false, true);
         for event in EVENTS {
             assert!(json.contains(event), "missing event: {event}");
         }
@@ -113,11 +114,19 @@ mod tests {
         assert!(EVENTS.contains(&"PostToolUse"));
     }
 
+    #[test]
+    fn an_older_claude_is_not_given_a_hook_it_does_not_know() {
+        let json: serde_json::Value = serde_json::from_str(&settings_json(9000, "s", "t", false, false)).unwrap();
+        let hooks = json["hooks"].as_object().unwrap();
+        assert!(!hooks.contains_key(INTERRUPT_EVENT) && hooks.contains_key("Stop"));
+        assert_eq!(hooks.len(), EVENTS.len() - 1);
+    }
+
     /// 실제 Claude의 훅 환경에는 이벤트 이름을 담은 변수가 없다(2.1.332에서 확인).
     /// 그래서 이벤트마다 이름을 URL에 직접 넣어야 한다.
     #[test]
     fn each_hook_posts_to_its_own_event_name() {
-        let json = settings_json(9000, "s1", "tok", false);
+        let json = settings_json(9000, "s1", "tok", false, true);
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         for event in EVENTS {
             let command = parsed["hooks"][*event][0]["hooks"][0]["command"]
@@ -136,7 +145,7 @@ mod tests {
 
     #[test]
     fn windows_commands_do_not_depend_on_the_shell() {
-        let json = settings_json(9000, "s", "t", false);
+        let json = settings_json(9000, "s", "t", false, true);
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         for command in [
             parsed["hooks"]["Stop"][0]["hooks"][0]["command"]
@@ -159,7 +168,7 @@ mod tests {
 
     #[test]
     fn status_line_posts_to_the_status_event() {
-        let json = settings_json(9000, "s1", "tok", false);
+        let json = settings_json(9000, "s1", "tok", false, true);
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["statusLine"]["type"], "command");
         assert!(
@@ -172,7 +181,7 @@ mod tests {
 
     #[test]
     fn wsl_commands_fall_back_to_linux_curl() {
-        let json = settings_json(9000, "s", "t", true);
+        let json = settings_json(9000, "s", "t", true, true);
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         let command = parsed["statusLine"]["command"].as_str().unwrap();
         assert!(
@@ -184,7 +193,7 @@ mod tests {
 
     #[test]
     fn hook_has_timeout_5() {
-        let json = settings_json(9000, "s", "t", false);
+        let json = settings_json(9000, "s", "t", false, true);
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         let hooks = parsed["hooks"]["Stop"][0]["hooks"][0].clone();
         assert_eq!(hooks["timeout"], 5);
@@ -192,14 +201,14 @@ mod tests {
 
     #[test]
     fn wsl_uses_curl_exe_first() {
-        let json = settings_json(9000, "s", "t", true);
+        let json = settings_json(9000, "s", "t", true, true);
         assert!(json.contains("curl.exe"));
     }
 
     #[test]
     fn write_creates_file_and_remove_deletes_it() {
         let dir = TempDir::new().unwrap();
-        let path = write(dir.path(), "sess-1", 9000, "tok", false).unwrap();
+        let path = write(dir.path(), "sess-1", 9000, "tok", false, true).unwrap();
         assert!(path.exists());
         remove(dir.path(), "sess-1");
         assert!(!path.exists());
@@ -208,8 +217,8 @@ mod tests {
     #[test]
     fn remove_all_deletes_all_json_files() {
         let dir = TempDir::new().unwrap();
-        write(dir.path(), "sess-1", 9000, "tok1", false).unwrap();
-        write(dir.path(), "sess-2", 9000, "tok2", false).unwrap();
+        write(dir.path(), "sess-1", 9000, "tok1", false, true).unwrap();
+        write(dir.path(), "sess-2", 9000, "tok2", false, true).unwrap();
         // 비-json 파일은 그대로여야 함
         std::fs::write(dir.path().join("other.txt"), "x").unwrap();
         remove_all(dir.path());

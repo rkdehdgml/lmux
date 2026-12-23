@@ -9,6 +9,7 @@ use super::app_api::{Control, Host, SessionRow, controllable, kind_name};
 use super::screen::render;
 use super::send::sanitize;
 use super::state::{AgentState, has_working_line};
+use super::wf_api::HandoffScope;
 use crate::agent::Agent;
 use crate::events::Live;
 use serde::Serialize;
@@ -67,6 +68,13 @@ struct Reply {
     since: Instant,
 }
 
+/// 다른 단계 세션이 넘겨 맡겨 둔 것이라는 표시. 맡길 때의 진행(Run)이 그대로일 때만 전달한다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HandedOff {
+    pub from: String,
+    pub scope: HandoffScope,
+}
+
 /// 대기열 항목. `id`로 지우고 보낸 것을 지운다(순번은 그사이 바뀔 수 있다).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct QueueItem {
@@ -75,6 +83,9 @@ pub struct QueueItem {
     /// 넣을 때 세션의 실행 번호. 세션이 다시 시작되면 이 지시는 보내지 않는다.
     #[serde(skip)]
     run: u64,
+    /// 다른 단계 세션이 넘긴 것(사람이 넣은 것과 달리 `take_handoffs`로 바로 받을 수 있다).
+    #[serde(skip)]
+    handoff: Option<HandedOff>,
 }
 
 /// 화면에 보내는 대기열 모습.
@@ -634,7 +645,7 @@ impl<H: Host> Control<H> {
                         changed = true;
                     } else if ready == Some(act.run) {
                         q.sending = Some(front.id);
-                        next = Some((front.id, front.text.clone()));
+                        next = Some((front.id, front.text.clone(), front.handoff.clone()));
                     }
                 }
                 if changed {
@@ -644,7 +655,11 @@ impl<H: Host> Control<H> {
                 }
                 next
             };
-            let Some((item, text)) = next else { continue };
+            let Some((item, text, handoff)) = next else { continue };
+            if handoff.is_some_and(|h| self.handoff_is_stale(&id, &h)) {
+                self.drop_item(&id, item);
+                continue;
+            }
             let result = self.deliver(None, &id, &text, None, Some(act.run), false);
             let view = {
                 let mut book = self.book();
@@ -666,6 +681,18 @@ impl<H: Host> Control<H> {
         }
     }
 
+    /// 보내려던 항목을 보내지 않고 버린다.
+    fn drop_item(&self, id: &str, item: u64) {
+        let view = {
+            let mut book = self.book();
+            let Some(q) = book.queue_mut(id) else { return };
+            q.sending = None;
+            q.items.retain(|i| i.id != item);
+            q.view()
+        };
+        self.host.queue_changed(id, &view);
+    }
+
     pub fn queue_list(&self, id: &str) -> QueueView {
         let book = self.book();
         book.queues.get(id).map(Queue::view).unwrap_or(QueueView { rev: book.rev, ..QueueView::default() })
@@ -673,6 +700,47 @@ impl<H: Host> Control<H> {
 
     /// 대기열 끝에 지시를 넣는다. 지금 실행 중인 세션(실행 번호)에 묶인다.
     pub fn queue_add(&self, id: &str, text: &str) -> Result<QueueView, String> {
+        self.enqueue(id, text, None)
+    }
+
+    /// 일하는 중인 같은 워크플로 세션에게 넘긴 글을 맡긴다. 그 세션이 일을 마치면 대기열이 보낸다.
+    pub(super) fn queue_handoff(&self, id: &str, text: &str, handoff: HandedOff) -> Result<(), String> {
+        self.enqueue(id, text, Some(handoff)).map(|_| ())
+    }
+
+    /// 맡길 때의 진행이 끝나거나 바뀌었는가. 진행 기록을 읽지 못했으면 바뀌었다고 보지 않는다.
+    fn handoff_is_stale(&self, id: &str, h: &HandedOff) -> bool {
+        self.wf_recheck_handoff(Some(&h.from), id, &h.scope).is_err_and(|e| e.status != 500)
+    }
+
+    /// 이 세션에 맡겨진 handoff를 꺼낸다. 보내는 중이거나 붙여넣다 멈춘 것(이미 입력창에 갔을 수 있다)과 지난 실행의 것은 두고,
+    /// 진행이 바뀐 것은 버린다.
+    pub(super) fn take_queued_handoffs(&self, id: &str) -> Vec<String> {
+        let Some(run) = self.running_run(id) else { return Vec::new() };
+        let kept: Vec<(u64, HandedOff)> = {
+            let book = self.book();
+            let items = book.queues.get(id).map(|q| q.items.as_slice()).unwrap_or_default();
+            items.iter().filter(|i| i.run == run).filter_map(|i| Some((i.id, i.handoff.clone()?))).collect()
+        };
+        if kept.is_empty() {
+            return Vec::new();
+        }
+        // 진행 기록은 파일이라 잠금 밖에서 읽는다.
+        let stale: Vec<u64> = kept.iter().filter(|(_, h)| self.handoff_is_stale(id, h)).map(|(n, _)| *n).collect();
+        let (taken, view) = {
+            let mut book = self.book();
+            let Some(q) = book.queue_mut(id) else { return Vec::new() };
+            let held = [q.sending, q.block.as_ref().and_then(|b| b.item)];
+            let (taken, rest): (Vec<QueueItem>, Vec<QueueItem>) =
+                std::mem::take(&mut q.items).into_iter().partition(|i| kept.iter().any(|(n, _)| *n == i.id) && !held.contains(&Some(i.id)));
+            q.items = rest;
+            (taken, q.view())
+        };
+        self.host.queue_changed(id, &view);
+        taken.into_iter().filter(|i| !stale.contains(&i.id)).map(|i| i.text).collect()
+    }
+
+    fn enqueue(&self, id: &str, text: &str, handoff: Option<HandedOff>) -> Result<QueueView, String> {
         let text = sanitize(text)?;
         if !self.host.rows().iter().any(|r| r.id == id && controllable(r.agent)) {
             return Err("Claude·Codex 세션에만 다음 지시를 넣을 수 있어요".into());
@@ -683,16 +751,25 @@ impl<H: Host> Control<H> {
             let item = book.next_item;
             book.queues.entry(id.into()).or_default();
             let q = book.queue_mut(id).ok_or("없는 대기열이에요")?;
-            if q.items.len() >= MAX_QUEUE {
+            // 같은 handoff를 다시 보낸 것이면 이미 맡겨져 있다.
+            if handoff.is_some() && q.items.iter().any(|i| i.text == text && i.handoff == handoff) {
+                return Ok(q.view());
+            }
+            // 사람이 넣은 것과 다른 단계가 넘긴 것은 따로 센다(사람의 지시가 가득 차도 되돌림은 받는다).
+            if q.items.iter().filter(|i| i.handoff.is_some() == handoff.is_some()).count() >= MAX_QUEUE {
                 return Err(format!("다음 지시는 {MAX_QUEUE}개까지 넣을 수 있어요"));
             }
             // 보내는 중인 항목도 목록에 남아 있으니 함께 걸러진다(단축키를 두 번 눌러도 한 번만 들어간다).
             if q.items.iter().any(|i| i.text == text) {
                 return Err("이미 대기열에 같은 지시가 있어요".into());
             }
-            q.items.push(QueueItem { id: item, text, run });
+            let by_human = handoff.is_none();
+            q.items.push(QueueItem { id: item, text, run, handoff });
             q.touched = Some(Instant::now());
-            q.edited();
+            // 멈춘 대기열은 사람이 고쳤을 때만 푼다.
+            if by_human {
+                q.edited();
+            }
             let view = q.view();
             book.next_item += 1;
             view
@@ -1078,6 +1155,19 @@ mod tests {
         assert!(c.queue_list("s2").items.is_empty());
         let logs = host.0.lock().unwrap().logs.clone();
         assert!(logs.iter().all(|l| !l.contains("첫째")), "대기열 본문은 기록하지 않는다: {logs:?}");
+    }
+
+    #[test]
+    fn a_handoff_does_not_release_a_queue_only_a_human_may_release() {
+        let (_host, c) = setup();
+        c.queue_add("s1", "사람 지시").unwrap();
+        if let Some(q) = c.book().queue_mut("s1") {
+            q.block = Some(Block { item: None, reason: "멈춤".into() });
+        }
+        c.queue_handoff("s1", "되돌림", HandedOff { from: "s2".into(), scope: None }).unwrap();
+        assert_eq!(c.queue_list("s1").error.as_deref(), Some("멈춤"));
+        c.queue_add("s1", "사람 지시 둘").unwrap();
+        assert_eq!(c.queue_list("s1").error, None);
     }
 
     #[test]

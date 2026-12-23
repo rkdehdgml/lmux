@@ -50,6 +50,8 @@ pub enum Cmd {
     Guide,
     Context,
     Lessons,
+    /// `handoff`가 마지막에 쓴다: 기다리는 동안 이 세션에 맡겨진 지시를 꺼낸다(명령으로는 부르지 않는다).
+    Inbox,
     Handoff { target: String, text: Text, readonly: bool },
     Help,
 }
@@ -182,6 +184,7 @@ pub fn request_for(cmd: &Cmd, text: Option<&str>) -> (&'static str, String, Opti
         Cmd::Step { no, done } => ("POST", "/v1/workflow/step".into(), Some(serde_json::json!({ "no": no, "done": done }).to_string())),
         Cmd::Guide => ("GET", "/v1/workflow/guide".into(), None),
         Cmd::Context => ("GET", "/v1/workflow/context".into(), None),
+        Cmd::Inbox => ("POST", "/v1/workflow/inbox".into(), None),
         Cmd::Lessons => ("GET", "/v1/workflow/lessons".into(), None),
         Cmd::Screen { target, lines } => {
             let query = lines.map(|n| format!("?lines={n}")).unwrap_or_default();
@@ -327,7 +330,7 @@ pub fn render(cmd: &Cmd, status: u16, body: &str, json: bool) -> (i32, String, S
         Cmd::Step { .. } => format!("{}\n", value.get("message").and_then(|v| v.as_str()).unwrap_or("기록했어요")),
         Cmd::Guide | Cmd::Context => format!("{}\n", value.get("text").and_then(|v| v.as_str()).unwrap_or("")),
         Cmd::Lessons => lessons_text(&value),
-        Cmd::Handoff { .. } => String::new(),
+        Cmd::Handoff { .. } | Cmd::Inbox => String::new(),
         Cmd::Sessions | Cmd::Help => {
             let mut out = format!("{:<6} {:<7} {:<8} {:<9} 이름 (프로젝트)\n", "id", "종류", "상태", "위치");
             for s in value.as_array().map(Vec::as_slice).unwrap_or_default() {
@@ -378,6 +381,12 @@ const READONLY_PREFIX: &str = "[읽기 전용 요청: 파일을 수정·삭제·
 /// `handoff` 결과 4단계. 앞 단계가 실패하면 뒤 단계는 시도하지 않는다.
 #[derive(Debug, PartialEq, Default)]
 pub struct HandoffReport {
+    /// 대상이 일하는 중이라 맡겨 두었다. 대상이 이 세션을 기다리고 있을 수 있으므로 끝나기를 기다리지 않는다.
+    pub queued: bool,
+    /// 기다리는 동안 다른 단계가 이 세션에 되돌려 보낸 지시(대기열에서 꺼낸 것).
+    pub returned: Vec<String>,
+    /// 맡겨진 지시가 있는지 확인하지 못한 이유.
+    pub inbox_error: Option<String>,
     pub sent: Option<Result<(), String>>,
     pub finished: Option<Result<(), String>>,
     pub collected: Option<Result<String, String>>,
@@ -385,7 +394,7 @@ pub struct HandoffReport {
 
 impl HandoffReport {
     pub fn ok(&self) -> bool {
-        matches!(
+        self.queued || matches!(
             (&self.sent, &self.finished, &self.collected),
             (Some(Ok(())), Some(Ok(())), Some(Ok(text))) if !text.trim().is_empty()
         )
@@ -393,6 +402,9 @@ impl HandoffReport {
 
     /// (표준 출력, 표준 오류) 글. 저장은 이 버전에서 하지 않는다.
     pub fn render(&self, target: &str, readonly: bool) -> (String, String) {
+        if self.queued {
+            return (format!("1. 전송: 맡겨 둠 ({target}) — 대상이 지금 일하는 중이라 그 일을 마치면 자동으로 전달돼요. 다시 보내지 마세요\n2. 결과는 기다리지 않아요: 이번 차례를 여기서 마치세요(대상이 이 세션을 기다리고 있을 수 있어요)\n"), String::new());
+        }
         let step = |label: &str, r: &Option<Result<(), String>>, okay: &str| match r {
             Some(Ok(())) => format!("{label}: 성공 {okay}").trim_end().to_string(),
             Some(Err(e)) => format!("{label}: 실패 — {}", e.trim()),
@@ -410,9 +422,20 @@ impl HandoffReport {
             step("2. 작업 종료 확인", &self.finished, ""),
             collected
         );
+        if matches!((&self.sent, &self.finished), (Some(Ok(())), Some(Err(_)))) {
+            out.push_str("지시는 이미 전달됐어요. 같은 지시를 다시 보내지 말고 위 이유를 확인하세요\n");
+        }
         if let Some(Ok(text)) = &self.collected {
             out.push_str("--- 결과 ---\n");
             out.push_str(text);
+            out.push('\n');
+        }
+        if let Some(why) = &self.inbox_error {
+            out.push_str(&format!("이 세션에 되돌아온 지시가 있는지 확인하지 못했어요({why}). `context`로 확인하세요\n"));
+        }
+        if !self.returned.is_empty() {
+            out.push_str("--- 이 세션이 받은 지시(다시 전달되지 않으니 지금 이어서 하세요) ---\n");
+            out.push_str(&self.returned.join("\n\n"));
             out.push('\n');
         }
         (out, String::new())
@@ -426,6 +449,8 @@ impl HandoffReport {
             "finished": flag(&self.finished),
             "collected": matches!(&self.collected, Some(Ok(t)) if !t.trim().is_empty()),
             "saved": false,
+            "queued": self.queued,
+            "returned": self.returned,
             "text": match &self.collected { Some(Ok(t)) => t.as_str(), _ => "" },
             "errors": { "send": err(&self.sent), "wait": err(&self.finished), "collect": match &self.collected { Some(Err(e)) => Some(e.clone()), _ => None } },
         })
@@ -444,6 +469,23 @@ fn outcome(r: Result<(u16, String), (i32, String)>) -> Result<String, String> {
 
 /// 지시를 보내고(`send`), 쉴 때까지 기다리고(`wait`), 화면을 읽는다(`screen`). 기존 안전장치는 각 요청이 그대로 적용한다.
 fn handoff(info: &discovery::Info, target: &str, text: &str, readonly: bool) -> HandoffReport {
+    let mut report = deliver_and_wait(info, target, text, readonly);
+    if matches!(report.sent, Some(Ok(()))) && !report.queued {
+        match outcome(exchange(info, &Cmd::Inbox, None)) {
+            Ok(b) => report.returned = returned_texts(&b),
+            Err(e) => report.inbox_error = Some(e.trim().to_string()),
+        }
+    }
+    report
+}
+
+/// `inbox` 응답의 글들.
+fn returned_texts(body: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    v["texts"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
+fn deliver_and_wait(info: &discovery::Info, target: &str, text: &str, readonly: bool) -> HandoffReport {
     let mut report = HandoffReport::default();
     // 종류 이름은 전송 직전에 한 번만 구체 id로 확정하고, 이후 wait·확인·screen은 모두 그 id로 한다(중간에 대상이 바뀌지 않게).
     let resolved = outcome(exchange(info, &Cmd::Sessions, None)).and_then(|b| {
@@ -461,8 +503,10 @@ fn handoff(info: &discovery::Info, target: &str, text: &str, readonly: bool) -> 
     let body = if readonly { format!("{READONLY_PREFIX}{text}") } else { text.to_string() };
     let send = Cmd::Send { target: target.to_string(), text: Text::Inline(body.clone()), wait: None, notify: false };
     // 업무 지시문이 담기므로 서버의 control.log에 본문을 남기지 않는다.
-    report.sent = Some(outcome(exchange_with(info, &send, None, true)).map(|_| ()));
-    if !matches!(report.sent, Some(Ok(()))) {
+    let sent = outcome(exchange_with(info, &send, None, true));
+    report.queued = sent.as_ref().is_ok_and(|b| serde_json::from_str::<serde_json::Value>(b).unwrap_or_default()["queued"] == true);
+    report.sent = Some(sent.map(|_| ()));
+    if report.queued || !matches!(report.sent, Some(Ok(()))) {
         return report;
     }
     let wait = Cmd::Wait { target: target.to_string(), idle: None, timeout: None };
@@ -934,8 +978,8 @@ mod tests {
 
     #[test]
     fn exchange_to_a_closed_port_is_exit_2() {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let info = discovery::Info { port, token: "t".into(), pid: std::process::id() };
+        // 임시 포트를 받아 놓아주면 함께 도는 다른 시험이 그 번호를 집어 갈 수 있어, 자동 배정되지 않는 1번 포트를 쓴다.
+        let info = discovery::Info { port: 1, token: "t".into(), pid: std::process::id() };
         let (code, msg) = exchange(&info, &Cmd::Sessions, None).unwrap_err();
         assert_eq!(code, 2);
         assert!(msg.contains("Lmux가 실행 중이 아니에요"), "{msg}");
@@ -1063,8 +1107,20 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_handoff_ends_the_turn_and_returned_instructions_are_shown() {
+        let kept = HandoffReport { queued: true, sent: Some(Ok(())), ..Default::default() };
+        assert!(kept.ok());
+        let (out, _) = kept.render("s8", false);
+        assert!(out.contains("맡겨 둠 (s8)") && out.contains("여기서 마치세요") && !out.contains("실패"), "{out}");
+        let back = HandoffReport { sent: Some(Ok(())), returned: returned_texts(r#"{"texts":["1단계를 다시"]}"#), ..Default::default() };
+        assert!(back.render("s9", false).0.contains("지금 이어서 하세요) ---\n1단계를 다시"));
+        assert_eq!(returned_texts("{}"), Vec::<String>::new());
+        assert_eq!(request_for(&Cmd::Inbox, None), ("POST", "/v1/workflow/inbox".to_string(), None));
+    }
+
+    #[test]
     fn handoff_report_has_four_separate_stages_and_never_claims_success_early() {
-        let ok = HandoffReport { sent: Some(Ok(())), finished: Some(Ok(())), collected: Some(Ok("답변\n".into())) };
+        let ok = HandoffReport { sent: Some(Ok(())), finished: Some(Ok(())), collected: Some(Ok("답변\n".into())), ..Default::default() };
         assert!(ok.ok());
         let (out, _) = ok.render("codex", true);
         assert!(out.contains("1. 전송: 성공 (codex, 읽기 전용 안내 포함·강제 아님)"));
@@ -1077,10 +1133,13 @@ mod tests {
         let (out, _) = sent_fail.render("codex", false);
         assert!(out.contains("1. 전송: 실패 — 승인 대기 중이에요") && out.contains("2. 작업 종료 확인: 하지 않음") && out.contains("3. 결과 수집: 하지 않음"));
         // 종료 확인 실패(시간 초과)면 수집하지 않고 실패
-        let slow = HandoffReport { sent: Some(Ok(())), finished: Some(Err("시간 초과".into())), collected: None };
+        let slow = HandoffReport { sent: Some(Ok(())), finished: Some(Err("시간 초과".into())), ..Default::default() };
         assert!(!slow.ok());
+        // 이미 전달된 지시를 에이전트가 실패로 알고 다시 보내지 않게 알린다. 전송이 실패했거나 다 끝났으면 붙이지 않는다.
+        assert!(slow.render("s2", false).0.contains("다시 보내지 말고"));
+        assert!(!out.contains("다시 보내지 말고") && !ok.render("s2", false).0.contains("다시 보내지 말고"));
         // 화면이 비면 수집 실패
-        let empty = HandoffReport { sent: Some(Ok(())), finished: Some(Ok(())), collected: Some(Ok("  ".into())) };
+        let empty = HandoffReport { sent: Some(Ok(())), finished: Some(Ok(())), collected: Some(Ok("  ".into())), ..Default::default() };
         assert!(!empty.ok());
         assert!(empty.render("x", false).0.contains("3. 결과 수집: 실패"));
         let v: serde_json::Value = serde_json::from_str(&ok.json()).unwrap();

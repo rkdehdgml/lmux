@@ -78,7 +78,7 @@ export default function SetLook({ settings, onChange }: Props) {
         <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>기본</h3>
         <div className="settings-card">
           <div className="settings-item">
-            <span style={{ flex: 1 }}>강조색</span>
+            <span style={{ flex: 1 }}>강조색 <small className="dim">다음 버전에서 고를 수 있어요</small></span>
             <div aria-label="강조색 (다음 버전)" style={{ display: "flex", gap: 8 }}>
               {ACCENT_COLORS.map((c) => (
                 <button
@@ -135,7 +135,7 @@ export default function SetLook({ settings, onChange }: Props) {
             <span style={{ color: "var(--dim)" }}>px</span>
             <input
               className="settings-input mono"
-              style={{ width: 60 }}
+              style={{ width: 76 }}
               type="number"
               min={1.0} max={3.0} step={0.1}
               value={settings.terminalLineHeight}

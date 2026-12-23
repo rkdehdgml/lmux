@@ -281,7 +281,7 @@ impl Vault {
             if !found.is_some_and(|f| f.eq_ignore_ascii_case(&email)) {
                 let who = found.map_or_else(|| "확인할 수 없는 계정".to_string(), mask_email);
                 return Err(format!(
-                    "이 세션의 개별 프로필에 다른 계정({who})이 로그인돼 있어요({} 지정). 그 프로필에서 {}로 다시 로그인하거나 '계정 바꿔 다시 시작'에서 계정을 다시 골라 주세요",
+                    "이 세션의 개별 프로필에 다른 계정({who})이 로그인돼 있어요({} 지정). 그 프로필에서 지정 계정({})으로 다시 로그인하거나 '계정 바꿔 다시 시작'에서 계정을 다시 골라 주세요",
                     mask_email(&email),
                     mask_email(&email)
                 ));

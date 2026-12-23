@@ -17,17 +17,8 @@ export function WorkflowGraph({ run, label }: { run: Pick<WorkflowRun, "workflow
         const x1 = A[0] + G.NW, y1 = A[1] + G.NH / 2, x2 = B[0], y2 = B[1] + G.NH / 2, m = (x2 - x1) / 2;
         return <path key={i} className="wf-ge" d={`M${x1} ${y1} C${x1 + m} ${y1},${x2 - m} ${y2},${x2} ${y2}`} />;
       })}
-      {w.edges.filter((e) => e.loop).map((e, i) => {
-        const A = L.pos[e.from], B = L.pos[e.to];
-        if (!A || !B) return null;
-        const x1 = A[0] + G.NW / 2, y1 = A[1] + G.NH, x2 = B[0] + G.NW / 2, y2 = B[1] + G.NH;
-        return (
-          <g key={`l${i}`}>
-            <path className="wf-ge loop" d={`M${x1} ${y1} C${x1} ${y1 + 34},${x2} ${y2 + 34},${x2} ${y2}`} />
-            <text className="wf-gs loop" x={(x1 + x2) / 2 - 14} y={Math.max(y1, y2) + 28}>↩ 되돌림</text>
-          </g>
-        );
-      })}
+      {L.loops.map((l, i) => <path key={`l${i}`} className="wf-ge loop" d={l.d} />)}
+      {L.loops.map((l, i) => <text key={`t${i}`} className="wf-gs loop" textAnchor="middle" x={l.label.x} y={l.label.y}>↩ 되돌림</text>)}
       {w.nodes.map((n, i) => {
         const [x, y] = L.pos[n.id];
         const st = run.nodeState[n.id] ?? "";

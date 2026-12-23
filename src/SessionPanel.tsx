@@ -2,7 +2,7 @@ import { type CSSProperties, type PointerEventHandler, useEffect, useRef, useSta
 import { AGENTS, type Project, type SessionRecord } from "./api";
 import ConflictBanner from "./ConflictBanner";
 import NextQueue from "./NextQueue";
-import { TrashIcon } from "./icons";
+import { CloseIcon, TrashIcon } from "./icons";
 import {
   contextColor,
   contextPercent,
@@ -32,6 +32,8 @@ type Props = {
   onExited: (id: string, run: number, code: number) => void;
   onRestart: () => void;
   onDelete: () => void;
+  /** 패널만 닫는다(세션은 계속 돈다). */
+  onClosePane: () => void;
   onApprove: (choice: 1 | 2 | 3) => void;
   conflictFiles?: string[];
   onOpenChanges?: () => void;
@@ -64,7 +66,8 @@ export function SessionPanel({ project, session, run, hook, ...props }: Props) {
       if (!(e.target instanceof Element) || !head.current?.contains(e.target) || !e.target.closest(".ph-info, .name")) setInfoOpen(false);
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing) return;
+      // 위에 뜬 창(찾기 등)이 있으면 그 창의 Esc다
+      if (e.key !== "Escape" || e.isComposing || document.querySelector("dialog[open]")) return;
       e.preventDefault();
       e.stopPropagation(); // 에이전트를 중단시키는 Esc로 새지 않게 한다
       setInfoOpen(false);
@@ -142,6 +145,9 @@ export function SessionPanel({ project, session, run, hook, ...props }: Props) {
         )}
         <button className="btn ghost icon-btn" aria-label="세션 삭제" onClick={props.onDelete}>
           <TrashIcon />
+        </button>
+        <button className="btn ghost icon-btn pane-x" aria-label="패널 닫기" title="패널 닫기(세션은 계속 실행)" onClick={props.onClosePane}>
+          <CloseIcon />
         </button>
       </div>
       {infoOpen && (

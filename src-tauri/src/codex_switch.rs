@@ -244,7 +244,7 @@ impl CodexVault {
 }
 
 /// Windows Codex 폴더: Lmux가 띄우는 Codex와 같은 규칙(`CODEX_HOME`, 없으면 `%USERPROFILE%\.codex`).
-fn windows_home() -> Option<PathBuf> {
+pub(crate) fn windows_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|p| Path::new(&p).join(".codex")))
@@ -431,10 +431,14 @@ pub fn codex_switch_request(app: AppHandle, scope: String, email: String, now: O
         return Err("지금 계정을 바꾸는 중이에요".into());
     }
     if now == Some(true) {
-        remove_plan(&PENDING, "codex", &scope);
         let Some(running) = Flag::try_set(&PENDING.running, &scope) else {
             return Err("지금 계정을 바꾸는 중이에요".into());
         };
+        // 실행 표시를 한 뒤에 본다. 그 뒤에 시작하는 봇은 전환이 끝나기를 기다린다.
+        if bot_busy(&app, &scope) {
+            return Err(crate::chat::BUSY.into());
+        }
+        remove_plan(&PENDING, "codex", &scope);
         changed(&app);
         let message = run(&app, &scope, &email, true);
         drop(running);
@@ -466,6 +470,16 @@ fn codex_limits(app: &AppHandle, scope: &str, home: &Path, current: &str) -> Opt
     crate::identity::codex_rate_limits(home).filter(|r| r.updated_ms > since).map(|r| rates::fresh(r, crate::usage::now_ms()))
 }
 
+/// 채팅의 Codex 봇이 이 로그인으로 답하고 있는지.
+/// 전환을 실행하는 중인지(채팅의 봇이 시작하기 전에 본다).
+pub fn is_running(scope: &str) -> bool {
+    PENDING.is_running(scope)
+}
+
+fn bot_busy(app: &AppHandle, scope: &str) -> bool {
+    crate::chat::busy(app, crate::chat::BotAgent::Codex, scope)
+}
+
 /// 예약된 전환 중 실행할 수 있는 것을 실행한다(`claude_switch::tick`이 2초마다 부른다).
 /// Codex는 화면 글자로 상태를 읽으므로(판독이 늦거나 틀릴 수 있다) 출력이 모두 조용할 때만 바꾼다.
 pub fn tick(app: &AppHandle) {
@@ -484,7 +498,7 @@ pub fn tick(app: &AppHandle) {
             continue;
         }
         let ids = scope_sessions(app, &scope);
-        if !all_codex_idle(app, &ids) {
+        if !all_codex_idle(app, &ids) || bot_busy(app, &scope) {
             continue;
         }
         let auto = auto_plan("codex", &scope, &key);
@@ -502,6 +516,9 @@ pub fn tick(app: &AppHandle) {
             }
         }
         let Some(_running) = claim(&PENDING, &scope, &key) else { continue };
+        if bot_busy(app, &scope) {
+            continue; // 그 사이 봇이 답하기 시작했다. 다음에 다시 본다.
+        }
         changed(app);
         let done = run(app, &scope, &key, false);
         if done.is_some() {

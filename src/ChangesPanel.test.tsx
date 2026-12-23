@@ -159,3 +159,107 @@ test("Esc로 닫힌다", () => {
   fireEvent.keyDown(window, { key: "Escape" });
   expect(onClose).toHaveBeenCalledTimes(1);
 });
+
+test("걸러 보던 세션의 파일이 모두 사라지면 남은 파일을 전체로 보여 준다", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  let rows = [{ ...file("mine.txt"), sessionIds: ["s1"] }, file("other.txt")];
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
+    if (cmd === "get_changes") return Promise.resolve({ ...summary(), files: rows });
+    if (cmd === "git_commit_cmd") { rows = [file("other.txt")]; return Promise.resolve("ok"); }
+    return Promise.resolve([]);
+  });
+  vi.spyOn(window, "confirm").mockResolvedValue(true as never);
+  render(<ChangesPanel project={gitProj} sessions={wtSessions} onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "첫째" }));
+  expect(screen.queryByText("other.txt")).toBeNull();
+  fireEvent.change(screen.getByLabelText("커밋 메시지"), { target: { value: "m" } });
+  fireEvent.click(screen.getByRole("button", { name: /1개 Git 커밋/ }));
+  await waitFor(() => expect(rows).toHaveLength(1)); // 커밋됨
+  expect(await screen.findByText("other.txt")).toBeTruthy();
+});
+
+test("세션별로 걸러 보면 보이는 파일만 커밋한다", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const calls: string[][] = [];
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args: { files: string[] }) => {
+    if (cmd === "get_changes") {
+      const all = summary("a.txt", "b.txt");
+      return Promise.resolve({ ...all, files: all.files.map((f, i) => ({ ...f, sessionIds: i === 0 ? ["s1"] : [] })) });
+    }
+    if (cmd === "git_commit_cmd") { calls.push(args.files); return Promise.resolve("ok"); }
+    return Promise.resolve([]);
+  });
+  vi.spyOn(window, "confirm").mockResolvedValue(true as never);
+  render(<ChangesPanel project={gitProj} sessions={wtSessions} onClose={() => {}} />);
+  await screen.findByLabelText("b.txt 커밋에 포함");
+  fireEvent.click(screen.getByRole("button", { name: "첫째" }));
+  fireEvent.change(screen.getByLabelText("커밋 메시지"), { target: { value: "msg" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "파일 1개 Git 커밋" })); });
+  expect(calls).toEqual([["a.txt"]]);
+});
+
+test("diff를 읽지 못하면 변경 없음이 아니라 오류를 보여 준다", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
+    if (cmd === "get_changes") return Promise.resolve(summary("a.txt"));
+    if (cmd === "get_diff") return Promise.reject("git diff 오류: 시험");
+    return Promise.resolve([]);
+  });
+  render(<ChangesPanel project={gitProj} sessions={[]} onClose={() => {}} />);
+  fireEvent.click(await screen.findByText("a.txt"));
+  expect((await screen.findByRole("alert")).textContent).toBe("git diff 오류: 시험");
+});
+
+test("내용을 보려고 파일 이름을 눌러도 커밋 선택은 그대로다", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
+    if (cmd === "get_changes") return Promise.resolve(summary("a.txt", "b.txt"));
+    if (cmd === "get_diff") return Promise.resolve("+내용");
+    return Promise.resolve([]);
+  });
+  render(<ChangesPanel project={gitProj} sessions={[]} onClose={() => {}} />);
+  const box = (await screen.findByLabelText("a.txt 커밋에 포함")) as HTMLInputElement;
+  expect(box.checked).toBe(true);
+
+  fireEvent.click(screen.getByText("a.txt"));
+
+  expect(await screen.findByText("+내용")).toBeTruthy();
+  expect(box.checked).toBe(true);
+  fireEvent.click(box);
+  expect(box.checked).toBe(false);
+});
+
+test("diff를 읽는 도중 폴더를 바꾸면 불러오는 중 표시가 남지 않는다", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
+    if (cmd === "get_changes") return Promise.resolve(summary("a.txt"));
+    if (cmd === "get_diff") return new Promise(() => {});
+    return Promise.resolve([]);
+  });
+  render(<ChangesPanel project={gitProj} sessions={wtSessions} onClose={() => {}} />);
+  fireEvent.click(await screen.findByText("a.txt"));
+  expect(screen.getByText("불러오는 중…")).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText("작업 폴더"), { target: { value: "C:/proj.worktrees/s1" } });
+
+  await screen.findByText("a.txt");
+  expect(screen.queryByText("불러오는 중…")).toBeNull();
+});
+
+test("커밋하면 보던 비교 내용을 닫는다", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
+    if (cmd === "get_changes") return Promise.resolve(summary("a.txt"));
+    if (cmd === "get_diff") return Promise.resolve("+내용");
+    return Promise.resolve([]);
+  });
+  vi.spyOn(window, "confirm").mockResolvedValue(true as never);
+  render(<ChangesPanel project={gitProj} sessions={[]} onClose={() => {}} />);
+  fireEvent.click(await screen.findByText("a.txt"));
+  await screen.findByText("+내용");
+  fireEvent.change(screen.getByLabelText("커밋 메시지"), { target: { value: "msg" } });
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "파일 1개 Git 커밋" })); });
+
+  expect(screen.queryByText("+내용")).toBeNull();
+});

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-bot-save"
+description = "Enables the chat_bot_save command without any pre-configured scope."
+commands.allow = ["chat_bot_save"]
+
+[[permission]]
+identifier = "deny-chat-bot-save"
+description = "Denies the chat_bot_save command without any pre-configured scope."
+commands.deny = ["chat_bot_save"]

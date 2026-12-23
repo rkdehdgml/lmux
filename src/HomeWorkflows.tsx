@@ -1,15 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Workflow } from "./api";
+import { api, type WfEnv, type Workflow } from "./api";
 import { Dialog } from "./Dialog";
 import { WorkflowEditor } from "./WorkflowEditor";
 import { WorkflowGraph } from "./WorkflowGraph";
 import { ExportDialog, ImportDialog } from "./WorkflowShareDialogs";
 import { combos, newWorkflow, validate } from "./workflow";
 import { uniqueImportName } from "./workflowJson";
+import { josa } from "./josa";
 import "./homeTabs.css";
 
-/** 홈 > 워크플로: 저장된 목록 + ＋ 추가. 추가·수정은 별도 모달(편집기)에서 하고, 고친 것이 있으면 닫기 전에 묻는다. */
-export function HomeWorkflows() {
+type Props = {
+  /** 새로 만들 때의 실행 환경. 이 PC에 없는 환경이면 시작할 수 없다. */
+  newEnv?: WfEnv;
+};
+
+/** 워크플로 화면: 저장된 목록 + ＋ 추가. 추가·수정은 별도 모달(편집기)에서 하고, 고친 것이 있으면 닫기 전에 묻는다. */
+export function HomeWorkflows({ newEnv }: Props) {
   const [list, setList] = useState<Workflow[] | null>(null);
   const [draft, setDraft] = useState<{ wf: Workflow; isNew: boolean }>();
   const [confirmDel, setConfirmDel] = useState<Workflow>();
@@ -41,10 +47,11 @@ export function HomeWorkflows() {
     <div className="set-workflow">
       {error && <div className="dialog-error" role="alert">{error}</div>}
       <div className="wf-actions">
-        <button type="button" className="btn primary" onClick={() => openDraft(newWorkflow(), true)}>＋ 추가</button>
+        <button type="button" className="btn primary" onClick={() => openDraft(newWorkflow(newEnv), true)}>＋ 추가</button>
         <button type="button" className="btn" onClick={() => setImporting(true)}>가져오기</button>
       </div>
       {list?.length === 0 && <p className="dim">저장된 워크플로가 없어요. ＋ 추가로 만드세요.</p>}
+      {!!list?.length && <p className="dim">시작하려면 새 세션 창에서 워크플로를 고르세요.</p>}
       {list === null && !error && <p className="dim">불러오는 중</p>}
       {!!list?.length && (
         <div className="wf-split">
@@ -82,6 +89,7 @@ export function HomeWorkflows() {
           full
           title={draft.isNew ? "워크플로 추가" : "워크플로 수정"}
           submit="저장"
+          subject={draft.wf}
           onClose={() => (JSON.stringify(draft.wf) === opened.current ? closeDraft() : setLeaving(true))}
           onSubmit={async () => {
             const bad = validate(draft.wf);
@@ -115,13 +123,16 @@ export function HomeWorkflows() {
         <ImportDialog
           existing={list ?? []}
           onClose={() => setImporting(false)}
-          onImport={async (wf) => { setList(await api.workflowSave(wf)); }}
+          onImport={async (wf) => {
+            setList(await api.workflowSave(wf));
+            setSelId(wf.id); // 방금 가져온 것을 바로 보여 준다
+          }}
         />
       )}
       {confirmDel && (
         <Dialog
           title="워크플로 삭제"
-          description={`"${confirmDel.name}"을 지워요. 진행 중인 묶음은 시작 당시 복사본을 쓰므로 영향이 없어요.`}
+          description={`"${confirmDel.name}"${josa(confirmDel.name, "을", "를")} 지워요. 진행 중인 묶음은 시작 당시 복사본을 쓰므로 영향이 없어요.`}
           submit="삭제"
           danger
           onClose={() => setConfirmDel(undefined)}

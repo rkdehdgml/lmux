@@ -220,8 +220,8 @@ export type ChangeSummary = {
   revision: string | null;
   branch: string | null;
   files: ChangedFile[];
-  addCount: number;
-  delCount: number;
+  addCount: number | null;
+  delCount: number | null;
 };
 export type GitWorktreeInfo = {
   path: string;
@@ -413,11 +413,13 @@ export const api = {
   /** 이 PC(실행 환경 기준)에 설치된 모델·스킬·계정 목록. */
   agentOptions: (env: WfEnv) => invoke<unknown>("agent_options", { env }).then(normalizeAgentOptions),
   runList: () => invoke<WorkflowRun[]>("run_list"),
-  runStart: (key: string, workflowId: string, projectId: string, sessions: string[], lessonsOn: boolean) =>
-    invoke<WorkflowRun>("run_start", { key, workflowId, projectId, sessions, lessonsOn }),
+  runStart: (key: string, workflowId: string, projectId: string, sessions: string[], lessonsOn: boolean, owners?: Record<string, string>) =>
+    invoke<WorkflowRun>("run_start", { key, workflowId, projectId, sessions, lessonsOn, ...(owners ? { owners } : {}) }),
   runRemove: (key: string) => invoke<void>("run_remove", { key }),
   /** 사용자 확인 단계(번호는 1부터)를 완료로 기록한다. `round`는 화면이 본 회차(달라졌으면 거절). */
   runConfirm: (key: string, no: number, round: number) => invoke<string>("run_confirm", { key, no, round }),
+  /** 회차 한도로 멈춘 진행을 푼다. `more`면 한 번 더 반복하고 `no`에 이어서 보낼 단계가 온다. */
+  runRelease: (key: string, round: number, more: boolean) => invoke<{ message: string; no: number | null; round: number }>("run_release", { key, round, more }),
   /** 세션이 쉬는 중일 때만 짧은 지시를 보낸다. 승인 대기·작업 중이면 이유 문자열로 거절된다. */
   wfSend: (key: string, no: number, round: number) => invoke<void>("wf_send", { key, no, round }),
   runBrief: (key: string) => invoke<string>("run_brief", { key }),

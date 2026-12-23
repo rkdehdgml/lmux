@@ -315,7 +315,7 @@ pub fn check_tools(distro: &str) -> Result<(), String> {
     let probe = ["-c".to_string(), tools_probe_script()];
     exec(distro, "sh", &probe, None).map(|_| ()).map_err(|e| {
         let tool = missing_tool(&e);
-        format!("WSL {distro}에 {tool}이 없어요. `sudo apt install tmux socat`으로 설치해 주세요")
+        format!("WSL {distro}에 {tool} 프로그램이 없어요. `sudo apt install tmux socat`으로 설치해 주세요")
     })
 }
 

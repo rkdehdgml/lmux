@@ -354,9 +354,10 @@ impl Workspace {
         session_id: &str,
         port: u16,
         is_wsl: bool,
+        interrupt: bool,
     ) -> std::io::Result<(PathBuf, String)> {
         let token = session_token(&self.hook_secret, session_id);
-        hooks::write(&self.hooks_dir, session_id, port, &token, is_wsl)?;
+        hooks::write(&self.hooks_dir, session_id, port, &token, is_wsl, interrupt)?;
         self.tokens.insert(session_id.to_string(), token.clone());
         Ok((self.hooks_dir.join(format!("{session_id}.json")), token))
     }
@@ -663,7 +664,7 @@ mod tests {
         );
 
         // 토큰 등록 후: 파일 생성 + --settings 추가됨
-        let (path, _) = ws.write_hook_settings(&session.id, 9900, false).unwrap();
+        let (path, _) = ws.write_hook_settings(&session.id, 9900, false, true).unwrap();
         assert!(path.exists(), "settings file must exist");
         let after = ws.launch(&session.id).unwrap();
         assert!(
@@ -691,7 +692,7 @@ mod tests {
         let session = ws
             .create_session(&project, "n", "powershell", Agent::Claude, "", "fix it")
             .unwrap();
-        let (path, _) = ws.write_hook_settings(&session.id, 9910, false).unwrap();
+        let (path, _) = ws.write_hook_settings(&session.id, 9910, false, true).unwrap();
         assert!(path.exists(), "settings file must exist before launched");
 
         ws.launched(&session.id);
@@ -862,7 +863,7 @@ mod tests {
         assert_eq!(ws.launch(&claude.id).unwrap().startup.as_deref(), Some("claude"));
         ws.store.set_agent_session(&claude.id, "c-1").unwrap();
         ws.store.set_agent_session(&codex.id, "x-1").unwrap();
-        ws.write_hook_settings(&claude.id, 9903, false).unwrap();
+        ws.write_hook_settings(&claude.id, 9903, false, true).unwrap();
         let c = ws.launch(&claude.id).unwrap().startup.unwrap();
         assert!(c.starts_with("claude --resume c-1 --settings"), "{c}");
         assert_eq!(
@@ -916,7 +917,7 @@ mod tests {
         let session = ws
             .create_session(&project, "n", "powershell", Agent::Claude, "", "")
             .unwrap();
-        let (path, _) = ws.write_hook_settings(&session.id, 9901, false).unwrap();
+        let (path, _) = ws.write_hook_settings(&session.id, 9901, false, true).unwrap();
         assert!(path.exists());
 
         ws.remove_all_hook_settings();
@@ -931,7 +932,7 @@ mod tests {
         let session = ws
             .create_session(&project, "n", "gitbash", Agent::Claude, "", "fix it")
             .unwrap();
-        ws.write_hook_settings(&session.id, 9902, false).unwrap();
+        ws.write_hook_settings(&session.id, 9902, false, true).unwrap();
 
         let launch = ws.launch(&session.id).unwrap();
         let startup = launch.startup.unwrap();
@@ -946,7 +947,7 @@ mod tests {
         // 앱을 다시 켜도 살아 있는 claude(옛 설정을 쥐고 있다)의 신호가 맞는 토큰으로 인정돼야 한다.
         let dir = std::env::temp_dir().join(format!("lmux-ws-{}-tok", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let token = |ws: &mut Workspace, id: &str| ws.write_hook_settings(id, 9000, false).unwrap().1;
+        let token = |ws: &mut Workspace, id: &str| ws.write_hook_settings(id, 9000, false, true).unwrap().1;
         let mut first = Workspace::open(&dir);
         let (a1, b1) = (token(&mut first, "s1"), token(&mut first, "s2"));
         drop(first);
@@ -968,7 +969,7 @@ mod tests {
         let session = ws
             .create_session(&project, "n", "wsl:Ubuntu", Agent::Claude, "", "")
             .unwrap();
-        ws.write_hook_settings(&session.id, 9903, true).unwrap();
+        ws.write_hook_settings(&session.id, 9903, true, true).unwrap();
         let launch = ws.launch(&session.id).unwrap();
         let startup = launch.startup.unwrap();
         // WSL session must get a POSIX /mnt/... path, not a Windows backslash path

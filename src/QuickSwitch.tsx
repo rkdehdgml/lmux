@@ -26,7 +26,7 @@ type Props = {
 
 type Entry = { key: string; section: string; label: string; detail?: string; keys?: string; search: string; act: () => void };
 
-const SECTIONS = ["프로젝트", "명령", "설정"] as const;
+const SECTIONS = ["대화방", "봇", "프로젝트", "명령", "설정"] as const;
 
 /** Ctrl+K: 세션·묶음·명령을 거르고 ↑↓·Enter로 연다. Esc는 `<dialog>`가 처리한다. */
 export default function QuickSwitch({ sessions, projects, onPick, onClose, groups, onOpenGroup, commands }: Props) {

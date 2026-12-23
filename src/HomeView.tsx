@@ -1,73 +1,75 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import type { SessionRecord, StoredState, WfNode, WorkflowRun } from "./api";
+import type { SessionRecord, StoredState, WfEnv, WfNode, WorkflowRun } from "./api";
 import { attentionItems } from "./AttentionList";
 import type { RunState, SessionHookState } from "./model";
 import SetObsidian from "./SetObsidian";
 import { HomeWorkflows } from "./HomeWorkflows";
+import type { Page } from "./screen";
 import { WorkflowGraph } from "./WorkflowGraph";
 import { agoText, combos, gst, nextStep, workflowTurns } from "./workflow";
+import { josa } from "./josa";
 
 type Props = {
+  /** 왼쪽 메뉴에서 고른 화면. */
+  screen: Page;
   state: StoredState;
   runs: Record<string, RunState>;
   hooks: Record<string, SessionHookState>;
   stalls: Record<string, number>;
   workflowRuns: WorkflowRun[];
-  /** 설정의 워크플로 사용 여부. false면 '워크플로'·'옵시디언' 메뉴를 숨긴다(진행 기록은 그대로 둔다). */
+  /** 새 워크플로의 기본 실행 환경. */
+  newEnv?: WfEnv;
+  /** 설정의 "워크플로 사용". 꺼져 있으면 시작하는 방법 대신 켜는 곳을 알린다. */
   workflowEnabled?: boolean;
   /** 홈을 열 때 한 번 부른다(App이 목록을 다시 읽는다. `lmux-runs` 구독은 App이 한다). */
   onReload: () => void;
-  /** 옵시디언에 저장하지 않은 글이 있는지 알린다. App은 있으면 홈을 닫아도 지우지 않고 숨겨 둔다. */
-  onDirtyChange?: (dirty: boolean) => void;
+  /** 옵시디언에 저장하지 않은 글이 있는지 알린다. App은 있으면 터미널로 가도 지우지 않고 숨겨 둔다. */
+  onDirtyChange: (dirty: boolean) => void;
+  /** 저장하지 않은 글을 두고 가려던 화면. 있으면 버릴지 묻는다. */
+  leaving?: Page;
+  /** 물음의 답. 참이면 버리고 이동, 거짓이면 계속 편집. */
+  onLeave: (discard: boolean) => void;
   /** 닫혀 있지만 저장하지 않은 글 때문에 남겨 둔 상태. */
   hidden?: boolean;
-  /** "확인 필요"에서 고른 Run: 진행 탭에서 그 카드를 보이고 테두리로 표시한다. */
+  /** "확인 필요"에서 고른 Run: 홈에서 그 카드를 보이고 테두리로 표시한다. */
   focusRun?: { key: string; tick: number };
   /** 그 묶음·세션의 터미널로 간다. */
   onOpenTerminal: (run: WorkflowRun) => void;
 };
 
-type Tab = "run" | "wf" | "ob";
-const TABS: { id: Tab; label: string }[] = [
-  { id: "run", label: "진행" },
-  { id: "wf", label: "워크플로" },
-  { id: "ob", label: "옵시디언" },
-];
+const LABEL: Record<Page, string> = { home: "홈", wf: "워크플로", ob: "옵시디언" };
 
-/** 홈: 메뉴(진행·워크플로·옵시디언). '진행' 카드는 상태와, 사람이 누를 때만 다음 단계를 보내는 버튼을 보인다(자동 전송 없음). 1분마다 시각을 새로 그린다. */
-export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEnabled = true, onReload, onOpenTerminal, onDirtyChange, hidden = false, focusRun }: Props) {
+/** 터미널 위를 덮는 화면(홈·워크플로·옵시디언). 홈은 진행 상황만 보인다: 카드는 상태와, 사람이 누를 때만 다음 단계를 보내는 버튼을 보인다(자동 전송 없음). 1분마다 시각을 새로 그린다. */
+export function HomeView({ screen, state, runs, hooks, stalls, workflowRuns, newEnv, workflowEnabled = true, onReload, onOpenTerminal, onDirtyChange, leaving, onLeave, hidden = false, focusRun }: Props) {
   const [now, setNow] = useState(() => Date.now());
   const [confirmKey, setConfirmKey] = useState<string>();
   const [removeError, setRemoveError] = useState("");
-  const [picked, setPicked] = useState<Tab>("run");
   const [obDirty, setObDirty] = useState(false);
-  // 설정에서 워크플로를 꺼도 저장하지 않은 노트가 있으면 저장하거나 버릴 때까지 메뉴와 편집기를 남긴다.
-  const menus = workflowEnabled || obDirty;
-  const tab: Tab = menus ? picked : "run";
-  const [goTab, setGoTab] = useState<Tab>();
-  const onObDirty = useCallback((d: boolean) => { setObDirty(d); onDirtyChange?.(d); }, [onDirtyChange]);
-  const pickTab = (t: Tab) => (obDirty && t !== tab ? setGoTab(t) : setPicked(t));
   const root = useRef<HTMLElement>(null);
   const toShow = useRef<string>(undefined);
   useEffect(() => {
     if (!focusRun) return;
     toShow.current = focusRun.key;
-    pickTab("run"); // 저장하지 않은 노트가 있으면 이동 확인부터 묻는다
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusRun]);
   useEffect(() => {
-    // 진행 탭이 그려진 뒤에야 카드가 있다.
-    if (tab !== "run" || !toShow.current) return;
+    // 홈이 그려진 뒤에야 카드가 있다.
+    if (screen !== "home" || !toShow.current) return;
     [...(root.current?.querySelectorAll<HTMLElement>("[data-run]") ?? [])].find((c) => c.dataset.run === toShow.current)?.scrollIntoView?.({ block: "nearest" });
     toShow.current = undefined;
-  }, [focusRun, tab]);
+  }, [focusRun, screen]);
+  useEffect(() => { onDirtyChange(obDirty); }, [obDirty, onDirtyChange]);
   useEffect(() => {
     if (!obDirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [obDirty]);
+  // 물음이 뜨면 글을 잃지 않는 쪽 단추에 초점을 둔다.
+  const keep = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (leaving) keep.current?.focus();
+  }, [leaving]);
   useEffect(() => {
     onReload();
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -88,20 +90,20 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
     if (run.key.startsWith("g:") && !state.groups?.some((x) => x.id === run.key.slice(2))) return null;
     return run.sessions.filter((id) => state.sessions.some((s: SessionRecord) => s.id === id));
   };
-  /** "다음 단계 보내기"·"확인 후 다음으로"의 결과 문구(카드별). */
-  const [stepMsg, setStepMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
+  /** "다음 단계 보내기"·"확인 후 다음으로" 등의 결과 문구(카드별). 그 회차에서만 보인다. */
+  const [stepMsg, setStepMsg] = useState<Record<string, { ok: boolean; text: string; round: number; last?: boolean }>>({});
   const [stepBusy, setStepBusy] = useState<string>();
   /** `userStep`이 있으면 "지금 단계"와 따로 확인할 수 있는 그 사용자 단계를 기록한다. */
   const sendNext = async (run: WorkflowRun, live: string[] | null, userStep?: { no: number; node: WfNode }) => {
     const next = nextStep(run);
     const ns = next && userStep ? { ...next, ...userStep } : next;
     if (!ns || stepBusy) return;
-    const say = (ok: boolean, text: string) => setStepMsg((m) => ({ ...m, [run.key]: { ok, text } }));
+    const say = (ok: boolean, text: string) => setStepMsg((m) => ({ ...m, [run.key]: { ok, text, round: run.round } }));
     setStepBusy(run.key);
     try {
       if (ns.node.agent === "user") {
         await api.runConfirm(run.key, ns.no, run.round);
-        say(true, `${ns.no}단계 '${ns.node.title}'을 확인 완료로 기록했어요`);
+        say(true, `${ns.no}단계 '${ns.node.title}'${josa(ns.node.title, "을", "를")} 확인 완료로 기록했어요`);
       } else {
         if (!ns.sessionId || !live?.includes(ns.sessionId)) throw new Error("담당 세션을 찾을 수 없어요(묶음이 바뀌었거나 세션이 지워졌어요)");
         // 대상 세션·본문은 백엔드가 현재 Run 상태로 다시 계산한다(화면은 키·단계 번호만 보낸다)
@@ -115,6 +117,29 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
       setStepBusy(undefined);
     }
   };
+  /** 회차 한도로 멈춘 진행을 푼다. 한 번 더 반복이면 되돌아갈 단계의 세션에 시작을 이어서 보낸다. */
+  const release = async (run: WorkflowRun, more: boolean) => {
+    if (stepBusy) return;
+    // 되돌리는 단계가 여럿 남은 채 넘어갔으면 그 안내는 다 끝난 카드에 맞지 않는다.
+    const last = !more && new Set(run.workflow.edges.filter((e) => e.loop && run.nodeState[e.from] !== "done").map((e) => e.from)).size <= 1;
+    const say = (ok: boolean, text: string, round = run.round) => setStepMsg((m) => ({ ...m, [run.key]: { ok, text, round, last } }));
+    setStepBusy(run.key);
+    try {
+      const out = await api.runRelease(run.key, run.round, more);
+      say(true, more ? `${out.round}회차를 시작했어요` : out.message, out.round);
+      if (out.no !== null) {
+        await api.wfSend(run.key, out.no, out.round).then(
+          () => say(true, `${out.round}회차를 시작하고 ${out.no}단계 세션에 알렸어요`, out.round),
+          (e: unknown) => say(false, `${out.round}회차를 시작했지만 세션에 알리지 못했어요: ${e instanceof Error ? e.message : String(e)}`, out.round),
+        );
+      }
+    } catch (e) {
+      say(false, `풀지 못했어요: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setStepBusy(undefined);
+      onReload();
+    }
+  };
   const remove = async (key: string) => {
     setRemoveError("");
     try {
@@ -126,34 +151,30 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
     }
   };
   return (
-    <section ref={root} className="home-view" aria-label="홈" style={hidden ? { display: "none" } : undefined}>
-      <h3>
-        홈 {tab === "run" && <span className="dim">· 지금 진행 중인 일</span>}
-      </h3>
-      {menus && (
-        <div className="home-tabs" role="tablist" aria-label="홈 메뉴">
-          {TABS.map((t) => (
-            <button key={t.id} type="button" role="tab" className="home-tab" aria-selected={tab === t.id} onClick={() => pickTab(t.id)}>
-              {t.label}
-            </button>
-          ))}
+    <section ref={root} className="home-view" aria-label={LABEL[screen]} style={hidden ? { display: "none" } : undefined}>
+      {leaving && (
+        <div className="dialog-error leave-ask" role="alertdialog" aria-label="이탈 확인">
+          <span>{`저장하지 않은 변경이 있어요. 버리고 ${LABEL[leaving]} 화면으로 갈까요?`}</span>
+          <button type="button" className="btn" onClick={() => onLeave(true)}>버리고 이동</button>
+          <button ref={keep} type="button" className="btn" onClick={() => { toShow.current = undefined; onLeave(false); }}>계속 편집</button>
         </div>
       )}
-      {goTab && (
-        <div className="dialog-error" role="alertdialog" aria-label="이탈 확인">
-          저장하지 않은 변경이 있어요. 버리고 이동할까요?{" "}
-          <button type="button" className="btn" onClick={() => { setPicked(goTab); setGoTab(undefined); }}>버리고 이동</button>{" "}
-          <button type="button" className="btn" onClick={() => { toShow.current = undefined; setGoTab(undefined); }}>계속 편집</button>
-        </div>
-      )}
-      {tab === "wf" && <HomeWorkflows />}
-      {tab === "ob" && <SetObsidian onDirtyChange={onObDirty} />}
-      {tab === "run" && <>
-      {workflowRuns.length === 0 && <p className="dim">진행 중인 워크플로가 없어요.</p>}
+      {screen === "wf" && <>
+        <h3>워크플로 <span className="dim">· 저장된 흐름 만들기와 고치기</span></h3>
+        <HomeWorkflows newEnv={newEnv} />
+      </>}
+      {screen === "ob" && <SetObsidian onDirtyChange={setObDirty} />}
+      {screen === "home" && <>
+      <h3>홈 <span className="dim">· 지금 진행 중인 일</span></h3>
+      {workflowRuns.length === 0 && <p className="dim">진행 중인 워크플로가 없어요. {workflowEnabled ? "워크플로 화면에서 만든 뒤 새 세션 창에서 고르면 시작돼요." : "설정의 워크플로에서 꺼 두었어요."}</p>}
       {workflowRuns.map((run) => {
         const w = run.workflow;
         const live = liveSessions(run);
         const st = gst(run, (live ?? []).some((id) => waiting.has(id)));
+        // 지난 회차의 문구, 멈춘 카드에서는 멈추기 전의 성공 문구를 다시 보이지 않는다.
+        const said = stepMsg[run.key];
+        const msg = said?.round === run.round && !(run.hold && said.ok) ? said : undefined;
+        const note = msg && <span className={msg.ok ? "dim" : "warn"} role="status">{msg.text}</span>;
         return (
           <div className={`home-card${focusRun?.key === run.key ? " hit" : ""}`} key={run.key} data-run={run.key}>
             <div className="home-card-head">
@@ -165,9 +186,7 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
               {st.round > 1 && <span className="wf-chip loop">{`${st.round}회차 / 최대 ${w.maxRounds}`}</span>}
               {st.bad > 0 && <span className="wf-chip bad">{`순서 불일치 ${st.bad}`}</span>}
               <span className="dim home-ago">마지막 보고 {agoText(run.lastReportAt, now)}</span>
-              <button className="link-btn" onClick={() => onOpenTerminal(run)}>
-                터미널 ›
-              </button>
+              {!!live?.length && <button className="link-btn" onClick={() => onOpenTerminal(run)}>터미널 ›</button>}
               {confirmKey === run.key ? (
                 <>
                   <span className="dim">진행 기록만 지워요(세션은 그대로). 지울까요?</span>
@@ -190,19 +209,27 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
               완료 {st.done}/{st.total}
               {st.names ? ` · 진행 중: ${st.names}` : ""}
             </div>
+            {run.hold && (
+              <div className="home-next" data-testid="hold">
+                <span>{`최대 ${w.maxRounds}회차까지 반복하고 멈췄어요. 결과를 보고 골라 주세요.`}</span>
+                <button type="button" className="btn" disabled={stepBusy === run.key || live === null} onClick={() => void release(run, true)}>한 번 더 반복</button>
+                <button type="button" className="btn" disabled={stepBusy === run.key} onClick={() => void release(run, false)}>이대로 넘어가기</button>
+                {note}
+              </div>
+            )}
             {(() => {
               const ns = nextStep(run);
-              if (!ns) return null;
+              // 다 끝난 카드에는 "이대로 넘어가기"의 결과만 남긴다(지난 "보냈어요" 문구는 뺀다).
+              if (!ns) return note && msg.last ? <div className="home-next">{note}</div> : null;
               const multi = combos(w).length > 1;
               const user = ns.node.agent === "user";
-              const msg = stepMsg[run.key];
               return (
                 <div className="home-next" data-testid="next-step">
                   <span>
                     지금 {ns.no}단계 · {ns.node.title}
                     {!user && multi && ns.session ? ` · 세션 [${ns.session}]` : ""}
                   </span>
-                  {user || ns.hasPred ? (
+                  {user || ns.hasPred || run.round > 1 ? (
                     <button
                       className="btn"
                       disabled={stepBusy === run.key || (!user && live === null) || ns.missing.length > 0}
@@ -224,7 +251,7 @@ export function HomeView({ state, runs, hooks, stalls, workflowRuns, workflowEna
                       </button>
                     );
                   })}
-                  {msg && <span className={msg.ok ? "dim" : "warn"} role="status">{msg.text}</span>}
+                  {note}
                 </div>
               );
             })()}

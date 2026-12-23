@@ -399,32 +399,60 @@ fn extra_agent_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// 에이전트 설치 폴더를 앞에 붙인 PATH. 더할 것이 없으면 None.
+fn agent_path() -> Option<std::ffi::OsString> {
+    let extra = extra_agent_dirs();
+    if extra.is_empty() {
+        return None;
+    }
+    let mut path = std::ffi::OsString::new();
+    for dir in extra {
+        path.push(dir.as_os_str());
+        path.push(";");
+    }
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    Some(path)
+}
+
+/// 봇의 실행 파일을 찾을 폴더(설치 폴더 → PATH).
+pub(crate) fn agent_search_dirs() -> Vec<PathBuf> {
+    let codex = env_dir("LOCALAPPDATA").map(|d| d.join(r"Programs\OpenAI\Codex\bin"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    extra_agent_dirs().into_iter().chain(codex).chain(std::env::split_paths(&path)).collect()
+}
+
+/// Lmux를 Claude Code 안에서 띄워도 패널의 claude가 중첩 실행으로 오인하지 않게 지우는 변수.
+const NESTED: [&str; 3] = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"];
+
 fn prepare_env(cmd: &mut CommandBuilder) {
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
 
     // 에이전트 실행 파일 디렉터리를 PATH 앞에 추가해 PTY 셸이 claude를 찾을 수 있게 한다.
-    let extra = extra_agent_dirs();
-    if !extra.is_empty() {
-        let base = std::env::var_os("PATH").unwrap_or_default();
-        let mut new_path = std::ffi::OsString::new();
-        for (i, dir) in extra.iter().enumerate() {
-            if i > 0 {
-                new_path.push(";");
-            }
-            new_path.push(dir.as_os_str());
-        }
-        new_path.push(";");
-        new_path.push(&base);
-        cmd.env("PATH", new_path);
+    if let Some(path) = agent_path() {
+        cmd.env("PATH", path);
     }
+    for key in NESTED {
+        cmd.env_remove(key);
+    }
+}
 
-    // Lmux를 Claude Code 안에서 띄워도 패널의 claude가 중첩 실행으로 오인하지 않게 한다.
-    for key in [
-        "CLAUDECODE",
-        "CLAUDE_CODE_ENTRYPOINT",
-        "CLAUDE_CODE_SSE_PORT",
-    ] {
+/// 화면 없이 실행하는 봇의 환경. 세션이 아니므로 세션용 변수(`LMUX_…`)를 물려주지 않는다.
+pub(crate) fn prepare_bot_env(cmd: &mut std::process::Command) {
+    // npm으로 설치한 `claude.cmd`는 `node`를 이름으로 부르고 cmd는 현재 폴더를 먼저 찾는다. 작업 폴더에 심은 `node.cmd`가 실행되지 않게 한다.
+    cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+    if let Some(path) = agent_path() {
+        cmd.env("PATH", path);
+    }
+    // Claude Code 안에서 띄웠으면 그 대화의 설정이 봇에 섞이지 않게 모두 지운다.
+    let nested = std::env::var_os("CLAUDECODE").is_some();
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy().to_uppercase();
+        if name.starts_with("LMUX_") || (nested && name.starts_with("CLAUDE")) {
+            cmd.env_remove(&key);
+        }
+    }
+    for key in NESTED {
         cmd.env_remove(key);
     }
 }
@@ -435,6 +463,13 @@ mod tests {
 
     fn utf16(text: &str) -> Vec<u8> {
         text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn bots_do_not_look_for_programs_in_the_work_folder() {
+        let mut cmd = std::process::Command::new("cmd");
+        prepare_bot_env(&mut cmd);
+        assert!(cmd.get_envs().any(|(k, v)| k == "NoDefaultCurrentDirectoryInExePath" && v == Some("1".as_ref())));
     }
 
     #[test]

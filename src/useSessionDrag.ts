@@ -77,7 +77,7 @@ export function useSessionDrag(
       if (leaves(now)[pane] === session) return;
       const box = el.getBoundingClientRect();
       const zone = zoneAt((x - box.left) / box.width, (y - box.top) / box.height);
-      return { pane, zone: dropZone(now, session, pane, zone) };
+      return { pane, zone: dropZone(now, pane, zone) };
     };
     const move = (e: PointerEvent) => {
       if (e.pointerId !== down.pointerId) return;

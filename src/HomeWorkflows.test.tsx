@@ -45,6 +45,36 @@ test("목록 항목 클릭 → 별도 모달에 편집기: 세션 안내·파일
   expect(screen.getByText(/name: 검증 흐름/)).toBeTruthy();
 });
 
+test("파일 보기의 닫기는 그 창만 닫고 워크플로를 저장하지 않는다", async () => {
+  const save = vi.fn((w: Workflow) => [w]);
+  setup(save);
+  await openEdit();
+  fireEvent.click(screen.getByText("📄 파일 보기"));
+  const viewer = screen.getByText(/name: 검증 흐름/).closest("dialog")!;
+  fireEvent.click([...viewer.querySelectorAll("button")].find((b) => b.textContent === "닫기")!);
+  await waitFor(() => expect(screen.queryByText(/name: 검증 흐름/)).toBeNull());
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getByTestId("plan")).toBeTruthy(); // 편집 창은 그대로
+});
+
+test("파일 보기의 Esc(cancel)는 편집 창을 닫지 않는다", async () => {
+  setup();
+  await openEdit();
+  fireEvent.click(screen.getByText("📄 파일 보기"));
+  const viewer = screen.getByText(/name: 검증 흐름/).closest("dialog")!;
+  fireEvent(viewer, new Event("cancel", { cancelable: true }));
+  await waitFor(() => expect(screen.queryByText(/name: 검증 흐름/)).toBeNull());
+  expect(screen.getByTestId("plan")).toBeTruthy();
+});
+
+test("가져오기에서 파일 고르기를 취소해도 창은 남는다", async () => {
+  setup();
+  fireEvent.click(await screen.findByText("가져오기"));
+  // 파일 입력의 cancel은 버블링된다(HTML 표준)
+  fireEvent(screen.getByLabelText("파일 선택"), new Event("cancel", { bubbles: true }));
+  expect(screen.getByText("워크플로 가져오기")).toBeTruthy();
+});
+
 test("노드를 고르고 수정하면 저장 단추가 켜지고 저장 명령에 반영된다", async () => {
   const save = vi.fn((w: Workflow) => [w]);
   setup(save);
@@ -77,6 +107,15 @@ test("노드 추가와 5개 이상 조합 경고", async () => {
   expect(screen.getByTestId("plan").textContent).toContain("세션 6개"); // 단계마다 세션
   fireEvent.click(screen.getByText("＋ 사용자 확인"));
   expect(screen.getByTestId("plan").textContent).toContain("세션 6개");
+});
+
+test("저장 오류는 고치기 시작하면 사라진다", async () => {
+  setup();
+  fireEvent.click(await screen.findByRole("button", { name: "＋ 추가" }));
+  fireEvent.click(await screen.findByRole("button", { name: "저장" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("하나 이상");
+  fireEvent.click(screen.getByRole("button", { name: "＋ Claude" }));
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("저장 실패 이유를 보여 준다", async () => {
@@ -185,6 +224,7 @@ test("가져오기: 거절 사례, 미리보기에 지시문 전문, 확정하�
   expect(sent.name).toBe("검증 흐름 (2)");
   expect(sent.imported).toBe(true);
   expect(sent.id).not.toBe("w1");
+  expect((await screen.findByText("검증 흐름 (2)")).closest(".on, [aria-current], [aria-selected=true], [aria-pressed=true]")).toBeTruthy();
 });
 
 test("내보내기: 클립보드 JSON에 id·계정이 없고, 계정 포함을 켜면 들어간다", async () => {
@@ -257,8 +297,24 @@ test("출력 점 클릭 후 포인터를 움직이면 임시 선이 따라오고
   fireEvent.pointerMove(window, { clientX: 300, clientY: 300 });
   await waitFor(() => expect(document.querySelector(".wf-edge.tmp")).not.toBeNull()); // 프레임당 한 번 갱신
 
-  fireEvent.keyDown(window, { key: "Escape" });
+  // 기본 동작을 막아야 dialog가 이 Esc로 닫히지 않는다
+  expect(fireEvent.keyDown(window, { key: "Escape" })).toBe(false);
   expect(document.querySelector(".wf-edge.tmp")).toBeNull();
+});
+
+test("연결을 시작한 노드를 지우면 연결도 취소되어 없는 노드에서 선이 생기지 않는다", async () => {
+  const save = vi.fn((w: Workflow) => [w]);
+  setup(save);
+  await openEdit();
+  fireEvent.click(screen.getByTestId("node-a"));
+  const port = screen.getByTestId("node-a").querySelector(".wf-port") as HTMLElement;
+  fireEvent.pointerDown(port);
+  fireEvent.pointerUp(port);
+  fireEvent.click(screen.getByText("이 노드 삭제"));
+  fireEvent.click(screen.getByTestId("node-b"));
+  fireEvent.click(screen.getByText("저장"));
+  await waitFor(() => expect(save).toHaveBeenCalled());
+  expect(save.mock.calls[0][0].edges).toEqual([]);
 });
 
 test("포트를 끄는 중 Esc를 누르면 이어지는 pointerup에서 연결이 만들어지지 않는다", async () => {
@@ -275,7 +331,7 @@ test("포트를 끄는 중 Esc를 누르면 이어지는 pointerup에서 연결�
     fireEvent.pointerDown(port, { clientX: 0, clientY: 0 });
     fireEvent.pointerMove(port, { clientX: 50, clientY: 50 });
     await waitFor(() => expect(document.querySelector(".wf-edge.tmp")).not.toBeNull());
-    fireEvent.keyDown(window, { key: "Escape" });
+    expect(fireEvent.keyDown(window, { key: "Escape" })).toBe(false);
     expect(document.querySelector(".wf-edge.tmp")).toBeNull();
     fireEvent.pointerUp(port, { clientX: 50, clientY: 50 });
     expect(document.querySelectorAll(".wf-edge:not(.tmp)")).toHaveLength(0);
@@ -327,4 +383,11 @@ test("고친 내용이 있으면 닫기 전에 묻고, 고친 것이 없으면 �
   fireEvent.click(screen.getByRole("button", { name: "버리고 닫기" }));
   await waitFor(() => expect(screen.queryByTestId("plan")).toBeNull());
   expect(invoke).not.toHaveBeenCalledWith("workflow_save", expect.anything());
+});
+
+test("새 워크플로는 이 PC에 있는 실행 환경으로 시작한다", async () => {
+  invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "agent_options" ? OPTS : []));
+  render(<HomeWorkflows newEnv="Windows" />);
+  fireEvent.click(await screen.findByRole("button", { name: "＋ 추가" }));
+  expect(((await screen.findByLabelText("실행 환경")) as HTMLSelectElement).value).toBe("Windows");
 });

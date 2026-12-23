@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-room-delete"
+description = "Enables the chat_room_delete command without any pre-configured scope."
+commands.allow = ["chat_room_delete"]
+
+[[permission]]
+identifier = "deny-chat-room-delete"
+description = "Denies the chat_room_delete command without any pre-configured scope."
+commands.deny = ["chat_room_delete"]

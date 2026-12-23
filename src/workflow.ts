@@ -1,4 +1,5 @@
 import type { WfAgent, WfEdge, WfEnv, WfNode, Workflow, WorkflowRun } from "./api";
+import { GRAPH_LANE, graphLoops } from "./loopRoute";
 
 /** 시안(Workflow-proto.html)의 순수 함수를 옮긴 것. 화면 없이 시험한다. */
 
@@ -85,11 +86,11 @@ export function addNode(w: Workflow, agent: WfAgent): { workflow: Workflow; node
   return { workflow: { ...w, nodes: [...w.nodes, node] }, node };
 }
 
-export function newWorkflow(): Workflow {
+export function newWorkflow(env: WfEnv = "WSL"): Workflow {
   return {
     id: newId("w"),
     name: "새 워크플로",
-    env: "WSL",
+    env,
     maxRounds: 3,
     nodes: [], // 빈 캔버스로 시작
     edges: [],
@@ -319,7 +320,7 @@ export function chipLabel(run: WorkflowRun): string {
 }
 
 // ── 홈 그래프 배치(가로 단계) ──
-export const G = { NW: 150, NH: 46, GX: 44, GY: 14, LOOP: 30 };
+export const G = { NW: 150, NH: 46, GX: 44, GY: 14 };
 
 export type GraphLayout = {
   width: number;
@@ -327,6 +328,8 @@ export type GraphLayout = {
   pos: Record<string, [number, number]>;
   /** 노드 id → 단계(0부터) */
   levels: Record<string, number>;
+  /** 되돌림 경로(`edges`의 되돌림 순서대로) */
+  loops: ReturnType<typeof graphLoops>["paths"];
 };
 
 /** 앞으로 가는 연결의 가장 긴 선행 길이가 단계. 같은 단계의 노드는 세로로 쌓고 가운데 맞춘다. */
@@ -346,7 +349,6 @@ export function graphLayout(w: Workflow): GraphLayout {
   w.nodes.forEach((n) => rows[levels[n.id]].push(n));
   const widest = Math.max(1, ...rows.map((r) => r.length));
   const width = count * (G.NW + G.GX) - G.GX;
-  const height = widest * (G.NH + G.GY) - G.GY + (w.edges.some((e) => e.loop) ? G.LOOP : 0);
   const pos: Record<string, [number, number]> = {};
   const colH = widest * (G.NH + G.GY) - G.GY;
   rows.forEach((r, ri) => {
@@ -355,7 +357,9 @@ export function graphLayout(w: Workflow): GraphLayout {
       pos[n.id] = [ri * (G.NW + G.GX), (colH - rh) / 2 + ci * (G.NH + G.GY)];
     });
   });
-  return { width, height, pos, levels };
+  const { paths: loops, lanes } = graphLoops(w.edges.filter((e) => e.loop && pos[e.from] && pos[e.to]), pos, levels, { nw: G.NW, nh: G.NH, gx: G.GX, colH });
+  const height = colH + (lanes ? GRAPH_LANE.first + lanes * GRAPH_LANE.step : 0);
+  return { width, height, pos, levels, loops };
 }
 
 // ── 편집기 ──

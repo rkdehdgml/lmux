@@ -2,10 +2,12 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import type { AccountSummary, Project, SessionRecord, WfNode, WorkflowRun } from "./api";
+import type { ChatAsk } from "./chat/useChat";
 import { NeedList } from "./NeedList";
 import { SessionPanel } from "./SessionPanel";
 import { fitHeld, releaseFit } from "./fitGate";
 import { loadSideWidth, SidebarGrip } from "./SidebarGrip";
+import { StatusBar } from "./StatusBar";
 import { UsageBar } from "./UsageBar";
 import { workflowTurns } from "./workflow";
 
@@ -28,7 +30,7 @@ const acc = (name: string, platforms: AccountSummary["platforms"], five: number 
     rateLimits: five === null ? null : { fiveHour: { usedPercentage: five, resetsAt: 0 }, sevenDay: null, updatedMs: 0 },
   }) as AccountSummary;
 
-test("상단 사용량은 Windows와 WSL을 나눠 보이고 이메일은 설명 글에만 둔다", () => {
+test("사용량은 Windows와 WSL을 나눠 보이고 이메일은 설명 글에만 둔다", () => {
   const onOpen = vi.fn();
   const { container } = render(<UsageBar usages={[acc("a", ["windows"], 42), acc("b", ["windows", "wsl"], 70), acc("c", ["wsl"], null, "codex")]} onOpen={onOpen} />);
   const envs = [...container.querySelectorAll(".use-env")];
@@ -40,6 +42,46 @@ test("상단 사용량은 Windows와 WSL을 나눠 보이고 이메일은 설명
   expect(container.querySelector(".use-acc")!.getAttribute("title")).toContain("a@x.com");
   fireEvent.click(screen.getByRole("button"));
   expect(onOpen).toHaveBeenCalled();
+});
+
+test("사용량 막대는 받은 수치만 그리고 80%부터 색을 바꾸며, 계정이 많으면 표시한다", () => {
+  const { container, rerender } = render(<UsageBar usages={[acc("a", ["windows"], 42), acc("b", ["windows"], 81), acc("c", ["wsl"], null)]} onOpen={() => {}} />);
+  const bars = [...container.querySelectorAll<HTMLElement>(".use-bar > i")];
+  expect(bars.map((b) => [b.style.width, b.className])).toEqual([["42%", ""], ["81%", "high"]]);
+  expect(container.querySelector(".use")!.classList.contains("many")).toBe(false);
+  rerender(<UsageBar usages={["a", "b", "c", "d"].map((n) => acc(n, ["windows"], 10))} onOpen={() => {}} />);
+  expect(container.querySelector(".use")!.classList.contains("many")).toBe(true);
+});
+
+test("아래 상태 줄: 사용량과 휴대폰·설정. 계정이 없어도 단추 둘은 보인다", () => {
+  const on = { onOpenAccounts: vi.fn(), onPhone: vi.fn(), onSettings: vi.fn() };
+  render(<StatusBar usages={[]} mobileActive={false} {...on} />);
+  expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["휴대폰", "설정"]);
+  fireEvent.click(screen.getByRole("button", { name: "휴대폰 연결" }));
+  fireEvent.click(screen.getByRole("button", { name: "설정 (Ctrl+,)" }));
+  expect([on.onPhone.mock.calls.length, on.onSettings.mock.calls.length]).toEqual([1, 1]);
+  cleanup();
+  render(<StatusBar usages={[acc("a", ["windows"], 42)]} mobileActive {...on} />);
+  expect(screen.getByRole("button", { name: "휴대폰 연결 · 켜짐" }).classList.contains("live")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "계정 사용량 패널 열기" }));
+  expect(on.onOpenAccounts).toHaveBeenCalledTimes(1);
+});
+
+test("패널의 ✕는 패널만 닫고 휴지통은 세션을 지운다", () => {
+  const none = () => {};
+  const onDelete = vi.fn();
+  const onClosePane = vi.fn();
+  const onDragStart = vi.fn();
+  render(
+    <SessionPanel project={project} session={session} shell="PowerShell" hidden={false} busy={false} focused
+      onDragStart={onDragStart} onStart={none} onExited={none} onRestart={none} onDelete={onDelete} onApprove={none} onClosePane={onClosePane} />,
+  );
+  const names = [...document.querySelectorAll(".ph button")].map((b) => b.getAttribute("aria-label"));
+  expect(names.slice(-2)).toEqual(["세션 삭제", "패널 닫기"]);
+  fireEvent.click(screen.getByRole("button", { name: "패널 닫기" }));
+  expect(onClosePane).toHaveBeenCalledTimes(1);
+  expect(onDelete).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "패널 닫기" }).title).toContain("세션은 계속 실행");
 });
 
 const node = (id: string, agent: WfNode["agent"]): WfNode => ({ id, title: id, agent }) as WfNode;
@@ -64,18 +106,23 @@ const project: Project = { id: "p1", name: "알파", path: "C:\\a", kind: "git",
 
 test("확인 필요 목록은 승인 대기 → 워크플로 → 종료 순이고 승인 단추가 없다", () => {
   const onOpenRun = vi.fn();
+  const onOpenRoom = vi.fn();
   render(
     <NeedList
       items={[{ session, kind: "waiting", text: "승인 대기" }, { session: { ...session, id: "s2", name: "둘째" }, kind: "exited", text: "종료 (코드 1)" }]}
       turns={workflowTurns([run({ nodeState: { a: "done" } })])}
       onOpenSession={() => {}}
       onOpenRun={onOpenRun}
+      asks={[{ room: { id: "r1", name: "결제 팀" }, message: { seq: 3, name: "구현이" } }] as unknown as ChatAsk[]}
+      onOpenRoom={onOpenRoom}
       onClose={() => {}}
     />,
   );
   const rows = screen.getAllByRole("button");
-  expect(rows.map((r) => r.querySelector(".need-name")!.textContent)).toEqual(["클로드", "수정", "둘째"]);
+  expect(rows.map((r) => r.querySelector(".need-name")!.textContent)).toEqual(["클로드", "결제 팀", "수정", "둘째"]);
   fireEvent.click(rows[1]);
+  expect(onOpenRoom).toHaveBeenCalledWith("r1");
+  fireEvent.click(rows[2]);
   expect(onOpenRun).toHaveBeenCalledWith(expect.objectContaining({ key: "g:1" }));
 });
 
@@ -83,7 +130,7 @@ test("경로와 셸은 이름을 눌러 여는 정보 카드에 있고, Esc는 �
   const none = () => {};
   render(
     <SessionPanel project={project} session={session} shell="PowerShell" hidden={false} busy={false} focused
-      onDragStart={none} onStart={none} onExited={none} onRestart={none} onDelete={none} onApprove={none} />,
+      onDragStart={none} onStart={none} onExited={none} onRestart={none} onDelete={none} onApprove={none} onClosePane={none} />,
   );
   const name = screen.getByRole("button", { name: "클로드" });
   expect(name.classList.contains("name")).toBe(true); // 화면 시험(control.sh)이 쓰는 이름
@@ -97,7 +144,13 @@ test("경로와 셸은 이름을 눌러 여는 정보 카드에 있고, Esc는 �
   document.body.removeEventListener("keydown", leaked);
   expect(leaked).not.toHaveBeenCalled();
   expect(screen.queryByRole("group", { name: "클로드 정보" })).toBeNull();
+  // 찾기 창이 위에 떠 있으면 Esc는 그 창의 것이다
   fireEvent.click(name);
+  const over = document.body.appendChild(document.createElement("dialog"));
+  over.setAttribute("open", "");
+  expect(fireEvent.keyDown(over, { key: "Escape" })).toBe(true);
+  expect(screen.getByRole("group", { name: "클로드 정보" })).toBeTruthy();
+  over.remove();
   fireEvent.pointerDown(document.body);
   expect(screen.queryByRole("group", { name: "클로드 정보" })).toBeNull();
 });
@@ -106,7 +159,7 @@ test("사이드바 폭: 220~420으로 자르고 저장하며, 끄는 중 사라�
   localStorage.setItem("lmux.sidebarWidth", "9999");
   expect(loadSideWidth()).toBe(420);
   localStorage.setItem("lmux.sidebarWidth", "abc");
-  expect(loadSideWidth()).toBe(280);
+  expect(loadSideWidth()).toBe(268);
   const onWidth = vi.fn();
   const view = render(<SidebarGrip width={415} onWidth={onWidth} />);
   const grip = screen.getByRole("separator");

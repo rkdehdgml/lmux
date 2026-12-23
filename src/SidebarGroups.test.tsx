@@ -133,7 +133,7 @@ test("묶음 머리글은 묶음을, 멤버 줄은 그 멤버를 초점으로 �
 test("묶음 전체 삭제는 안내를 보이고 확인해야 실행한다. 멤버 개별 삭제는 기존 경로", async () => {
   const { props } = show({ onDeleteGroup: vi.fn(async () => {}) });
   fireEvent.click(screen.getByRole("button", { name: "묶음 1 묶음 삭제" }));
-  expect(screen.getByText("묶여져 있는 세션 모두 삭제됩니다.")).toBeTruthy();
+  expect(screen.getByText("묶음에 든 세션을 모두 끝내고 목록에서 지워요. 폴더의 파일은 그대로예요.")).toBeTruthy();
   expect(props.onDeleteGroup).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "삭제" }));
   await vi.waitFor(() => expect(props.onDeleteGroup).toHaveBeenCalledWith(expect.objectContaining({ id: "g1" })));
@@ -156,11 +156,6 @@ test("묶음 이름 바꾸기: 연필 → 입력 → Enter로 저장, Esc·같�
   fireEvent.change(screen.getByLabelText("묶음 1 이름"), { target: { value: "   " } });
   fireEvent.keyDown(screen.getByLabelText("묶음 1 이름"), { key: "Enter" });
   expect(props.onRenameGroup).toHaveBeenCalledTimes(1);
-});
-
-test("하단에 묶음 규칙 문구", () => {
-  show();
-  expect(screen.getByText("최대 8개까지 세션을 묶을 수 있고 8개까지 분할이 가능합니다.")).toBeTruthy();
 });
 
 test("놓을 자리 표시: 세션 줄·멤버 앞뒤·묶음 카드·거부·빈 영역", () => {
@@ -225,10 +220,8 @@ test("거르는 동안 접기 단추는 저장된 접힘을 바꾸지 않고, �
   expect(children().hidden).toBe(true); // 원래 접힘 상태로 복원
 });
 
-test("프로젝트 이름 편집 중에는 작업 단추가 없고, 도움말 단추는 설명과 연결된다", () => {
+test("프로젝트 이름 편집 중에는 작업 단추가 없다", () => {
   const { container } = show();
   fireEvent.click(screen.getByRole("button", { name: "알파 이름 바꾸기" }));
   expect(container.querySelectorAll(".project-actions").length).toBe(1); // 베타만 남음
-  const help = screen.getByRole("button", { name: "사이드바 도움말" });
-  expect(container.querySelector(`#${help.getAttribute("aria-describedby")}`)?.getAttribute("role")).toBe("tooltip");
 });

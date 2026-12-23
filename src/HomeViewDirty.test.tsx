@@ -14,18 +14,19 @@ vi.mock("./SetObsidian", () => ({
 }));
 afterEach(cleanup);
 
-test("저장하지 않은 노트가 있으면 설정에서 워크플로를 꺼도 편집기가 남고, 저장하면 사라진다", () => {
+test("숨겨도 편집기는 그대로 남아 쓰던 글을 잃지 않는다", () => {
   const onDirtyChange = vi.fn();
   const props = {
     state: { projects: [], sessions: [], groups: [], layout: null, savedLayouts: [] },
-    runs: {}, hooks: {}, stalls: {}, workflowRuns: [], onReload: () => {}, onOpenTerminal: () => {}, onDirtyChange,
+    runs: {}, hooks: {}, stalls: {}, workflowRuns: [], onReload: () => {}, onOpenTerminal: () => {}, onLeave: () => {}, onDirtyChange,
   };
-  const { rerender } = render(<HomeView {...props} />);
-  fireEvent.click(screen.getByRole("tab", { name: "옵시디언" }));
-  fireEvent.click(screen.getByText("쓰기"));
+  const { rerender } = render(<HomeView {...props} screen="ob" />);
+  const before = screen.getByText("쓰기");
+  fireEvent.click(before);
   expect(onDirtyChange).toHaveBeenLastCalledWith(true);
-  rerender(<HomeView {...props} workflowEnabled={false} hidden />);
-  expect(screen.getByText("쓰기")).toBeTruthy();
-  fireEvent.click(screen.getByText("저장"));
-  expect(screen.queryByText("쓰기")).toBeNull();
+  rerender(<HomeView {...props} screen="ob" hidden />);
+  expect(screen.getByText("쓰기")).toBe(before); // 새로 그린 것이 아니라 같은 편집기다
+  expect(before.closest<HTMLElement>(".home-view")!.style.display).toBe("none");
+  rerender(<HomeView {...props} screen="ob" />);
+  expect(screen.getByText("쓰기")).toBe(before);
 });

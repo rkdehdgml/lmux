@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-room-save"
+description = "Enables the chat_room_save command without any pre-configured scope."
+commands.allow = ["chat_room_save"]
+
+[[permission]]
+identifier = "deny-chat-room-save"
+description = "Denies the chat_room_save command without any pre-configured scope."
+commands.deny = ["chat_room_save"]

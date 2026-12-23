@@ -4,6 +4,7 @@ import { Dialog } from "./Dialog";
 import { AGENT_NAME } from "./workflow";
 import { exportFileName, exportWorkflow, hasHidden, parseWorkflow, SHARE_MAX_BYTES, showHidden, uniqueImportName } from "./workflowJson";
 import { workflowRules } from "./workflowLaunch";
+import { josa } from "./josa";
 
 /** 공유용 JSON 내보내기: 파일 저장 또는 클립보드 복사. 계정은 기본으로 뺀다. */
 export function ExportDialog({ workflow, onClose }: { workflow: Workflow; onClose: () => void }) {
@@ -49,7 +50,7 @@ export function ExportDialog({ workflow, onClose }: { workflow: Workflow; onClos
     }
   };
   return (
-    <Dialog title="워크플로 내보내기" description={`"${workflow.name}"을 공유용 JSON으로 내보내요`} submit="닫기" onClose={onClose} onSubmit={async () => onClose()}>
+    <Dialog title="워크플로 내보내기" description={`"${workflow.name}"${josa(workflow.name, "을", "를")} 공유용 JSON으로 내보내요`} submit="닫기" onClose={onClose} onSubmit={async () => onClose()}>
       <label className="wf-ck">
         <input type="checkbox" checked={withAccount} onChange={(e) => setWithAccount(e.target.checked)} /> 계정 포함
       </label>

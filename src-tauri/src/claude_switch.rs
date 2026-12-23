@@ -25,6 +25,11 @@ impl Pending {
     pub fn is_swapping(&self, scope: &str) -> bool {
         g(&self.swapping).contains(scope)
     }
+
+    /// 전환을 실행하는 중인지(세션을 멈추기 전부터 다시 열 때까지).
+    pub fn is_running(&self, scope: &str) -> bool {
+        g(&self.running).contains(scope)
+    }
 }
 
 /// 집합에 키를 넣어 두고 벗어날 때(패닉 포함) 반드시 뺀다.
@@ -252,6 +257,10 @@ pub fn claude_switch_request(
         let Some(running) = Flag::try_set(&pending.running, &scope) else {
             return Err("지금 계정을 바꾸는 중이에요".into());
         };
+        // 실행 표시를 한 뒤에 본다. 그 뒤에 시작하는 봇은 전환이 끝나기를 기다린다.
+        if crate::chat::busy(&app, crate::chat::BotAgent::Claude, &scope) {
+            return Err(crate::chat::BUSY.into());
+        }
         remove_plan(&pending, "claude", &scope);
         let _ = app.emit("claude-switch-changed", ());
         let message = run(&app, &scope, &email, true, false);
@@ -669,7 +678,7 @@ pub fn tick(app: &AppHandle) {
             continue;
         }
         let states: Vec<Idle> = targets(app, &scope).iter().map(|(_, s)| *s).collect();
-        if !acct_switch::all_idle(&states) {
+        if !acct_switch::all_idle(&states) || crate::chat::busy(app, crate::chat::BotAgent::Claude, &scope) {
             continue;
         }
         // 자동 예약은 실행 직전에 조건을 다시 본다(설정 꺼짐·계정 바뀜·대상 빠짐·한도 초기화면 취소).
@@ -689,6 +698,9 @@ pub fn tick(app: &AppHandle) {
         }
         // 실행 표시를 먼저 하고 예약이 그대로인지 다시 본다(그 사이 취소·변경됐으면 하지 않는다).
         let Some(_running) = claim(&pending, &scope, &email) else { continue };
+        if crate::chat::busy(app, crate::chat::BotAgent::Claude, &scope) {
+            continue; // 그 사이 봇이 답하기 시작했다. 다음에 다시 본다.
+        }
         let _ = app.emit("claude-switch-changed", ());
         let done = run(app, &scope, &email, false, auto.is_some());
         if done.is_some() {
@@ -1077,24 +1089,26 @@ mod process_tests {
 
     #[test]
     fn a_stopped_process_tree_is_seen_as_gone_and_a_running_one_is_not() {
-        let mut child = std::process::Command::new("cmd").args(["/C", "ping -n 30 127.0.0.1 > nul"]).spawn().unwrap();
+        use std::io::Read;
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         let root = child.id();
-        // ping이 뜰 때까지 기다린다(자손까지 잡혀야 한다).
-        let mut tree = process_tree(root).unwrap();
-        for _ in 0..30 {
-            if tree.len() >= 2 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            tree = process_tree(root).unwrap();
-        }
+        // ping이 첫 글자를 낼 때까지 기다린다. 개수만 세면 먼저 뜬 conhost를 ping으로 잘못 안다(루트와 함께 죽는다).
+        let mut out = child.stdout.take().unwrap();
+        out.read_exact(&mut [0u8; 1]).unwrap();
+        let tree = process_tree(root).unwrap();
         assert!(tree.len() >= 2, "자손을 찾지 못했어요: {tree:?}");
         assert!(any_alive(&tree));
         // 루트만 죽이면 자손(ping)은 남는다: 그래서 자손까지 봐야 한다.
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(any_alive(&tree), "루트가 죽어도 자손이 남아 있으면 살아 있다고 봐야 한다");
-        let _ = std::process::Command::new("taskkill").args(["/F", "/T", "/PID", &tree[1].to_string()]).output();
+        for pid in &tree[1..] {
+            let _ = std::process::Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).output();
+        }
         for _ in 0..50 {
             if !any_alive(&tree) {
                 return;

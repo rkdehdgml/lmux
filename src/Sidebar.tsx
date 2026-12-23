@@ -2,7 +2,7 @@ import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useRe
 import type { ClaudeSwitchInfo, Project, SessionGroup, SessionRecord, Shell, StoredState, WorkflowRun } from "./api";
 import { chipLabel } from "./workflow";
 import { Dialog } from "./Dialog";
-import { FULL_MESSAGE, type Hit } from "./groups";
+import type { Hit } from "./groups";
 import { ChevronIcon, CloseIcon, FolderIcon, PencilIcon, PinIcon, PlusIcon, SplitIcon, SwapIcon, TrashIcon } from "./icons";
 import { KindBadge } from "./KindBadge";
 import { accountChoices, chipText } from "./sessionAccounts";
@@ -44,7 +44,7 @@ type Props = {
   /** 묶음의 세션을 모두 지운다(확인한 뒤). */
   onDeleteGroup?: (group: SessionGroup) => Promise<void> | void;
   onAddProject: () => void;
-  onNewSession: (projectId?: string) => void;
+  onNewSession: (projectId: string) => void;
   onRemoveProject: (project: Project) => void;
   onDeleteSession: (session: SessionRecord) => void;
   /** 이름만 바꾼다. 저장하지 못하면 거절된다. */
@@ -60,9 +60,6 @@ type Props = {
   onToggleWorktree: (project: Project, enabled: boolean) => void;
   /** 진행 중인 워크플로(사이드바 이름표 `이름 · 완료/전체`용). */
   workflowRuns?: WorkflowRun[];
-  /** 홈 화면을 연다. 없으면 홈 항목을 그리지 않는다. */
-  onHome?: () => void;
-  homeActive?: boolean;
 };
 
 /** 상태 칩으로 거를 수 있는 훅 상태. */
@@ -248,6 +245,7 @@ export function Sidebar(props: Props) {
     if (card && card.id !== id) setCard(undefined);
     if (props.dragging) return;
     cardTimer.current = window.setTimeout(() => {
+      if (!el.isConnected) return; // 기다리는 사이 줄이 사라지면 놓을 자리가 없다
       const r = el.getBoundingClientRect();
       setCard({ id, top: Math.max(8, r.top), left: r.right + 8 });
     }, 400);
@@ -257,6 +255,25 @@ export function Sidebar(props: Props) {
     cardTimer.current = window.setTimeout(() => setCard(undefined), 150);
   };
   useEffect(() => () => window.clearTimeout(cardTimer.current), []);
+  // 필터·접기·삭제로 카드를 연 줄이 사라지면 카드도 닫는다(그릴 때마다 본다).
+  useEffect(() => {
+    if (card && !cardFrom.current?.isConnected) setCard(undefined);
+  });
+  // 고정·해제하면 줄이 생기거나 사라져 목록이 밀린다. 옛 자리의 카드는 닫는다.
+  // 누른 단추가 함께 사라지는 경우(카드·고정 줄)에는 초점을 원래 세션 줄로 옮긴다.
+  const pinAndCloseCard = (id: string, buttonGoes: boolean) => {
+    window.clearTimeout(cardTimer.current);
+    setCard(undefined);
+    togglePin(id);
+    const row = buttonGoes
+      ? document.querySelector<HTMLElement>(`[data-sess="${id}"] button.sess, [data-member="${id}"] button.sess`)
+      : null;
+    if (!row) return;
+    const hidden = row.closest("[hidden]"); // 접힌 프로젝트 안이면 펼침 단추로
+    skipFocus.current = true;
+    (hidden ? hidden.parentElement?.querySelector<HTMLElement>(".project-toggle") : row)?.focus();
+    skipFocus.current = false;
+  };
   // 상태 칩 필터. null이면 전체. 끄는 동안 보이지 않는 세션도 놓을 자리는 묶음 카드가 그대로 맡는다.
   const [filter, setFilter] = useState<Category | null>(null);
   const categoryOf = (id: string): Category | undefined => hooks[id]?.live?.type;
@@ -427,7 +444,7 @@ export function Sidebar(props: Props) {
           title={isPinned ? "고정 풀기" : "맨 위에 고정"}
           onClick={(e) => {
             e.stopPropagation();
-            togglePin(session.id);
+            pinAndCloseCard(session.id, pinCopy);
           }}
         >
           <PinIcon />
@@ -462,7 +479,7 @@ export function Sidebar(props: Props) {
           document.querySelector<HTMLButtonElement>(".sess-card button")?.focus();
           return;
         }
-        if (e.key !== "Escape") return;
+        if (e.key !== "Escape" || (e.target instanceof Element && e.target.closest("dialog"))) return;
         if (card) {
           const back = e.target instanceof HTMLElement && e.target.closest(".sess-card");
           window.clearTimeout(cardTimer.current);
@@ -475,11 +492,6 @@ export function Sidebar(props: Props) {
         } else if (filter) setFilter(null);
       }}
     >
-      {props.onHome && (
-        <button className={`side-home${props.homeActive ? " on" : ""}`} aria-pressed={!!props.homeActive} onClick={props.onHome}>
-          <span>⌂ 홈</span>
-        </button>
-      )}
       <div className="side-chips" role="group" aria-label="상태 필터">
         <button className="chip chip-all" aria-pressed={filter === null} title="전체 보기 (Esc)" onClick={() => setFilter(null)}>
           전체
@@ -584,7 +596,7 @@ export function Sidebar(props: Props) {
               </button>
               {project.kind === "git" && (
                 <button
-                  className={`btn ghost icon-btn quiet${project.worktree ? " on" : ""}`}
+                  className="btn ghost icon-btn quiet"
                   aria-label={`${project.name} worktree 방식 ${project.worktree ? "끄기" : "켜기"}`}
                   aria-pressed={project.worktree}
                   title={
@@ -757,7 +769,7 @@ export function Sidebar(props: Props) {
               >
                 화면에 띄우기
               </button>
-              <button className="btn" onClick={() => togglePin(s.id)}>
+              <button className="btn" onClick={() => pinAndCloseCard(s.id, true)}>
                 {isPinned ? "고정 풀기" : "고정"}
               </button>
             </div>
@@ -769,28 +781,10 @@ export function Sidebar(props: Props) {
           {props.dropNote.text}
         </p>
       )}
-      <div className="side-foot">
-        <button
-          className="btn primary wide"
-          onClick={() => props.onNewSession()}
-          disabled={state.projects.length === 0}
-        >
-          <PlusIcon />새 세션
-        </button>
-        <div className="side-help">
-          <button className="btn ghost icon-btn" aria-label="사이드바 도움말" aria-describedby="side-help-tip">
-            ?
-          </button>
-          <div className="side-help-tip" id="side-help-tip" role="tooltip">
-            <p>숨긴 세션도 계속 돌아가요. 화면만 그리지 않아요.</p>
-            <p>{FULL_MESSAGE}</p>
-          </div>
-        </div>
-      </div>
       {confirming && (
         <Dialog
           title={`${confirming.name} 삭제`}
-          description="묶여져 있는 세션 모두 삭제됩니다."
+          description="묶음에 든 세션을 모두 끝내고 목록에서 지워요. 폴더의 파일은 그대로예요."
           submit="삭제"
           danger
           onSubmit={async () => {

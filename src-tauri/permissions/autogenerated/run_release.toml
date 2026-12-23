@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-run-release"
+description = "Enables the run_release command without any pre-configured scope."
+commands.allow = ["run_release"]
+
+[[permission]]
+identifier = "deny-run-release"
+description = "Denies the run_release command without any pre-configured scope."
+commands.deny = ["run_release"]

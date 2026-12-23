@@ -46,7 +46,7 @@ test("묶음 선택지: 자리가 남은 같은 프로젝트 묶음과 묶이지
   const names = screen.getAllByRole("option").map((o) => o.textContent);
   expect(names).toContain("묶지 않음");
   expect(names).toContain("묶음 1에 넣기 (3분할)");
-  expect(names).toContain('"이름u"와 새 묶음 만들기');
+  expect(names).toContain('"이름u"과(와) 새 묶음 만들기');
   expect(names.some((n) => n?.startsWith("묶음 2"))).toBe(false); // 8개로 가득 참
   expect(names.some((n) => n?.includes("이름a"))).toBe(false); // 이미 묶인 세션
   expect(names.some((n) => n?.includes("이름x"))).toBe(false); // 다른 프로젝트
@@ -82,4 +82,25 @@ test("프로젝트를 바꾸면 고른 묶음을 지운다", async () => {
   fireEvent.click(screen.getByText("세션 열기"));
   await waitFor(() => expect(onCreated).toHaveBeenCalled());
   expect(onCreated.mock.calls[0][1]).toBeUndefined();
+});
+
+function openWith(worktree: boolean, sessions: SessionRecord[]) {
+  invoke.mockResolvedValue([]);
+  const runs = Object.fromEntries(sessions.map((s) => [s.id, { started: { run: 1, osBuild: 1 } }])) as never;
+  render(
+    <NewSession state={{ ...state, projects: [{ ...project("p1"), worktree }], sessions, groups: [] }} runs={runs}
+      shells={[{ id: "pwsh", name: "PowerShell" }]} shellsComplete projectId="p1" onClose={() => {}} onCreated={() => {}} />,
+  );
+}
+
+test("worktree 프로젝트는 별도 작업 폴더라고 안내하고 같은 파일 경고를 띄우지 않는다", () => {
+  openWith(true, [sess("a")]);
+  expect(screen.getByText(/이 세션만의 작업 폴더/)).toBeTruthy();
+  expect(screen.queryByText(/프로젝트 폴더에서 바로 작업해요/)).toBeNull();
+  expect(screen.queryByText(/같은 파일을 함께 고치지 않게/)).toBeNull();
+});
+
+test("프로젝트 폴더를 함께 쓰는 세션만 경고한다", () => {
+  openWith(false, [{ ...sess("a"), worktreePath: "C:/p1.worktrees/a" }, sess("b")]);
+  expect(screen.getByText(/이미 "이름b" 세션이 실행 중/).textContent).not.toContain("외 1개");
 });

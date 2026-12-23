@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  closePane,
   drop,
+  dropRoom,
   dropZone,
   equalize,
   forSessions,
   geometry,
   leaves,
+  MAX_RATIO,
+  MIN_RATIO,
   type Node,
+  paneSize,
+  pick,
   preset,
   presetOf,
   prune,
@@ -105,9 +111,52 @@ describe("split", () => {
     );
   });
 
-  it("refuses a ninth pane", () => {
-    expect(split(preset(view(pane("a")), 7), "row")).not.toBeNull();
-    expect(split(preset(view(pane("a")), 8), "row")).toBeNull();
+  it("개수로는 막지 않는다(크기는 paneSize와 roomFor가 본다)", () => {
+    let now = view(pane("a"));
+    for (let i = 0; i < 20; i++) now = split(now, i % 2 ? "col" : "row");
+    expect(leaves(now.tree)).toHaveLength(21);
+    expect(now.focus).toBe(20);
+    expect(presetOf(now.tree)).toBeNull();
+  });
+});
+
+describe("closePane", () => {
+  const four = row(col(pane("a"), pane("b")), col(pane("c"), pane("d")));
+
+  it("칸을 없애고, 그 자리를 채운 이웃으로 초점을 옮긴다", () => {
+    expect(closePane(view(four, 1))).toEqual(view(row(pane("a"), col(pane("c"), pane("d"))), 0));
+    expect(closePane(view(four, 0))).toEqual(view(row(pane("b"), col(pane("c"), pane("d"))), 0));
+    expect(closePane(view(four, 3))).toEqual(view(row(col(pane("a"), pane("b")), pane("c")), 2));
+  });
+
+  it("초점이 아닌 칸을 닫으면 보던 칸에 초점이 남는다", () => {
+    expect(closePane(view(four, 3), 0)).toEqual(view(row(pane("b"), col(pane("c"), pane("d"))), 2));
+    expect(closePane(view(four, 0), 3)).toEqual(view(row(col(pane("a"), pane("b")), pane("c")), 0));
+  });
+
+  it("빈 칸도 닫고, 마지막 한 칸은 비우기만 한다", () => {
+    expect(closePane(view(row(pane("a"), pane(null)), 1))).toEqual(view(pane("a")));
+    expect(closePane(view(pane("a")))).toEqual(view(pane(null)));
+    const empty = view(pane(null));
+    expect(closePane(empty)).toBe(empty); // 바뀐 것이 없으면 다시 저장하지 않는다
+    expect(closePane(view(four), 9)).toEqual(view(four));
+  });
+});
+
+describe("칸 크기", () => {
+  const two = row(pane("a"), pane("b"));
+
+  it("나뉜 모양과 화면 크기로 재고, 이웃 쪽 간격 절반씩을 뺀다", () => {
+    expect(paneSize(pane("a"), 0, 800, 600)).toEqual({ w: 800, h: 600 });
+    expect(paneSize(two, 0, 800, 600)).toEqual({ w: 397, h: 600 });
+    expect(paneSize(row(pane("a"), col(pane("b"), pane("c"))), 2, 800, 600)).toEqual({ w: 397, h: 297 });
+  });
+
+  it("끌어 놓을 때는 옮기는 세션이 비운 자리까지 넣어 잰다", () => {
+    // 600px를 반씩 쓰는 두 칸(295px)은 더 못 나누지만, 옆 칸을 옮겨 오면 600px를 다시 나눈다.
+    expect(dropRoom(two, "z", 1, "row", 600, 400)).toBe(false);
+    expect(dropRoom(two, "a", 1, "row", 600, 400)).toBe(true);
+    expect(dropRoom(two, "a", 1, "col", 600, 200)).toBe(false);
   });
 });
 
@@ -137,12 +186,12 @@ describe("drop", () => {
     expect(drop(view(row(pane("a"), pane("b"))), "a", 0, "left")).toBeNull();
   });
 
-  it("only replaces when eight panes are full, but still moves a visible one", () => {
+  it("칸이 여덟 개여도 가장자리에 놓으면 나누고, 빈 칸은 어디에 놓아도 채운다", () => {
     const full = preset(view(pane("a")), 8).tree;
-    expect(dropZone(full, "z", 0, "left")).toBe("center");
+    expect(dropZone(full, 0, "left")).toBe("left");
+    expect(dropZone(full, 7, "left")).toBe("center");
+    expect(leaves(drop(view(full), "z", 0, "left")!.tree)).toHaveLength(9);
     const filled = row(col(pane("a"), pane("b")), col(pane("c"), pane("d")));
-    expect(dropZone(filled, "z", 0, "left")).toBe("left"); // 4칸이면 더 나눌 수 있다
-    expect(dropZone(filled, "d", 0, "left")).toBe("left");
     expect(leaves(drop(view(filled), "d", 0, "left")!.tree)).toEqual(["d", "a", "b", "c"]);
   });
 });
@@ -173,16 +222,29 @@ describe("resize, transpose, prune", () => {
   });
 
   it("splits only a pane that is big enough for two", () => {
-    expect(roomFor("row", 330, 50)).toBe(true);
-    expect(roomFor("row", 329, 900)).toBe(false);
-    expect(roomFor("col", 50, 230)).toBe(true);
-    expect(roomFor("col", 900, 229)).toBe(false);
+    expect(roomFor("row", 326, 50)).toBe(true);
+    expect(roomFor("row", 325, 900)).toBe(false);
+    expect(roomFor("col", 50, 226)).toBe(true);
+    expect(roomFor("col", 900, 225)).toBe(false);
   });
 
-  it("sets every split back to half", () => {
+  it("makes the panes next to each other the same size", () => {
     const start = row(pane("a"), col(pane("b"), pane("c"), 0.2), 0.7);
     expect(equalize(start)).toEqual(row(pane("a"), col(pane("b"), pane("c"))));
     expect(equalize(pane("a"))).toEqual(pane("a"));
+  });
+
+  it("gives panes in one line the same size, however they were split", () => {
+    const line = row(pane("a"), row(pane("b"), row(pane("c"), pane("d"))));
+    for (const tree of [line, col(pane("top"), line)]) {
+      const widths = geometry(equalize(tree)).panes.slice(-4).map((p) => p.w);
+      for (const w of widths) expect(w).toBeCloseTo(0.25, 3);
+    }
+    const nine = [..."bcdefghi"].reduce<Node>((all, id) => row(all, pane(id)), pane("a"));
+    const even = equalize(nine);
+    expect(leaves(even)).toEqual([..."abcdefghi"]);
+    for (const p of geometry(even).panes) expect(p.w).toBeCloseTo(1 / 9, 3);
+    for (const d of geometry(even).dividers) expect(d.ratio >= MIN_RATIO && d.ratio <= MAX_RATIO).toBe(true);
   });
 
   it("flips every direction", () => {
@@ -234,6 +296,16 @@ describe("묶음 열기", () => {
     const view = single("a");
     expect(leaves(view.tree)).toEqual(["a"]);
     expect(view.focus).toBe(0);
+  });
+  it("목록에서 고르면 비워 둔 칸을 채우고, 빈 칸이 없으면 그 세션만 보인다", () => {
+    const two = pick(split(single("a"), "row"), "b");
+    expect(leaves(two.tree)).toEqual(["a", "b"]);
+    expect(two.focus).toBe(1);
+    expect(leaves(pick(two, "c").tree)).toEqual(["c"]);
+    // 이미 보이는 세션을 고르면 빈 칸은 그대로 두고 그 칸으로 간다
+    const same = pick(split(single("a"), "row"), "a");
+    expect(leaves(same.tree)).toEqual(["a", null]);
+    expect(same.focus).toBe(0);
   });
   it("5~8칸은 열 너비가 같고 홀수면 마지막 열만 한 칸이다", () => {
     for (const n of [5, 6, 7, 8]) {

@@ -67,16 +67,16 @@ export function focusOf(el: Element | null): Focus {
 /** 세션에 글을 써 넣는 단축키. 입력칸에서 쓰는 중이거나 IME 조합 중이면 가로채지 않는다. */
 const WRITES_SESSION: AppShortcut["type"][] = ["approve", "compact"];
 
-/** 홈에서 막는 것: 가려진 세션에 글을 쓰거나 뒤 화면 배치를 바꾸는 단축키. */
-export const HOME_BLOCKED: AppShortcut["type"][] = [...WRITES_SESSION, "closePane", "split", "focus", "swap", "maximize", "equalize", "leave", "changes"];
+/** 터미널을 덮는 화면(홈·워크플로·옵시디언)에서 막는 것: 가려진 세션에 글을 쓰거나 뒤 화면 배치를 바꾸는 단축키. */
+export const PAGE_BLOCKED: AppShortcut["type"][] = [...WRITES_SESSION, "closePane", "split", "focus", "swap", "maximize", "equalize", "leave", "changes"];
 
 /**
  * 창이 화면을 덮고 있어 단축키를 적용하면 안 되는지. 대화상자와 전체를 덮는 창(설정·계정·변경 사항)에서는 모두 막고,
- * 홈에서는 보이지 않는 세션을 건드리는 것만 막는다(가려진 세션에 승인이 가지 않게).
+ * 터미널을 덮는 화면(홈·워크플로·옵시디언)에서는 보이지 않는 세션을 건드리는 것만 막는다(가려진 세션에 승인이 가지 않게).
  */
-export function shortcutCovered(type: AppShortcut["type"], homeOpen: boolean, doc: ParentNode = document): boolean {
+export function shortcutCovered(type: AppShortcut["type"], pageOpen: boolean, doc: ParentNode = document): boolean {
   if (doc.querySelector("dialog[open], [data-overlay]")) return true;
-  return homeOpen && HOME_BLOCKED.includes(type);
+  return pageOpen && PAGE_BLOCKED.includes(type);
 }
 
 /**
@@ -136,7 +136,7 @@ const first = { terminalFirst: true, note: TERMINAL_FIRST_NOTE };
 /** 설정 화면의 단축키 표. 실제 판정은 `appShortcut`이고, 둘이 어긋나지 않는지 시험이 확인한다. */
 export const SHORTCUTS: ShortcutRow[] = [
   { type: "newSession", section: "세션", label: "새 세션", keys: ["Ctrl+N"], ...first },
-  { type: "closePane", section: "세션", label: "패널에서 닫기(세션은 계속 실행)", keys: ["Ctrl+W"], ...first },
+  { type: "closePane", section: "세션", label: "패널 닫기(세션은 계속 실행)", keys: ["Ctrl+W"], ...first },
   { type: "cycle", section: "세션", label: "다음 · 이전 세션", keys: ["Ctrl+Tab", "Ctrl+Shift+Tab"] },
   { type: "nextWaiting", section: "세션", label: "승인 기다리는 세션으로 바로 가기", keys: ["Ctrl+J"], ...first },
   { type: "split", section: "화면 분할", label: "오른쪽으로 분할", keys: ["Ctrl+\\"] },

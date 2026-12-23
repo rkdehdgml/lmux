@@ -6,7 +6,7 @@ import "./homeTabs.css";
 
 const DOWNLOAD = "https://obsidian.md/download";
 
-/** 홈 > 옵시디언: 보관함 경로, 노트 보기·편집(이미 있는 노트만 저장), 실수 규칙 관리. */
+/** 옵시디언 화면: 보관함 경로, 노트 보기·편집(이미 있는 노트만 저장), 실수 규칙 관리. */
 export default function SetObsidian({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) {
   const [info, setInfo] = useState<VaultInfo>();
   const [path, setPath] = useState("");
@@ -211,7 +211,7 @@ function Notes({ root, onDirty }: { root: string; onDirty: (d: boolean) => void 
                 <p className="tip">실수 규칙 노트를 고치면 승인을 다시 받아야 해요.</p>
               )}
               {edit !== undefined ? (
-                <textarea className="input" aria-label="노트 원문" style={{ width: "100%", minHeight: 320, fontFamily: "monospace" }} value={edit.text} readOnly={saving} onChange={(e) => setEdit({ ...edit, text: e.target.value })} />
+                <textarea className="input" aria-label="노트 원문" style={{ width: "100%", minHeight: 320, fontFamily: "var(--mono)" }} value={edit.text} readOnly={saving} onChange={(e) => setEdit({ ...edit, text: e.target.value })} />
               ) : (
               <>              {Object.keys(note.props).length > 0 && (
                 <div className="ob-props">

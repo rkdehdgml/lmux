@@ -1,5 +1,6 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { CloseIcon } from "./icons";
+import { useHeldFocus } from "./useHeldFocus";
 
 type Props = {
   title: string;
@@ -13,6 +14,8 @@ type Props = {
   /** 오류를 던지면 창을 닫지 않고 보여 준다. */
   onSubmit: () => Promise<void>;
   onClose: () => void;
+  /** 저장할 내용. 오류가 난 뒤 이 값이 바뀌면 지난 오류를 거둔다(글칸이 아닌 단추로 고치는 창에 쓴다. 글칸은 입력만 해도 거둔다). */
+  subject?: unknown;
   children?: ReactNode;
 };
 
@@ -21,7 +24,9 @@ export function Dialog(props: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [failure, setFailure] = useState<{ text: string; subject: unknown }>();
+  const holdFocus = useHeldFocus(ref, failure);
+  const error = failure && failure.subject === props.subject ? failure.text : undefined;
 
   useEffect(() => {
     const dialog = ref.current!;
@@ -33,12 +38,15 @@ export function Dialog(props: Props) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    // 창 안에서 띄운 창(포털)의 제출은 React 트리를 따라 바깥 창까지 올라간다. 막지 않으면 바깥 창도 저장된다.
+    event.stopPropagation();
+    holdFocus();
     setBusy(true);
-    setError(undefined);
+    setFailure(undefined);
     try {
       await props.onSubmit();
     } catch (e) {
-      setError(String(e));
+      setFailure({ text: e instanceof Error ? e.message : String(e), subject: props.subject });
       setBusy(false);
     }
   };
@@ -49,6 +57,8 @@ export function Dialog(props: Props) {
       className={`dialog${props.wide ? " wide" : ""}${props.full ? " full" : ""}`}
       aria-labelledby={titleId}
       onCancel={(e) => {
+        // 안에서 띄운 창의 Esc나 파일 고르기 취소도 여기까지 올라온다. 이 창의 것만 받는다.
+        if (e.target !== e.currentTarget) return;
         e.preventDefault();
         if (!busy) props.onClose();
       }}
@@ -70,7 +80,7 @@ export function Dialog(props: Props) {
           </button>
         </div>
         {/* 저장하는 동안 고친 내용은 저장되지 않으므로 받지 않는다 */}
-        {props.children && <div className="dialog-body" inert={busy}>{props.children}</div>}
+        {props.children && <div className="dialog-body" inert={busy} onInput={() => setFailure(undefined)}>{props.children}</div>}
         {error && (
           <div className="dialog-error" role="alert">
             {error}

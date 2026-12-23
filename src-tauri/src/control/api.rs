@@ -80,6 +80,15 @@ impl ApiError {
     }
 }
 
+/// `handoff` 전송 결과.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    /// 대상이 바로 받았다.
+    Now,
+    /// 대상(같은 워크플로 구성원)이 일하는 중이라 다음 지시 대기열에 맡겼다. 일을 마치면 전달된다.
+    Later,
+}
+
 /// 앱이 구현하는 제어 기능. `caller`는 요청한 세션의 id(`X-Lmux-Session` 헤더)다.
 pub trait ControlApi: Send + Sync + 'static {
     fn sessions(&self, caller: Option<&str>) -> Vec<SessionInfo>;
@@ -93,8 +102,12 @@ pub trait ControlApi: Send + Sync + 'static {
     ) -> Result<(), ApiError>;
     /// `send`와 같지만 지시 본문을 `control.log`에 남기지 않는다(`handoff`처럼 업무 지시문이 담긴 전달).
     /// 구현하지 않은 쪽은 보통 `send`로 보낸다.
-    fn send_unlogged(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<(), ApiError> {
-        self.send(caller, id, text, wait)
+    fn send_unlogged(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<Sent, ApiError> {
+        self.send(caller, id, text, wait).map(|()| Sent::Now)
+    }
+    /// 호출 세션의 대기열에 맡겨진 handoff를 꺼내 돌려준다(꺼낸 것은 다시 보내지 않는다).
+    fn take_handoffs(&self, _caller: Option<&str>) -> Vec<String> {
+        Vec::new()
     }
     /// `send`와 같고, 보낸 세션(실제 id·실행 번호)이 끝나거나 승인을 기다리게 되면 호출한 세션에 한 번 알리도록 등록한다.
     /// 등록하지 못하면 `Some(경고 문구)`. 지시 전송 자체는 실패로 보지 않는다.

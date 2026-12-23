@@ -189,16 +189,91 @@ test("정보 카드: 세션 줄에 머무르면 계정·작업 폴더를 보이�
   }
 });
 
-test("홈 항목과 워크플로 이름표 `이름 · 완료/전체`", () => {
-  const onHome = vi.fn();
+test("고정 줄에서 고정을 풀면 사라진 줄의 정보 카드가 뜨거나 남지 않는다", () => {
+  vi.useFakeTimers();
+  try {
+    localStorage.setItem("lmux.pinnedSessions", JSON.stringify(["s1"]));
+    const { container } = show();
+    const cardOf = () => document.querySelector(".sess-card");
+    const pinRow = () => container.querySelector<HTMLElement>(".side-pinned .sess-wrap")!;
+    const pin = () => container.querySelector<HTMLElement>(".side-pinned .sess-pin")!;
+    // 카드가 뜨기 전에 푼다
+    fireEvent.mouseEnter(pinRow());
+    fireEvent.click(pin());
+    act(() => vi.advanceTimersByTime(500));
+    expect(pinRow()).toBeNull();
+    expect(cardOf()).toBeNull();
+    // 카드가 뜬 뒤에 푼다
+    fireEvent.click(container.querySelector('[data-sess="s1"] .sess-pin')!);
+    fireEvent.mouseEnter(pinRow());
+    act(() => vi.advanceTimersByTime(500));
+    expect(cardOf()).not.toBeNull();
+    fireEvent.click(pin());
+    expect(cardOf()).toBeNull();
+  } finally {
+    localStorage.removeItem("lmux.pinnedSessions");
+    vi.useRealTimers();
+  }
+});
+
+test("카드에서 고정하거나 풀면 초점이 원래 세션 줄로 돌아온다", () => {
+  vi.useFakeTimers();
+  try {
+    localStorage.removeItem("lmux.pinnedSessions");
+    const { container } = show();
+    const row = () => container.querySelector<HTMLElement>('[data-sess="s1"] button.sess')!;
+    const press = (from: HTMLElement, name: string) => {
+      act(() => from.focus());
+      act(() => vi.advanceTimersByTime(500));
+      const card = document.querySelector<HTMLElement>(".sess-card")!;
+      const button = within(card).getByRole("button", { name });
+      act(() => button.focus());
+      fireEvent.click(button);
+      expect(document.activeElement).toBe(row());
+      act(() => vi.advanceTimersByTime(500));
+      expect(document.querySelector(".sess-card")).toBeNull();
+    };
+    press(row(), "고정");
+    press(container.querySelector<HTMLElement>(".side-pinned button.sess")!, "고정 풀기");
+    // 프로젝트를 접어 줄이 숨어 있으면 그 프로젝트의 펼침 단추로 보낸다
+    const fold = container.querySelector<HTMLElement>(".project-toggle")!;
+    fireEvent.click(container.querySelector('[data-sess="s1"] .sess-pin')!);
+    fireEvent.click(fold);
+    fireEvent.click(container.querySelector(".side-pinned .sess-pin")!);
+    expect(document.activeElement).toBe(fold);
+  } finally {
+    localStorage.removeItem("lmux.pinnedSessions");
+    vi.useRealTimers();
+  }
+});
+
+test("카드가 뜬 채 상태가 바뀌어 줄이 필터에서 빠지면 카드도 닫힌다", () => {
+  vi.useFakeTimers();
+  try {
+    const hook = (type: "working" | "done") => ({ s1: { run: 1, live: { type }, context: undefined } });
+    const { props } = show({ hooks: hook("working") });
+    cleanup();
+    const view = render(<Sidebar {...props} hooks={hook("working")} />);
+    fireEvent.click(screen.getByRole("button", { name: /^작업 / }));
+    fireEvent.mouseEnter(view.container.querySelector('[data-sess="s1"]')!);
+    act(() => vi.advanceTimersByTime(500));
+    expect(document.querySelector(".sess-card")).not.toBeNull();
+    view.rerender(<Sidebar {...props} hooks={hook("done")} />);
+    expect(view.container.querySelector('[data-sess="s1"]')).toBeNull();
+    expect(document.querySelector(".sess-card")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("워크플로 이름표 `이름 · 완료/전체`. 홈은 왼쪽 메뉴로 옮겨 여기에 없다", () => {
   const nd = (id: string) => ({ id, title: id, agent: "claude" as const, model: "", account: "", skills: [], readonly: false, prompt: "", x: 0, y: 0 });
   const run = {
     key: "s:s1", workflowId: "w", projectId: "p1", round: 1, hold: false, lastReportAt: 0, startedAt: 0, lessonsOn: false, sessions: ["s1"],
     nodeState: { a: "done" as const },
     workflow: { id: "w", name: "버그 수정 흐름", env: "WSL" as const, maxRounds: 3, nodes: [nd("a"), nd("b"), nd("c")], edges: [] },
   };
-  show({ onHome, workflowRuns: [run] });
+  show({ workflowRuns: [run] });
   expect(screen.getByText("버그 · 1/3")).toBeTruthy();
-  fireEvent.click(screen.getByText("⌂ 홈"));
-  expect(onHome).toHaveBeenCalled();
+  expect(screen.queryByText(/홈/)).toBeNull();
 });

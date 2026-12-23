@@ -1,3 +1,35 @@
+import { useState } from "react";
+
+const REPO = "https://github.com/rkdehdgml/lmux";
+/** 눌러서 여는 것처럼 보이지 않게 주소를 그대로 보여 주고 복사 단추를 둔다. */
+const LINKS = {
+  repo: REPO,
+  changes: `${REPO}/commits/main`,
+  issues: `${REPO}/issues`,
+} as const;
+
+function LinkRow({ label, url }: { label: string; url: string }) {
+  const [result, setResult] = useState<"ok" | "fail">();
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setResult("ok");
+    } catch {
+      setResult("fail");
+    }
+  };
+  return (
+    <div className="settings-item">
+      <span style={{ flex: 1 }}>{label}</span>
+      <span className="mono about-url">{url.replace("https://", "")}</span>
+      <button type="button" className="btn" aria-label={`${label} 주소 복사`} onClick={() => void copy()}>
+        {result === "ok" ? "복사됨 ✓" : "주소 복사"}
+      </button>
+      {result === "fail" && <span role="alert" className="about-fail">복사하지 못했어요. 주소를 직접 선택해 주세요.</span>}
+    </div>
+  );
+}
+
 export default function SetAbout() {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
@@ -43,10 +75,7 @@ export default function SetAbout() {
             <span style={{ flex: 1 }}>에이전트가 일하는 중에는 설치 미루기</span>
             <button disabled className="settings-sw on" role="switch" aria-checked={true} aria-label="작업 중 설치 미루기" title="다음 버전에서 추가돼요"><span /></button>
           </div>
-          <div className="settings-item">
-            <span style={{ flex: 1 }}>변경 기록</span>
-            <span style={{ fontSize: 13, color: "var(--muted)" }}>GitHub Releases에서 보기</span>
-          </div>
+          <LinkRow label="변경 기록" url={LINKS.changes} />
         </div>
       </section>
 
@@ -54,22 +83,16 @@ export default function SetAbout() {
       <section>
         <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>오픈소스</h3>
         <div className="settings-card">
-          <div className="settings-item">
-            <span style={{ flex: 1 }}>저장소</span>
-            <span className="mono" style={{ fontSize: 13, color: "var(--muted)" }}>github.com/[아이디]/lmux</span>
-          </div>
+          <LinkRow label="저장소" url={LINKS.repo} />
           <div className="settings-item">
             <span style={{ flex: 1 }}>라이선스</span>
             <span style={{ color: "var(--muted)" }}>MIT</span>
           </div>
           <div className="settings-item">
             <span style={{ flex: 1 }}>사용한 오픈소스</span>
-            <span style={{ fontSize: 13, color: "var(--muted)" }}>Tauri, xterm.js 외 목록 보기</span>
+            <span style={{ fontSize: 13, color: "var(--muted)" }}>Tauri, React, xterm.js 등</span>
           </div>
-          <div className="settings-item">
-            <span style={{ flex: 1 }}>버그 신고 · 기능 제안</span>
-            <span style={{ fontSize: 13, color: "var(--muted)" }}>GitHub Issues 열기</span>
-          </div>
+          <LinkRow label="버그 신고 · 기능 제안" url={LINKS.issues} />
         </div>
       </section>
 

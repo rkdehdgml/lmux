@@ -19,18 +19,22 @@ import ChangesPanel from "./ChangesPanel";
 import SettingsPanel, { SETTINGS_TABS, type Tab as SettingsTab } from "./SettingsPanel";
 import { Dialog } from "./Dialog";
 import SkillPrompt from "./SkillPrompt";
-import { GearIcon, Logo, MenuIcon, PhoneIcon, SearchIcon } from "./icons";
-import { type AppShortcut, appShortcut, focusOf, HOME_BLOCKED, nextIn, shortcutCovered } from "./keys";
+import { CloseIcon } from "./icons";
+import { type AppShortcut, appShortcut, focusOf, nextIn, PAGE_BLOCKED, shortcutCovered } from "./keys";
 import { LayoutBar, LayoutDialog } from "./LayoutBar";
 import { describeDrop, dropOnto, groupOf, runMembers, type Hit } from "./groups";
 import {
+  closePane,
+  type Dir,
   drop,
+  dropRoom,
   equalize,
   forSessions,
   leaves,
-  MAX_PANES,
   roomFor,
   type Node,
+  paneSize,
+  pick,
   preset,
   prune,
   resize,
@@ -48,14 +52,23 @@ import { NewSession } from "./NewSession";
 import { HomeView } from "./HomeView";
 import { PaneGrid } from "./PaneGrid";
 import QuickSwitch, { sidebarOrder } from "./QuickSwitch";
+import { goTo, type Page, press, type Screen, screenOf, type ScreenState } from "./screen";
+import { SideHead, type Space, SpaceTabs, WorkMenu } from "./SideTop";
 import { SessionPanel } from "./SessionPanel";
 import { Sidebar, shellName } from "./Sidebar";
 import { attentionItems, type SessionStalled } from "./AttentionList";
 import { NeedList } from "./NeedList";
+import { josa } from "./josa";
 import type { QuickCommand } from "./quickItems";
+import { ChatMain } from "./chat/ChatMain";
+import { ChatSidebar } from "./chat/ChatSidebar";
+import { NewRoom } from "./chat/RoomDialogs";
+import { startFlow } from "./chat/startFlow";
+import { useChat } from "./chat/useChat";
 import { loadSideWidth, SidebarGrip } from "./SidebarGrip";
-import { UsageBar } from "./UsageBar";
-import { workflowTurns } from "./workflow";
+import { StatusBar } from "./StatusBar";
+import { TopActions } from "./TopActions";
+import { shellForEnv, workflowTurns } from "./workflow";
 import { coalesced, latestOnly } from "./serial";
 import { applyTheme } from "./theme";
 import { setTerminalPrefs } from "./terminalPrefs";
@@ -76,12 +89,17 @@ type Modal =
   | { type: "changes"; project: Project }
   | { type: "settings"; tab?: SettingsTab }
   | { type: "quick" }
-  | { type: "need" };
+  | { type: "need" }
+  | { type: "room" };
 
-/** 패널을 나눠도 두 쪽이 쓸 만한 크기인지. 아니면 안내를 띄운다. */
-function fits(index: number, dir: "row" | "col"): boolean {
-  const box = document.querySelector(`[data-pane="${index}"]`)?.getBoundingClientRect();
-  return !box || roomFor(dir, box.width, box.height);
+/** 패널 전체가 차지한 크기(px). */
+const gridSize = () => document.querySelector("[data-pane-grid]")?.getBoundingClientRect();
+/** 초점 패널을 나눠도 두 쪽이 쓸 만한 크기인지. 패널 수는 이것으로만 막는다(D153). */
+function canSplit(view: View, dir: Dir): boolean {
+  const all = gridSize();
+  if (!all) return true;
+  const size = paneSize(view.tree, view.focus, all.width, all.height);
+  return roomFor(dir, size.w, size.h);
 }
 const TOO_SMALL = "패널이 너무 작아 더 나눌 수 없어요";
 
@@ -116,8 +134,9 @@ export default function App() {
   // 저장 파일에 있는 배치. 읽은 직후에는 다시 저장하지 않는다.
   const savedTree = useRef<Node>(EMPTY.tree);
   const [modal, setModal] = useState<Modal>();
-  const [homeDirty, setHomeDirty] = useState(false); // 옵시디언에 저장하지 않은 글이 있으면 홈을 닫아도 숨겨 두고 지우지 않는다
-  const [homeOpen, setHomeOpen] = useState(false); // 홈 보기는 터미널 위를 덮는다(터미널은 그대로 떠 있다)
+  const [notice, setNotice] = useState<string>();
+  const [noteDirty, setNoteDirty] = useState(false); // 옵시디언에 저장하지 않은 글이 있으면 터미널로 가도 숨겨 두고 지우지 않는다
+  const [place, setPlace] = useState<ScreenState>({ at: "term" }); // 홈·워크플로·옵시디언은 터미널 위를 덮는다(터미널은 그대로 떠 있다)
   const [wfEnabled, setWfEnabled] = useState(true); // 설정 workflowEnabled. 끄면 숨기기만 한다.
   const [wfRuns, setWfRuns] = useState<WorkflowRun[]>([]);
   const runsSeq = useRef(0);
@@ -127,6 +146,24 @@ export default function App() {
     api.runList().then((l) => mine === runsSeq.current && Array.isArray(l) && setWfRuns(l), () => {});
   }, []);
   const [homeFocus, setHomeFocus] = useState<{ key: string; tick: number }>(); // "확인 필요"에서 고른 Run
+  /** 워크플로·옵시디언 메뉴를 보일지. 꺼도 저장하지 않은 노트가 있으면 저장하거나 버릴 때까지 남긴다. */
+  const menus = wfEnabled || noteDirty;
+  const screen = screenOf(place, menus);
+  /** 채팅은 "작업"의 화면을 그대로 둔 채 그 위를 덮는다. 돌아오면 보던 화면이 그대로 있다. */
+  const [space, setSpace] = useState<Space>("work");
+  const inChat = space === "chat";
+  const spaceRef = useRef(space);
+  useEffect(() => {
+    spaceRef.current = space;
+  }, [space]);
+  const pageOpen = inChat || screen !== "term";
+  const chat = useChat(inChat, setNotice);
+  const goChat = chat.go;
+  const goScreen = useCallback((to: Screen) => {
+    setHomeFocus(undefined);
+    setSpace("work");
+    setPlace(goTo(to, noteDirty));
+  }, [noteDirty]);
   const [sidebarHidden, setSidebarHidden] = useState(() => {
     try {
       return localStorage.getItem("lmux.sidebarHidden") === "1";
@@ -140,6 +177,21 @@ export default function App() {
     } catch {
       // 저장 못 해도 이번 실행에서는 그대로 쓴다
     }
+  }, [sidebarHidden]);
+  // 접기·펴기 단추는 두 곳 중 한 곳에만 보인다. 접거나 펴서 초점이 있던 것이 사라지면 보이는 단추로 옮긴다.
+  const foldedBefore = useRef(sidebarHidden);
+  const hadFocus = useRef(false);
+  const foldSidebar = (hidden: boolean | ((now: boolean) => boolean)) => {
+    hadFocus.current = document.activeElement !== document.body;
+    setSidebarHidden(hidden);
+  };
+  useEffect(() => {
+    if (foldedBefore.current === sidebarHidden) return;
+    foldedBefore.current = sidebarHidden;
+    const now = document.activeElement;
+    if (!hadFocus.current) return;
+    if (now instanceof HTMLElement && now !== document.body && now.offsetParent) return;
+    [...document.querySelectorAll<HTMLElement>(".side-toggle")].find((b) => b.offsetParent)?.focus();
   }, [sidebarHidden]);
   const [sideWidth, setSideWidth] = useState(loadSideWidth);
   /** 단축키와 통합 찾기가 함께 쓰는 실행 함수(최신 화면 상태로 매번 바뀐다). */
@@ -156,7 +208,6 @@ export default function App() {
     const off = listen<void>("claude-switch-changed", load);
     return () => void off.then((f) => f());
   }, []);
-  const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const starting = useRef(new Set<string>());
   const restoredRef = useRef(false);
@@ -393,7 +444,7 @@ export default function App() {
   /** 묶음을 연다: 묶인 개수만큼 순서대로 나누고, 아직 안 켠 세션은 시작한다. */
   const openGroup = (group: SessionGroup, focusId?: string) => {
     const next = forSessions(group.members);
-    setHomeOpen(false);
+    goScreen("term");
     setMaximized(false);
     setView({ tree: next.tree, focus: Math.max(0, group.members.indexOf(focusId ?? group.members[0])) });
     setFocusTick((n) => n + 1);
@@ -402,12 +453,19 @@ export default function App() {
   const focusPane = useCallback((index: number) => {
     setView((v) => (v.focus === index ? v : { ...v, focus: index }));
   }, []);
+  /** 패널을 없앤다(`✕`·Ctrl+W 공통). 세션은 숨김으로 계속 돈다. 크게 보던 중이면 남은 패널이 보이게 되돌린다. */
+  const removePane = useCallback((index?: number) => {
+    setMaximized(false);
+    setView((v) => closePane(v, index));
+    setFocusTick((n) => n + 1);
+  }, []);
   const { drag, begin } = useSessionDrag(
     view.tree,
     (session, target) => {
       const edge = target.zone === "center" ? undefined : target.zone;
       const dir = edge && (edge === "left" || edge === "right" ? "row" : "col");
-      const crowded = dir && !fits(target.pane, dir);
+      const all = gridSize();
+      const crowded = dir && all && !dropRoom(view.tree, session, target.pane, dir, all.width, all.height);
       if (crowded) setNotice(TOO_SMALL);
       const next = crowded ? null : drop(view, session, target.pane, target.zone);
       if (next) {
@@ -469,6 +527,17 @@ export default function App() {
       .catch((error) => setNotice(String(error)));
   }, []);
 
+  /** 변경 사항을 볼 프로젝트: 초점 패널의 세션 → 화면에 보이는 세션 → 첫 프로젝트. 메뉴의 설명 글에 이름을 적어 둔다. */
+  const shownIds = leaves(view.tree);
+  const projectOf = (id: string | null | undefined) => {
+    const session = state?.sessions.find((s) => s.id === id);
+    return state?.projects.find((p) => p.id === session?.projectId);
+  };
+  const changesProject = projectOf(shownIds[view.focus]) ?? shownIds.map(projectOf).find(Boolean) ?? state?.projects[0];
+  const openChanges = useCallback(() => {
+    if (changesProject) setModal({ type: "changes", project: changesProject });
+  }, [changesProject]);
+
   // 터미널보다 먼저 받아, 앱 단축키는 셸에 보내지 않는다. 판정은 설정 화면의 표와 같은 `appShortcut`이다.
   useEffect(() => {
     if (!state) return; // 저장한 배치를 읽기 전에는 바꾸지 않는다
@@ -484,7 +553,7 @@ export default function App() {
       const order = () => sidebarOrder(state).map((s) => s.id);
       const reveal = (id: string | undefined) => {
         if (!id) return;
-        setHomeOpen(false);
+        goScreen("term");
         setView((v) => show(v, id));
         setFocusTick((n) => n + 1);
         if (sessionStatus(runs[id]) === "idle") void start(id);
@@ -492,11 +561,8 @@ export default function App() {
       switch (shortcut.type) {
         case "settings":
           return setModal({ type: "settings" });
-        case "changes": {
-          const project = state.projects.find((p) => p.id === session?.projectId);
-          if (project) setModal({ type: "changes", project });
-          return;
-        }
+        case "changes":
+          return openChanges();
         case "newSession": {
           const project = state.projects.find((p) => p.id === session?.projectId) ?? state.projects[0];
           return setModal(project ? { type: "session", projectId: project.id } : { type: "project" });
@@ -504,12 +570,9 @@ export default function App() {
         case "quickSwitch":
           return setModal({ type: "quick" });
         case "sidebar":
-          return setSidebarHidden((h) => !h);
+          return foldSidebar((h) => !h);
         case "closePane":
-          // 화면에서만 뺀다. 세션은 숨김으로 계속 돈다.
-          if (!focusedId) return;
-          setView((v) => ({ ...v, tree: prune(v.tree, state.sessions.map((s) => s.id).filter((id) => id !== focusedId)) }));
-          return setFocusTick((n) => n + 1);
+          return removePane();
         case "cycle":
           return reveal(nextIn(order(), focusedId, shortcut.step));
         case "nextWaiting": {
@@ -559,11 +622,10 @@ export default function App() {
       } else if (shortcut.type === "focus") {
         focusPane(shortcut.index);
       } else {
-        if (!fits(view.focus, shortcut.dir)) return setNotice(TOO_SMALL);
-        const next = split(view, shortcut.dir);
-        if (!next) return setNotice(`패널은 ${MAX_PANES}개까지 나눌 수 있어요`);
+        if (!canSplit(view, shortcut.dir)) return setNotice(TOO_SMALL);
+        goScreen("term"); // 덮은 화면에서 ＋를 누르면 나뉜 화면이 보이게 한다
         setMaximized(false);
-        setView(next);
+        setView(split(view, shortcut.dir));
       }
       setFocusTick((n) => n + 1);
     };
@@ -572,7 +634,7 @@ export default function App() {
       // 터미널과 겹치는 키(표의 terminalFirst)는 터미널에 포커스가 있으면 터미널로 보낸다.
       const shortcut = appShortcut(e, focusOf(document.activeElement));
       if (!shortcut) return;
-      if (shortcutCovered(shortcut.type, homeOpen)) {
+      if (shortcutCovered(shortcut.type, pageOpen)) {
         // 덮인 터미널에 초점이 남아 있어도 승인 키가 그대로 흘러가지 않게 한다.
         if (shortcut.type === "approve") {
           e.preventDefault();
@@ -596,7 +658,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [state, view, focusPane, hooks, runs, start, approve, homeOpen]);
+  }, [state, view, focusPane, removePane, goScreen, openChanges, hooks, runs, start, approve, pageOpen]);
 
   if (!state) {
     return (
@@ -612,16 +674,19 @@ export default function App() {
   }
 
   const open = (id: string) => {
-    setHomeOpen(false);
+    goScreen("term");
     setView((v) => show(v, id));
     setFocusTick((n) => n + 1);
     if (sessionStatus(runs[id]) === "idle") void start(id);
   };
   /** 묶이지 않은 세션: 칸 하나로 보여 준다. */
-  const openSingle = (id: string) => {
-    setHomeOpen(false);
+  const openSingle = (id: string) => openWith(id, () => single(id));
+  /** 사이드바에서 고른 세션: 빈 칸을 만들어 두었으면 거기에, 아니면 칸 하나로 보여 준다. */
+  const openPicked = (id: string) => openWith(id, (v) => pick(v, id));
+  const openWith = (id: string, next: (v: View) => View) => {
+    goScreen("term");
     setMaximized(false);
-    setView(single(id));
+    setView(next);
     setFocusTick((n) => n + 1);
     if (sessionStatus(runsRef.current[id]) === "idle") void start(id); // 저장이 끝난 뒤에도 불리므로 최신 실행 상태를 본다
   };
@@ -681,10 +746,20 @@ export default function App() {
     });
   }
   const arrange = (next: (v: View) => View) => {
-    setHomeOpen(false); // 홈에서 배치 단추를 누르면 바뀐 화면이 보이게 한다
+    goScreen("term"); // 덮은 화면에서 배치 단추를 누르면 바뀐 화면이 보이게 한다
     setMaximized(false);
     setView(next);
     setFocusTick((n) => n + 1);
+  };
+  const pressMenu = (to: Page) => {
+    setHomeFocus(undefined);
+    setPlace((p) => press({ ...p, at: screen }, to, noteDirty));
+    setFocusTick((n) => n + 1); // 터미널로 돌아오면 바로 칠 수 있게 한다
+  };
+  /** 방향키로 옮길 때는 초점을 탭에 둔다. */
+  const goSpace = (to: Space, byKey = false) => {
+    setSpace(to);
+    if (to === "work" && !byKey) setFocusTick((n) => n + 1);
   };
   const close = () => {
     setModal(undefined);
@@ -698,7 +773,7 @@ export default function App() {
     const left = adopted.sessions.map((s) => s.id);
     setView((v) => ({ ...v, tree: prune(v.tree, left) }));
   };
-  const pane = (id: string | null, focused: boolean) => {
+  const pane = (id: string | null, focused: boolean, index: number) => {
     const session = state.sessions.find((s) => s.id === id);
     const project = state.projects.find((p) => p.id === session?.projectId);
     if (!session || !project) {
@@ -714,6 +789,11 @@ export default function App() {
           >
             {none ? "프로젝트 추가" : "새 세션"}
           </button>
+          {shownIds.length > 1 && (
+            <button className="btn ghost icon-btn pane-x" aria-label="패널 닫기" title="패널 닫기" onClick={() => removePane(index)}>
+              <CloseIcon />
+            </button>
+          )}
         </div>
       );
     }
@@ -733,6 +813,7 @@ export default function App() {
         onExited={onExited}
         onRestart={() => restart(session.id).catch((error) => setNotice(String(error)))}
         onDelete={() => setModal({ type: "delete-session", session })}
+        onClosePane={() => removePane(index)}
         onApprove={(choice) => {
           const h = hooks[session.id];
           const run = runs[session.id]?.started?.run;
@@ -756,28 +837,55 @@ export default function App() {
 
   const attention = attentionItems(state.sessions, runs, hooks, stalls);
   const turns = wfEnabled ? workflowTurns(wfRuns) : [];
-  const needN = attention.length + turns.length;
+  const needN = attention.length + turns.length + chat.asks.length;
+  const openWaiting = (s: SessionRecord) => {
+    close();
+    // 이미 화면에 있으면 나눈 배치를 그대로 두고 그 칸으로만 간다.
+    const at = leaves(view.tree).indexOf(s.id);
+    if (at >= 0) {
+      goScreen("term");
+      return focusPane(at);
+    }
+    const group = state.groups?.find((g) => g.members.includes(s.id));
+    if (group) openGroup(group, s.id);
+    else openSingle(s.id);
+  };
+  const openRun = (run: WorkflowRun) => {
+    close();
+    goScreen("home");
+    setHomeFocus((f) => ({ key: run.key, tick: (f?.tick ?? 0) + 1 }));
+  };
+  const openRoom = (id: string) => {
+    close();
+    setSpace("chat");
+    goChat({ at: "room", id });
+  };
   /** 전체를 덮는 창 뒤의 화면은 누르거나 Tab으로 갈 수 없게 한다. */
   const covered = modal?.type === "settings" || modal?.type === "accounts" || modal?.type === "changes";
   const quickCommands = (): QuickCommand[] => {
     const app = (shortcut: AppShortcut, label: string, keys?: string): QuickCommand[] =>
-      homeOpen && HOME_BLOCKED.includes(shortcut.type)
+      pageOpen && PAGE_BLOCKED.includes(shortcut.type)
         ? []
         : [{ id: `${shortcut.type}:${label}`, section: "명령", label, keys, run: () => execRef.current(shortcut) }];
     const cmd = (id: string, section: QuickCommand["section"], label: string, run: () => void): QuickCommand => ({ id, section, label, run });
     return [
       ...state.projects.map((p) => cmd(`project:${p.id}`, "프로젝트", `${p.name}에 새 세션`, () => setModal({ type: "session", projectId: p.id }))),
       cmd("project:add", "프로젝트", "프로젝트 추가", () => setModal({ type: "project" })),
-      cmd("home", "명령", "홈 열기", () => setHomeOpen(true)),
+      cmd("home", "명령", "홈 열기", () => goScreen("home")),
+      ...(menus ? [cmd("wf", "명령", "워크플로 열기", () => goScreen("wf")), cmd("ob", "명령", "옵시디언 열기", () => goScreen("ob"))] : []),
       ...app({ type: "newSession" }, "새 세션", "Ctrl+N"),
       ...app({ type: "nextWaiting" }, "승인 기다리는 세션으로 가기", "Ctrl+J"),
       ...app({ type: "split", dir: "row" }, "오른쪽으로 분할", "Ctrl+\\"),
       ...app({ type: "split", dir: "col" }, "아래로 분할", "Ctrl+Shift+\\"),
       ...app({ type: "maximize" }, "지금 패널 크게 보기 · 되돌리기", "Ctrl+Shift+Enter"),
       ...app({ type: "equalize" }, "패널 크기 똑같이 맞추기", "Ctrl+Shift+="),
-      ...app({ type: "closePane" }, "패널에서 닫기(세션은 계속 실행)", "Ctrl+W"),
+      ...app({ type: "closePane" }, "패널 닫기(세션은 계속 실행)", "Ctrl+W"),
       ...app({ type: "changes" }, "변경 사항 보기", "Ctrl+Shift+G"),
       ...app({ type: "sidebar" }, "사이드바 접기 · 펴기", "Ctrl+B"),
+      ...chat.rooms.map((r) => cmd(`room:${r.id}`, "대화방", r.name, () => openRoom(r.id))),
+      ...(chat.bots.length ? [cmd("room:new", "대화방", "새 대화방", () => { setSpace("chat"); setModal({ type: "room" }); })] : []),
+      ...chat.bots.map((b) => cmd(`bot:${b.id}`, "봇", `${b.name} 설정`, () => { setSpace("chat"); goChat({ at: "bot", id: b.id }); })),
+      cmd("bot:new", "봇", "새 봇", () => { setSpace("chat"); goChat({ at: "bot" }); }),
       cmd("accounts", "명령", "계정 사용량 · 전환", () => setModal({ type: "accounts" })),
       cmd("layouts", "명령", "저장된 화면 관리", () => setModal({ type: "layouts" })),
       ...state.savedLayouts.map((l) =>
@@ -791,69 +899,35 @@ export default function App() {
 
   return (
     <div className="app">
-      {/* 끌기 영역은 누른 요소 자신에만 적용된다. header가 inert인 동안은 바깥 틀이 받는다. */}
-      <div className="titlebar" data-tauri-drag-region>
-      <header className="topbar" inert={covered} data-tauri-drag-region>
-        <button
-          className="btn ghost icon-btn"
-          aria-label="사이드바 접기 · 펴기"
-          title="사이드바 (Ctrl+B)"
-          aria-pressed={!sidebarHidden}
-          onClick={() => setSidebarHidden((h) => !h)}
-        >
-          <MenuIcon />
-        </button>
-        <button className="brand" aria-label="Lmux 홈" title="홈" aria-pressed={homeOpen} onClick={() => setHomeOpen(true)}>
-          <Logo />
-          <span className="brand-text">Lmux</span>
-        </button>
-        <LayoutBar
-          tree={view.tree}
-          maximized={maximized}
-          saved={state.savedLayouts.map((s) => ({
-            ...s,
-            tree: prune(
-              s.tree,
-              state.sessions.map((x) => x.id),
-            ),
-          }))}
-          onPreset={(n) => arrange((v) => preset(v, n))}
-          onTranspose={() => arrange((v) => ({ ...v, tree: transpose(v.tree) }))}
-          onOpenSaved={() => setModal({ type: "layouts" })}
+      <div className={`frame${sidebarHidden ? " no-sidebar" : ""}`} style={{ "--side-w": `${sideWidth}px` } as CSSProperties}>
+      <div className="side-col">
+        {/* 끌기 영역은 누른 요소 자신에만 적용된다. 안쪽이 inert인 동안은 바깥 틀이 받는다. */}
+        <div className="side-top" data-tauri-drag-region>
+          <div className="side-top-in" inert={covered} data-tauri-drag-region>
+            <SideHead open onHome={() => goScreen("home")} onToggle={() => foldSidebar(true)} />
+          </div>
+        </div>
+        <div className="side-body" inert={covered}>
+        <SpaceTabs space={space} unread={chat.unread} onSpace={goSpace} />
+        {inChat && (
+          <ChatSidebar
+            chat={chat}
+            waiting={attention.filter((a) => a.kind === "waiting")}
+            turns={turns}
+            onOpenSession={openWaiting}
+            onOpenRun={openRun}
+            onNewRoom={() => setModal({ type: "room" })}
+            onFind={() => setModal({ type: "quick" })}
+          />
+        )}
+        <div className="side-work" hidden={inChat}>
+        <WorkMenu
+          screen={screen}
+          menus={menus}
+          onNewSession={() => execRef.current({ type: "newSession" })}
+          onFind={() => setModal({ type: "quick" })}
+          onScreen={pressMenu}
         />
-        <div className="topbar-spacer" data-tauri-drag-region />
-        <button className="btn ghost top-find" aria-label="세션 · 명령 찾기" title="세션 · 명령 찾기 (Ctrl+K)" onClick={() => setModal({ type: "quick" })}>
-          <SearchIcon />
-          <span>찾기</span>
-          <kbd>Ctrl K</kbd>
-        </button>
-        <button className={`btn ghost need${needN ? "" : " zero"}`} aria-haspopup="dialog" onClick={() => setModal({ type: "need" })}>
-          확인 필요 {needN}
-        </button>
-        <UsageBar usages={shownUsages} onOpen={() => setModal({ type: "accounts" })} />
-        <button
-          className={`btn ghost icon-btn phone-btn${mobileActive ? " active" : ""}`}
-          aria-label="모바일 연결"
-          onClick={() => setModal({ type: "settings", tab: "mobile" })}
-        >
-          <PhoneIcon />
-        </button>
-        <button
-          className="btn ghost icon-btn"
-          aria-label="설정 (Ctrl+,)"
-          onClick={() => setModal({ type: "settings" })}
-        >
-          <GearIcon />
-        </button>
-      </header>
-      <WindowButtons onError={setNotice} />
-      </div>
-      {modal?.type !== "accounts" && noticeBanner && <div inert={covered}>{noticeBanner}</div>}
-      <div
-        className={`workspace${sidebarHidden ? " no-sidebar" : ""}`}
-        style={{ "--side-w": `${sideWidth}px` } as CSSProperties}
-        inert={covered}
-      >
         <Sidebar
           state={state}
           runs={runs}
@@ -862,15 +936,13 @@ export default function App() {
           selected={selected}
           visible={visible}
           workflowRuns={wfEnabled ? wfRuns : []}
-          homeActive={homeOpen}
-          onHome={() => setHomeOpen(true)}
-          seen={minimized || homeOpen ? [] : maximized ? (selected ? [selected] : []) : visible}
+          seen={minimized || pageOpen ? [] : maximized ? (selected ? [selected] : []) : visible}
           onDragStart={begin}
           dragging={drag?.session}
           places={places}
           mark={mark}
           dropNote={dropNote}
-          onSelect={(s) => openSingle(s.id)}
+          onSelect={(s) => openPicked(s.id)}
           onSelectGroup={openGroup}
           onDeleteGroup={deleteGroup}
           onRenameGroup={renameGroup}
@@ -891,19 +963,55 @@ export default function App() {
             api.setProjectWorktree(project.id, enabled).then(setState, (error) => setNotice(String(error)))
           }
         />
-        <SidebarGrip width={sideWidth} onWidth={setSideWidth} />
-        <main className={`main${homeOpen ? " home-open" : ""}`}>
-          {(homeOpen || homeDirty) && (
+        </div>
+        </div>
+      </div>
+      <SidebarGrip width={sideWidth} onWidth={setSideWidth} />
+      <div className="work-col">
+      <div className="titlebar" data-tauri-drag-region>
+      <header className="topbar" inert={covered} data-tauri-drag-region>
+        {sidebarHidden && <SideHead open={false} onHome={() => goScreen("home")} onToggle={() => foldSidebar(false)} />}
+        {!inChat && (
+          <LayoutBar
+            tree={view.tree}
+            maximized={maximized}
+            saved={state.savedLayouts.map((s) => ({
+              ...s,
+              tree: prune(
+                s.tree,
+                state.sessions.map((x) => x.id),
+              ),
+            }))}
+            onPreset={(n) => arrange((v) => preset(v, n))}
+            onTranspose={() => arrange((v) => ({ ...v, tree: transpose(v.tree) }))}
+            onOpenSaved={() => setModal({ type: "layouts" })}
+            canSplit={(dir) => canSplit(view, dir)}
+            onSplit={(dir) => execRef.current({ type: "split", dir })}
+            shortcuts={!pageOpen}
+          />
+        )}
+        <div className="topbar-spacer" data-tauri-drag-region />
+        <TopActions need={needN} changesOf={changesProject?.name} keys={!pageOpen} onNeed={() => setModal({ type: "need" })} onChanges={openChanges} />
+      </header>
+      <WindowButtons onError={setNotice} />
+      </div>
+      {modal?.type !== "accounts" && noticeBanner && <div inert={covered}>{noticeBanner}</div>}
+        <main className={`main${pageOpen ? " page-open" : ""}`} inert={covered}>
+          {(screen !== "term" || noteDirty) && (
             <HomeView
-              hidden={!homeOpen}
+              screen={screen === "term" ? "ob" : screen}
+              hidden={inChat || screen === "term"}
+              leaving={place.leaving}
+              onLeave={(discard) => setPlace((p) => ({ at: discard ? (p.leaving ?? p.at) : "ob" }))}
               focusRun={homeFocus}
-              onDirtyChange={setHomeDirty}
+              onDirtyChange={setNoteDirty}
               state={state}
               runs={runs}
               hooks={hooks}
               stalls={stalls}
               workflowRuns={wfRuns}
               workflowEnabled={wfEnabled}
+              newEnv={complete && !shellForEnv("WSL", shells) ? "Windows" : "WSL"}
               onReload={reloadRuns}
               onOpenTerminal={(run) => {
                 const id = run.key.slice(2);
@@ -913,8 +1021,34 @@ export default function App() {
               }}
             />
           )}
-          {/* 홈이 덮고 있는 동안 뒤 터미널로 초점·입력이 가지 않게 한다 */}
-          <div style={{ display: "contents" }} inert={homeOpen}>
+          {(inChat || chat.dirty) && (
+            <ChatMain
+              chat={chat}
+              hidden={!inChat}
+              projects={state.projects}
+              runs={wfRuns}
+              flowEnabled={wfEnabled}
+              onNewRoom={() => setModal({ type: "room" })}
+              onStartFlow={async (order) => {
+                const { state: next, sessionIds, groupId, unlinked } = await startFlow(order, chat.bots, shells);
+                const adopted = setState(next);
+                reloadRuns();
+                if (unlinked) setNotice(unlinked);
+                if (spaceRef.current !== "chat") {
+                  // 기다리는 동안 "작업"으로 옮겼으면 보던 화면을 바꾸지 않고 뒤에서 시작한다.
+                  for (const id of sessionIds) void start(id);
+                  if (!unlinked) setNotice((now) => [now, "대화방에서 부탁한 워크플로를 시작했어요"].filter(Boolean).join(" · "));
+                  return;
+                }
+                const group = groupId ? adopted.groups?.find((g) => g.id === groupId) : undefined;
+                if (group) openGroup(group);
+                else openSingle(sessionIds[0]);
+                setSpace("chat"); // 터미널은 뒤에서 돌고, 진행은 이 방에서 본다
+              }}
+            />
+          )}
+          {/* 다른 화면이 덮고 있는 동안 뒤 터미널로 초점·입력이 가지 않게 한다 */}
+          <div style={{ display: "contents" }} inert={pageOpen}>
           <PaneGrid
             view={view}
             maximized={maximized}
@@ -930,6 +1064,15 @@ export default function App() {
           </div>
         </main>
       </div>
+      </div>
+      <StatusBar
+        usages={shownUsages}
+        mobileActive={mobileActive}
+        inert={covered}
+        onOpenAccounts={() => setModal({ type: "accounts" })}
+        onPhone={() => setModal({ type: "settings", tab: "mobile" })}
+        onSettings={() => setModal({ type: "settings" })}
+      />
 
       {drag && (
         <div className="drag-ghost" style={{ left: drag.x + 14, top: drag.y + 14 }} aria-hidden="true">
@@ -1032,7 +1175,7 @@ export default function App() {
       {modal?.type === "delete-session" && (
         <Dialog
           title="세션 삭제"
-          description={`"${modal.session.name}" 세션의 셸을 끝내고 목록에서 지워요. 폴더의 파일은 그대로예요.`}
+          description={`"${modal.session.name}" 세션의 셸을 끝내고 목록에서 지워요. ${modal.session.worktreePath ? "작업 폴더(worktree)는 커밋하지 않은 변경이나 남은 파일이 없을 때만 함께 정리해요." : "폴더의 파일은 그대로예요."}`}
           submit="삭제"
           danger
           onClose={close}
@@ -1077,27 +1220,15 @@ export default function App() {
           onClose={close}
         />
       )}
+      {modal?.type === "room" && <NewRoom chat={chat} onClose={close} />}
       {modal?.type === "need" && (
         <NeedList
           items={attention}
           turns={turns}
-          onOpenSession={(s) => {
-            close();
-            // 이미 화면에 있으면 나눈 배치를 그대로 두고 그 칸으로만 간다.
-            const at = leaves(view.tree).indexOf(s.id);
-            if (at >= 0) {
-              setHomeOpen(false);
-              return focusPane(at);
-            }
-            const group = state.groups?.find((g) => g.members.includes(s.id));
-            if (group) openGroup(group, s.id);
-            else openSingle(s.id);
-          }}
-          onOpenRun={(run) => {
-            close();
-            setHomeOpen(true);
-            setHomeFocus((f) => ({ key: run.key, tick: (f?.tick ?? 0) + 1 }));
-          }}
+          onOpenSession={openWaiting}
+          onOpenRun={openRun}
+          asks={chat.asks}
+          onOpenRoom={openRoom}
           onClose={close}
         />
       )}
@@ -1113,7 +1244,7 @@ export default function App() {
       {modal?.type === "remove-project" && (
         <Dialog
           title="프로젝트 삭제"
-          description={`"${modal.project.name}"과 그 세션을 목록에서 지워요. 폴더의 파일은 건드리지 않아요.`}
+          description={`"${modal.project.name}"${josa(modal.project.name, "과", "와")} 그 세션을 목록에서 지워요. 폴더의 파일은 건드리지 않아요.${state.sessions.some((s) => s.projectId === modal.project.id && s.worktreePath) ? " 세션의 작업 폴더(worktree)는 커밋하지 않은 변경이나 남은 파일이 없을 때만 정리해요." : ""}`}
           submit="삭제"
           danger
           onClose={close}

@@ -1,5 +1,6 @@
 import type { WfAgent, WfNode, Workflow } from "./api";
 import { newId } from "./workflow";
+import { josa } from "./josa";
 
 export const SHARE_FORMAT = "lmux-workflow";
 export const SHARE_MAX_BYTES = 256 * 1024;
@@ -24,12 +25,11 @@ const len = (s: string) => [...s].length; // 백엔드 chars().count()와 같은
 export const SKILL_RE = /^(?!\.)[A-Za-z0-9._:-]{1,80}$/; // 백엔드 valid_skill_name과 같게(선행 . 금지)
 export const COORD_MAX = 5000;
 
-/** 양방향 제어·영폭 등 눈에 안 보이는 문자(검토 은폐용). */
-// eslint-disable-next-line no-misleading-character-class
-const HIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+/** 양방향 제어·영폭·빈칸처럼 보이는 글자 등 눈에 안 보이는 문자(검토 은폐용). 줄바꿈·탭과 그림 글자 바로 뒤의 U+FE0F는 뺀다. */
+const HIDDEN = /(?![\t\n\r]|(?<=\p{Extended_Pictographic})\uFE0F)[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 export const hasHidden = (s: string) => ((HIDDEN.lastIndex = 0), HIDDEN.test(s));
 /** 위험 문자를 `⟦U+202E⟧`로 바꿔 보이게 한다. */
-export const showHidden = (s: string) => s.replace(HIDDEN, (c) => `⟦U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}⟧`);
+export const showHidden = (s: string) => s.replace(HIDDEN, (c) => `⟦U+${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}⟧`);
 
 /** 이름이 겹치면 '이름 (2)', '이름 (3)'… 고유해질 때까지. 60자를 넘지 않게 본문을 줄인다. 가져온 것은 목록에서 "외부" 표시로 구분한다. */
 export function uniqueImportName(name: string, taken: Set<string>): string {
@@ -73,7 +73,7 @@ export function parseWorkflow(text: string): { ok: true; workflow: Workflow; gui
       const v = raw[k];
       if (v == null) return "";
       if (typeof v !== "string") { bad = `노드 ${n1}번의 ${label} 형식이 올바르지 않아요`; return undefined; }
-      if (len(v) > max) { bad = `노드 ${n1}번의 ${label}이 너무 길어요(상한 ${max}자)`; return undefined; }
+      if (len(v) > max) { bad = `노드 ${n1}번의 ${label}${josa(label, "이", "가")} 너무 길어요(상한 ${max}자)`; return undefined; }
       return v;
     };
     let bad: string | undefined;

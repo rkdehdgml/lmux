@@ -8,6 +8,7 @@ import { type RunState, runningIn } from "./model";
 import { accountChoices, defaultLabel, optionLabel } from "./sessionAccounts";
 import { combos, comboLabel, ENV_LABEL, planText, sessionPlan, shellForEnv, nodeSub } from "./workflow";
 import { type Launched, launchWorkflow } from "./workflowLaunch";
+import { josa } from "./josa";
 
 type Props = {
   state: StoredState;
@@ -76,7 +77,8 @@ export function NewSession({ state, runs, shells, onClose, onCreated, onWorkflow
     );
     return () => { alive = false; };
   }, [wf, project.name]);
-  const others = runningIn(state, runs, projectId);
+  // 작업 폴더가 따로인 세션(worktree)끼리는 같은 파일을 건드리지 않는다.
+  const others = project.worktree ? [] : runningIn(state, runs, projectId).filter((s) => !s.worktreePath);
   // 묶음 선택지: 이 프로젝트의 자리가 남은 묶음에 넣기, 또는 묶이지 않은 세션과 새 묶음 만들기.
   const groups = state.groups ?? [];
   const bundles = [
@@ -85,7 +87,7 @@ export function NewSession({ state, runs, shells, onClose, onCreated, onWorkflow
       .map((g) => ({ key: `g:${g.id}`, label: `${g.name}에 넣기 (${g.members.length + 1}분할)`, hit: { kind: "group", group: g.id } as Hit })),
     ...state.sessions
       .filter((s) => s.projectId === projectId && !groupOf(groups, s.id))
-      .map((s) => ({ key: `s:${s.id}`, label: `"${s.name}"와 새 묶음 만들기`, hit: { kind: "session", id: s.id } as Hit })),
+      .map((s) => ({ key: `s:${s.id}`, label: `"${s.name}"${josa(s.name, "과", "와")} 새 묶음 만들기`, hit: { kind: "session", id: s.id } as Hit })),
   ];
   const bundleHit = bundles.find((b) => b.key === bundle)?.hit;
   // WSL 확인이 실패할 수 있으므로 목록에 없어도 저장한 기본 셸을 다른 셸로 바꾸지 않는다.
@@ -94,7 +96,7 @@ export function NewSession({ state, runs, shells, onClose, onCreated, onWorkflow
   return (
     <Dialog
       title="새 세션"
-      description="프로젝트 폴더에서 에이전트를 바로 띄워요"
+      description="프로젝트에서 셸이나 에이전트를 새로 열어요"
       submit={wf ? "워크플로 시작" : "세션 열기"}
       onClose={onClose}
       onSubmit={async () => {
@@ -147,7 +149,8 @@ export function NewSession({ state, runs, shells, onClose, onCreated, onWorkflow
           ))}
         </select>
         <span className="hint dim">
-          프로젝트 폴더에서 바로 작업해요 · <span className="mono">{project.path}</span>
+          {project.worktree ? "이 세션만의 작업 폴더(worktree)를 새로 만들어 작업해요 · 원본 " : "프로젝트 폴더에서 바로 작업해요 · "}
+          <span className="mono">{project.path}</span>
         </span>
       </div>
       {workflowEnabled && workflows.length > 0 && (
@@ -169,6 +172,7 @@ export function NewSession({ state, runs, shells, onClose, onCreated, onWorkflow
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="비워 두면 번호로 이름을 붙여요"
+          autoComplete="off"
           data-autofocus
         />
       </div>
@@ -183,7 +187,7 @@ export function NewSession({ state, runs, shells, onClose, onCreated, onWorkflow
             <b>{planText(wfCombos.length)}</b>
             {wfCombos.map((c, i) => <span key={i}><br />· [{i + 1}] {comboLabel(c)}</span>)}
             <br />에이전트 단계마다 세션 1개예요. 사용자 확인 단계는 세션이 필요 없어요.
-            {plan === "blocked" && <><br />홈 &gt; 워크플로에서 에이전트 단계를 8개 이하로 줄여야 시작할 수 있어요.</>}
+            {plan === "blocked" && <><br />왼쪽 워크플로 화면에서 에이전트 단계를 8개 이하로 줄여야 시작할 수 있어요.</>}
           </p>
           {lessonCount > 0 && (
             <label className="wf-ck">

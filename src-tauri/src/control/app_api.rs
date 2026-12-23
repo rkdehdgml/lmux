@@ -1,7 +1,8 @@
 //! 제어 API의 실제 규칙: 어떤 세션이 대상인지, 언제 지시를 보낼 수 있는지.
 //! 앱 상태에는 `Host`로만 접근해서 가짜 호스트로 규칙을 시험한다.
 
-use super::api::{ApiError, ControlApi, SessionInfo, SpawnResult, WaitResult};
+use super::api::{ApiError, ControlApi, Sent, SessionInfo, SpawnResult, WaitResult};
+use super::delegate::HandedOff;
 use super::patterns::BUSY_MS;
 use super::screen::{render, render_history};
 use super::send::{payload, sanitize};
@@ -216,7 +217,7 @@ impl<H: Host> Control<H> {
         match running.as_slice() {
             [] => Err(ApiError::new(
                 404,
-                format!("실행 중인 {target} 세션이 없어요. `lmuxctl spawn {target}`으로 띄울 수 있어요"),
+                format!("실행 중인 {target} 세션이 없어요. `lmuxctl spawn {target}` 명령으로 띄울 수 있어요"),
             )),
             [one] => Ok((*one).clone()),
             many => {
@@ -321,6 +322,14 @@ impl<H: Host> Control<H> {
             Some(s) if s.run == act.run => self.state_of(row, &s),
             _ => AgentState::Unknown,
         }
+    }
+
+    /// 지금 일하는 중인가(승인 대기·알 수 없음·끝난 세션은 아니다).
+    fn is_working(&self, row: &SessionRow) -> bool {
+        self.host.activity(&row.id).filter(|a| !a.exited).is_some_and(|act| {
+            let state = self.send_state(row, &act);
+            self.refine_for_message(row, Some(act.run), state) == AgentState::Working
+        })
     }
 
     fn state_of(&self, row: &SessionRow, snap: &Snapshot) -> AgentState {
@@ -596,21 +605,30 @@ impl<H: Host> ControlApi for Control<H> {
         self.deliver(caller, id, text, wait, None, true).map(|_| ())
     }
 
-    fn send_unlogged(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<(), ApiError> {
+    fn send_unlogged(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<Sent, ApiError> {
         // handoff(호출 세션이 있는 비기록 전송): 워크플로 구성원은 같은 Run 구성원에게만 넘길 수 있다.
         // 대상은 한 번만 정하고, 처음 본 워크플로 범위를 기다린 뒤 첫 쓰기 직전에 다시 확인한다.
         if caller.is_none() {
-            return self.deliver(caller, id, text, wait, None, false).map(|_| ());
+            return self.deliver(caller, id, text, wait, None, false).map(|_| Sent::Now);
         }
         let target = self.resolve(id, caller)?;
         let (scope, mark) = self.wf_check_handoff(caller, &target.id)?;
         let mut text = sanitize(text).map_err(|m| ApiError::new(400, m))?;
+        let same_run = mark.is_some();
         if let Some(mark) = mark {
             // 표시를 붙인 최종 본문으로 길이 한도를 다시 본다.
             text = sanitize(&crate::workflow::handoff_body(&mark, &text)).map_err(|m| ApiError::new(400, m))?;
         }
+        // 앞 단계 세션은 넘긴 일이 끝나기를 기다리는 동안 "작업 중"이다. 거절하면 되돌림을 받을 수 없으므로 맡겨 두고 바로 돌아간다.
+        if same_run && wait.is_none() && caller != Some(target.id.as_str()) && self.is_working(&target) {
+            return self.queue_handoff(&target.id, &text, HandedOff { from: caller.unwrap_or_default().to_string(), scope }).map(|()| Sent::Later).map_err(|m| ApiError::new(409, m));
+        }
         let gate = || self.wf_recheck_handoff(caller, &target.id, &scope);
-        self.deliver_to(caller, &target, &text, wait, None, false, &gate).map(|_| ())
+        self.deliver_to(caller, &target, &text, wait, None, false, &gate).map(|_| Sent::Now)
+    }
+
+    fn take_handoffs(&self, caller: Option<&str>) -> Vec<String> {
+        caller.map(|c| self.take_queued_handoffs(c)).unwrap_or_default()
     }
 
     fn send_notify(&self, caller: Option<&str>, id: &str, text: &str, wait: Option<u64>) -> Result<Option<String>, ApiError> {
@@ -1294,6 +1312,15 @@ mod tests {
         .unwrap();
     }
 
+    /// 같은 키로 다시 시작한 진행(시작 시각이 다르다).
+    fn restart_run(dir: &std::path::Path, key: &str, started_at: u64) {
+        crate::wf_store::with_runs(dir, |runs| {
+            runs.iter_mut().filter(|r| r.key == key).for_each(|r| r.started_at = started_at);
+            Ok(())
+        })
+        .unwrap();
+    }
+
     /// 보내지 못하고 입력창에 남은 이전 인계문을 새 인계문으로 착각해 제출하지 않는다.
     #[test]
     fn a_leftover_handoff_in_the_codex_input_is_refused_before_writing() {
@@ -1319,7 +1346,71 @@ mod tests {
         assert!(host.writes().is_empty());
     }
 
-    type Handoff = (FakeHost, Control<FakeHost>, Result<(), ApiError>);
+    /// 앞 단계(s1)는 넘긴 일이 끝나기를 기다리느라 작업 중이다. 뒤 단계(s2)가 되돌리면 맡겨 두고, s1이 꺼내 가거나 쉬게 되면 전달된다.
+    #[test]
+    fn a_handoff_to_a_busy_member_is_kept_until_it_can_take_it() {
+        let d = tempfile::tempdir().unwrap();
+        save_run(d.path(), "g:g1", ["s1", "s2"], 10);
+        let host = FakeHost::with(&[("s1", Fake::codex(WORKING_SCREEN)), ("s2", Fake::codex(IDLE_SCREEN)), ("s3", Fake::codex(IDLE_SCREEN))]);
+        host.0.lock().unwrap().data_dir = Some(d.path().to_path_buf());
+        let c = control(&host);
+        assert_eq!(c.send_unlogged(Some("s2"), "s1", "1단계를 다시 해 주세요", None).unwrap(), Sent::Later);
+        assert!(host.writes().is_empty(), "일하는 중에는 쓰지 않는다");
+        assert_eq!(c.queue_list("s1").items.len(), 1);
+
+        c.queue_add("s1", "사람이 넣은 지시").unwrap();
+        let got = c.take_handoffs(Some("s1"));
+        assert_eq!(got.len(), 1);
+        assert!(got[0].contains("[워크플로 2단계 → 1단계 인계] 1단계를 다시"), "{got:?}");
+        assert_eq!(c.queue_list("s1").items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["사람이 넣은 지시"]);
+        assert!(c.take_handoffs(Some("s1")).is_empty() && c.take_handoffs(None).is_empty());
+
+        // 같은 것을 다시 보내면 한 번만 맡긴다
+        for _ in 0..2 {
+            assert_eq!(c.send_unlogged(Some("s2"), "s1", "또", None).unwrap(), Sent::Later);
+        }
+        assert_eq!(c.queue_list("s1").items.len(), 2);
+        // 그사이 워크플로를 다시 시작하면 지난 진행의 되돌림은 버린다
+        restart_run(d.path(), "g:g1", 20);
+        assert!(c.take_handoffs(Some("s1")).is_empty());
+        assert_eq!(c.queue_list("s1").items.len(), 1, "사람이 넣은 것만 남는다");
+        // 워크플로 밖에서 보낸 것은 지금처럼 거절한다
+        assert_eq!(c.send_unlogged(Some("s3"), "s1", "부탁", None).unwrap_err().status, 409);
+    }
+
+    /// 맡긴 뒤 워크플로가 바뀌면 쉬게 되어도 보내지 않는다.
+    #[test]
+    fn a_kept_handoff_of_a_replaced_run_is_dropped_instead_of_sent() {
+        let d = tempfile::tempdir().unwrap();
+        save_run(d.path(), "g:g1", ["s1", "s2"], 10);
+        let host = FakeHost::with(&[("s1", Fake::codex(WORKING_SCREEN)), ("s2", Fake::codex(IDLE_SCREEN))]);
+        host.0.lock().unwrap().data_dir = Some(d.path().to_path_buf());
+        let c = control(&host);
+        c.send_unlogged(Some("s2"), "s1", "다시 해 주세요", None).unwrap();
+        restart_run(d.path(), "g:g1", 20);
+        host.0.lock().unwrap().sessions.get_mut("s1").unwrap().screen = IDLE_SCREEN.into();
+        c.tick();
+        assert!(host.writes().is_empty() && c.queue_list("s1").items.is_empty());
+    }
+
+    /// 꺼내 가지 않으면(기다리던 명령이 끊긴 경우) 쉬게 된 뒤 대기열이 전달한다.
+    #[test]
+    fn a_kept_handoff_is_delivered_when_the_member_becomes_idle() {
+        let d = tempfile::tempdir().unwrap();
+        save_run(d.path(), "g:g1", ["s1", "s2"], 10);
+        let host = FakeHost::with(&[("s1", Fake::codex(WORKING_SCREEN)), ("s2", Fake::codex(IDLE_SCREEN))]);
+        host.0.lock().unwrap().data_dir = Some(d.path().to_path_buf());
+        let c = control(&host);
+        c.send_unlogged(Some("s2"), "s1", "다시 해 주세요", None).unwrap();
+        c.tick();
+        assert!(host.writes().is_empty());
+        host.0.lock().unwrap().sessions.get_mut("s1").unwrap().screen = IDLE_SCREEN.into();
+        c.tick();
+        assert!(host.writes().iter().any(|(id, t)| id == "s1" && String::from_utf8_lossy(t).contains("다시 해 주세요")));
+        assert!(c.take_handoffs(Some("s1")).is_empty(), "보낸 것은 다시 받지 않는다");
+    }
+
+    type Handoff = (FakeHost, Control<FakeHost>, Result<Sent, ApiError>);
 
     /// s1이 바쁜 s2에게 `--wait`로 넘긴다. 두 번째 상태 확인 때 `change`를 적용하고 s2가 쉬게 만든다.
     fn handoff_after_waiting(in_run: bool, change: impl FnOnce(&std::path::Path) + Send + 'static) -> Handoff {
@@ -1419,7 +1510,7 @@ mod tests {
     fn a_gated_send_refused_by_the_gate_writes_and_records_nothing() {
         let host = FakeHost::with(&[("s2", Fake::codex(IDLE_SCREEN))]);
         let c = control(&host);
-        let result = c.send_gated("s2", "지시", &|| Err(ApiError::new(409, "바뀜")));
+        let result = c.send_gated("s2", "지시", &|| Err(ApiError::new(409, "바뀜"))).map(|()| Sent::Now);
         assert_refused_before_writing((host, c, result), 409);
     }
 

@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod hold;
+pub use hold::{Released, release_hold};
+
 pub const MAX_NODES: usize = 30;
 pub const MAX_NAME: usize = 60;
 pub const MAX_TITLE: usize = 40;
@@ -10,6 +13,9 @@ pub const MAX_PROMPT_CHARS: usize = 2000;
 /// 시작 지시문 길이 상한(`workspace::MAX_PROMPT`와 같다).
 pub const MAX_BRIEF: usize = 4000;
 pub const MAX_SESSIONS: usize = 8;
+
+/// 최대 회차에 걸려 멈춘 동안 사용자 확인을 적으려 할 때의 거절 문구.
+const HELD: &str = "최대 회차에 걸려 멈춘 상태예요. 사용자가 Lmux 홈에서 한 번 더 반복할지 넘어갈지 골라야 해요";
 
 /// 이전 버전에서 시작한 Run(세션 수가 지금 매핑과 다름)에 대한 거절 문구.
 pub const OLD_RUN: &str = "이전 버전에서 시작한 워크플로예요. 새로 시작하세요";
@@ -83,6 +89,9 @@ pub struct Run {
     pub node_state: BTreeMap<String, String>,
     pub round: u32,
     pub hold: bool,
+    /// 멈출 때 되돌아가려던 단계(노드 id). 멈춘 동안에만 있다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_step: Option<String>,
     pub last_report_at: u64,
     pub started_at: u64,
     pub lessons_on: bool,
@@ -328,6 +337,7 @@ pub fn new_run(
         node_state: start_states(wf),
         round: 1,
         hold: false,
+        hold_step: None,
         last_report_at: now,
         started_at: now,
         lessons_on,
@@ -462,11 +472,16 @@ pub fn apply_step(run: &mut Run, no: usize, done: bool, now: u64) -> Result<Step
         max_rounds,
         hold: run.hold,
     };
+    // 멈춘 진행은 사람이 홈에서 푼다. 에이전트가 사용자 확인을 대신 적어 풀지 못하게 한다.
+    if run.hold && done && is_user(&node) {
+        return Err(HELD.into());
+    }
     let was_done = run.node_state.get(&node.id).is_some_and(|s| s == "done");
     let loop_in = run.workflow.edges.iter().any(|e| e.is_loop && e.to == node.id);
     if !done && was_done && loop_in {
         if run.round >= max_rounds {
             run.hold = true;
+            run.hold_step = Some(node.id.clone());
             outcome.rejected = true;
             outcome.hold = true;
             return Ok(outcome);
@@ -476,9 +491,6 @@ pub fn apply_step(run: &mut Run, no: usize, done: bool, now: u64) -> Result<Step
         }
         run.round += 1;
         outcome.rewound = true;
-    }
-    if done && is_user(&node) {
-        run.hold = false;
     }
     let state = if done {
         "done"
@@ -628,7 +640,7 @@ pub fn confirm_step(run: &mut Run, no: usize, round: u32, now: u64) -> Result<St
         return Err("사용자 확인 단계만 여기서 완료할 수 있어요".into());
     }
     if run.hold {
-        return Err("최대 회차에 걸려 멈춘 상태예요. 먼저 상태를 확인해 주세요".into());
+        return Err(HELD.into());
     }
     if run.node_state.get(&node.id).is_some_and(|s| s == "done") {
         return Err("이미 확인이 끝난 단계예요".into());
@@ -671,27 +683,26 @@ pub fn next_step(run: &Run) -> Option<NextStep> {
     if run.hold {
         return None;
     }
+    (0..run.workflow.nodes.len()).find_map(|i| open_step(run, i))
+}
+
+/// `i`번째(0부터) 단계가 지금 할 수 있는 단계인지: 끝나지 않았고, 이미 시작했거나 선행이 모두 끝났다.
+fn open_step(run: &Run, i: usize) -> Option<NextStep> {
     let wf = &run.workflow;
-    let combo_of = |n: &Node| session_of(wf, n);
-    for (i, n) in wf.nodes.iter().enumerate() {
-        let st = run.node_state.get(&n.id).map(String::as_str);
-        if st == Some("done") {
-            continue;
-        }
-        let missing = missing_preds(run, &n.id);
-        if !(matches!(st, Some("run") | Some("ask")) || missing.is_empty()) {
-            continue;
-        }
-        let mut prev: Vec<usize> = fwd_preds(wf, &n.id)
-            .filter_map(|p| idx(wf, p))
-            .filter_map(|j| combo_of(&wf.nodes[j]))
-            .map(|c| c + 1)
-            .collect();
-        prev.sort_unstable();
-        prev.dedup();
-        return Some(NextStep { no: i + 1, combo: combo_of(n), prev, missing, has_pred: fwd_preds(wf, &n.id).next().is_some() });
+    let n = wf.nodes.get(i)?;
+    let st = run.node_state.get(&n.id).map(String::as_str);
+    let missing = missing_preds(run, &n.id);
+    if st == Some("done") || (st.is_none() && !missing.is_empty()) {
+        return None;
     }
-    None
+    let mut prev: Vec<usize> = fwd_preds(wf, &n.id)
+        .filter_map(|p| idx(wf, p))
+        .filter_map(|j| session_of(wf, &wf.nodes[j]))
+        .map(|c| c + 1)
+        .collect();
+    prev.sort_unstable();
+    prev.dedup();
+    Some(NextStep { no: i + 1, combo: session_of(wf, n), prev, missing, has_pred: fwd_preds(wf, &n.id).next().is_some() })
 }
 
 /// cmd용: Codex 시작 인수로 넘어가는 규칙문은 cmd 이스케이프에서 `%`가 전각으로 바뀌므로 `%`를 쓰지 않고 문장으로 안내한다(TS `CMD_CLI`와 같다).
@@ -727,10 +738,9 @@ pub fn plan_send(run: &Run, no: usize, round: u32, live: &[String], shell_of: im
     if !run_matches(run) {
         return Err(OLD_RUN.into());
     }
-    let ns = next_step(run).ok_or("지금 보낼 단계가 없어요. 화면을 새로 고쳐 주세요")?;
-    if ns.no != no {
-        return Err(format!("진행 상태가 바뀌었어요(지금은 {}단계). 화면을 새로 고쳐 주세요", ns.no));
-    }
+    let first = next_step(run).ok_or("지금 보낼 단계가 없어요. 화면을 새로 고쳐 주세요")?;
+    // 갈라진 가지가 함께 열려 있으면 앞 번호가 아니어도 보낼 수 있다(되돌아간 단계가 뒤 번호일 때).
+    let ns = no.checked_sub(1).and_then(|i| open_step(run, i)).ok_or_else(|| format!("진행 상태가 바뀌었어요(지금은 {}단계). 화면을 새로 고쳐 주세요", first.no))?;
     let k = ns.combo.ok_or("사용자 확인 단계는 보낼 수 없어요")?;
     if !ns.missing.is_empty() {
         return Err(format!("먼저 끝나야 할 단계 {}이(가) 아직이에요", join_nos(&ns.missing)));
@@ -811,6 +821,31 @@ pub fn handoff_body(mark: &str, text: &str) -> String {
     format!("{mark} {text}{sep}{HANDOFF_NOTE}")
 }
 
+/// 할 단계가 없는 세션이 되돌림을 받았을 때 어디서부터 다시 시작하는지(맡은 단계가 끝나 있을 때만).
+/// 이 안내가 없으면 "할 단계가 없어요"만 보고 되돌려 받은 일을 하지 않는다.
+fn rewind_hint(run: &Run, mine: impl Fn(&Node) -> bool) -> String {
+    let wf = &run.workflow;
+    let mut out = String::new();
+    for e in wf.edges.iter().filter(|e| e.is_loop) {
+        let (Some(from), Some(to)) = (idx(wf, &e.from), idx(wf, &e.to)) else { continue };
+        let node = &wf.nodes[to];
+        // 되돌리는 쪽도 이 세션이면 그 단계의 안내에 이미 적힌다.
+        if mine(node) && !mine(&wf.nodes[from]) && run.node_state.get(&node.id).is_some_and(|s| s == "done") {
+            let title = if node.title.is_empty() { "(이름 없음)" } else { node.title.as_str() };
+            out.push_str(&format!(
+                "\n{}번에서 문제가 나와 되돌려 받았다면 {}. {}부터 다시 하세요: 먼저 `step {}`을 실행하고 `context`로 지시를 확인하세요(최대 {}회차, 지금 {}회차)",
+                from + 1,
+                to + 1,
+                title,
+                to + 1,
+                wf.max_rounds,
+                run.round
+            ));
+        }
+    }
+    out
+}
+
 /// `lmuxctl context` 본문: 호출 세션(`me`)이 맡은 현재 단계의 지시만 짧게 보여 준다.
 /// 현재 단계 = 앞에서부터 처음 보는, 이 세션 조합이 맡았고 끝나지 않았으며 이미 시작했거나 선행이 모두 끝난 단계.
 /// 되돌림으로 상태가 지워진 단계는 선행이 끝나 있으면 다시 현재 단계가 된다(`apply_step`과 같은 상태를 쓴다).
@@ -847,6 +882,7 @@ pub fn context_text(run: &Run, me: &str) -> String {
     let Some((i, n)) = current else {
         let all_done = wf.nodes.iter().all(|n| state(n) == Some("done"));
         out.push_str(if all_done { "모든 단계가 끝났어요." } else { "지금 이 세션이 할 단계가 없어요(선행 단계 대기)" });
+        out.push_str(&rewind_hint(run, |n| combo_of(n) == Some(k)));
         return out;
     };
     out.push_str(&format!("지금 할 단계: {}. {} ({})\n", i + 1, title(n), agent_label(n)));
@@ -923,7 +959,7 @@ pub fn context_text(run: &Run, me: &str) -> String {
 mod tests {
     use super::*;
 
-    fn node(id: &str, agent: &str) -> Node {
+    pub(super) fn node(id: &str, agent: &str) -> Node {
         Node {
             id: id.into(),
             title: format!("t{id}"),
@@ -938,20 +974,20 @@ mod tests {
             y: 0.0,
         }
     }
-    fn e(a: &str, b: &str, l: bool) -> Edge {
+    pub(super) fn e(a: &str, b: &str, l: bool) -> Edge {
         Edge { from: a.into(), to: b.into(), is_loop: l }
     }
-    fn wf(nodes: Vec<Node>, edges: Vec<Edge>) -> Workflow {
+    pub(super) fn wf(nodes: Vec<Node>, edges: Vec<Edge>) -> Workflow {
         Workflow { id: "w1".into(), name: "시험".into(), env: "WSL".into(), max_rounds: 3, nodes, edges, imported: false }
     }
     /// 1 -> 2 -> 3(user) , 3 -> 2 되돌림
-    fn chain() -> Workflow {
+    pub(super) fn chain() -> Workflow {
         wf(
             vec![node("a", "claude"), node("b", "codex"), node("c", "user")],
             vec![e("a", "b", false), e("b", "c", false), e("c", "b", true)],
         )
     }
-    fn run_of(w: &Workflow) -> Run {
+    pub(super) fn run_of(w: &Workflow) -> Run {
         new_run("g:g1", w, "p1", vec!["s1".into(), "s2".into()], true, 100).unwrap()
     }
 
@@ -1263,13 +1299,15 @@ mod tests {
         assert_eq!(r.node_state["b"], "run");
         assert!(o.missing.is_empty());
         apply_step(&mut r, 2, true, 220).unwrap();
-        // 사용자 노드는 시작이 ask, 완료가 done + hold 해제
+        // 사용자 노드는 시작이 ask, 완료가 done. 멈춘 동안에는 에이전트가 확인을 적어 풀 수 없다.
         r.hold = true;
         apply_step(&mut r, 3, false, 230).unwrap();
         assert_eq!(r.node_state["c"], "ask");
-        assert!(r.hold, "시작만으로는 hold가 풀리지 않는다");
+        assert_eq!(apply_step(&mut r, 3, true, 235).unwrap_err(), HELD);
+        assert!(r.hold && r.node_state["c"] == "ask");
+        r.hold = false;
         let o = apply_step(&mut r, 3, true, 240).unwrap();
-        assert!(!r.hold && o.complete);
+        assert!(o.complete);
         assert!(o.message().ends_with("워크플로 완료"));
     }
 
@@ -1339,9 +1377,8 @@ mod tests {
         assert!(r.hold);
         assert_eq!(r.node_state, before.node_state, "상태 변경 없음");
         assert_eq!((r.round, r.last_report_at), (before.round, before.last_report_at));
-        // 사용자가 3번을 다시 완료하면 hold가 풀린다
-        apply_step(&mut r, 3, true, 120).unwrap();
-        assert!(!r.hold);
+        assert_eq!(apply_step(&mut r, 3, true, 120).unwrap_err(), HELD);
+        assert!(r.hold, "에이전트는 풀 수 없다");
     }
 
     #[test]
@@ -1425,7 +1462,8 @@ mod tests {
         assert!(context_text(&r, "s2").contains("지금 할 단계: 2."));
         apply_step(&mut r, 2, true, 3).unwrap();
         apply_step(&mut r, 3, true, 4).unwrap();
-        assert!(context_text(&r, "s2").ends_with("모든 단계가 끝났어요."));
+        let all = context_text(&r, "s2");
+        assert!(all.contains("모든 단계가 끝났어요.") && all.contains("먼저 `step 2`"), "마지막 단계가 끝난 뒤에도 되돌릴 수 있다: {all}");
         // 되돌림이면 지워진 단계가 다시 현재 단계가 된다
         apply_step(&mut r, 2, false, 5).unwrap();
         assert_eq!(r.round, 2);
@@ -1452,6 +1490,16 @@ mod tests {
         r.hold = true;
         let round = r.round;
         assert!(confirm_step(&mut r, 3, round, 9).unwrap_err().contains("멈춘"));
+    }
+
+    #[test]
+    fn a_later_step_that_is_open_beside_an_earlier_one_can_be_sent() {
+        let w = wf(vec![node("s", "claude"), node("x", "claude"), node("y", "claude")], vec![e("s", "x", false), e("s", "y", false)]);
+        let ids = ["1", "2", "3"].map(String::from).to_vec();
+        let mut r = new_run("g:1", &w, "p", ids.clone(), false, 0).unwrap();
+        apply_step(&mut r, 1, true, 1).unwrap();
+        apply_step(&mut r, 2, false, 2).unwrap();
+        assert_eq!(plan_send(&r, 3, 1, &ids, |_| Some("cmd".into())).unwrap().0, "3");
     }
 
     #[test]
@@ -1516,6 +1564,20 @@ mod tests {
         assert_eq!(handoff_mark(&r, "s1", "s9"), None);
         r.sessions.pop(); // 옛 Run
         assert_eq!(handoff_mark(&r, "s1", "s1"), None);
+    }
+
+    #[test]
+    fn context_tells_a_finished_step_how_to_take_back_a_rewind() {
+        // 3번(사용자 확인)에서 2번으로 되돌린다
+        let mut r = run_of(&chain());
+        apply_step(&mut r, 1, true, 1).unwrap();
+        apply_step(&mut r, 2, true, 2).unwrap();
+        let c2 = context_text(&r, "s2");
+        assert!(c2.contains("지금 이 세션이 할 단계가 없어요"), "{c2}");
+        assert!(c2.contains("3번에서 문제가 나와 되돌려 받았다면 2. tb부터 다시 하세요: 먼저 `step 2`") && c2.contains("지금 1회차"), "{c2}");
+        assert!(!context_text(&r, "s1").contains("되돌려 받았다면"), "되돌림 대상이 아닌 세션에는 없다");
+        apply_step(&mut r, 2, false, 3).unwrap();
+        assert!(context_text(&r, "s2").contains("지금 할 단계: 2. tb"));
     }
 
     #[test]

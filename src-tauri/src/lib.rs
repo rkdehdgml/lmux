@@ -3,7 +3,9 @@ mod agent_options;
 mod acct_switch;
 mod agent;
 mod changes;
+mod chat;
 mod claude_switch;
+mod claude_version;
 mod codex_resume;
 mod codex_switch;
 mod context;
@@ -30,6 +32,7 @@ mod usage;
 mod vault;
 mod wf_cmd;
 mod wf_store;
+mod window_drag;
 mod windows;
 mod workflow;
 mod workspace;
@@ -467,22 +470,20 @@ fn start_session(
 
     // 훅 설정 파일을 만들고 토큰을 HookServer에 등록한다. 셸 세션에서도 손으로 claude를 켤 수 있어 모든 세션에 만든다.
     {
+        let shell = lock(&workspace)?.store.state().sessions.iter().find(|s| s.id == id).map(|s| s.shell.clone()).unwrap_or_default();
+        let interrupt = claude_version::knows_interrupt(&shell); // 잠금 밖: WSL은 느릴 수 있다
+        let is_wsl = shell.starts_with("wsl:");
         let mut ws = lock(&workspace)?;
-        let is_wsl = ws
-            .store
-            .state()
-            .sessions
-            .iter()
-            .any(|s| s.id == id && s.shell.starts_with("wsl:"));
         // 데이터 잠금을 가진 인스턴스만 훅 파일을 만들거나 덮어쓴다.
         if ws.store.owns_lock()
-            && let Ok((_, token)) = ws.write_hook_settings(&id, hook_server.port(), is_wsl)
+            && let Ok((_, token)) = ws.write_hook_settings(&id, hook_server.port(), is_wsl, interrupt)
         {
             hook_server.register(&id, &token);
         }
     }
     // 폴더 확인은 응답 없는 네트워크 경로에서 오래 걸릴 수 있어 잠금 밖에서 한다.
     drop_unsaved_codex_id(&workspace, &id);
+    drop_lost_claude_id(app, &workspace, &id);
     let launch = lock(&workspace)?.launch(&id)?;
     hook_states.started.lock().unwrap().remove(&id);
     // 로그인 이메일은 잠금 밖에서 읽는다(WSL 경로는 느릴 수 있다).
@@ -753,6 +754,34 @@ fn drop_unsaved_codex_id(workspace: &Shared<'_>, id: &str) {
         if ws.store.state().sessions.iter().any(|s| s.id == id && s.agent_session.as_deref() == Some(conversation.as_str())) {
             let _ = ws.store.clear_agent_session(id);
         }
+    }
+}
+
+/// 저장된 Claude 대화 ID에 기록 파일이 없으면 지운다: Claude는 오래된 기록을 스스로 지우고(기본 30일),
+/// 그러면 `claude --resume <ID>`가 "No conversation found"로 끝나 셸만 남는다. 지우면 새 대화로 시작한다.
+/// WSL은 세션을 열 때마다 네트워크 경로를 훑게 되어 보지 않는다.
+fn drop_lost_claude_id(app: &AppHandle, workspace: &Shared<'_>, id: &str) {
+    let Some((shell, account, conversation)) = lock(workspace).ok().and_then(|ws| {
+        let s = ws.store.state().sessions.iter().find(|s| s.id == id && s.agent == agent::Agent::Claude)?;
+        Some((s.shell.clone(), s.account.clone(), s.agent_session.clone()?))
+    }) else {
+        return;
+    };
+    // 설정 폴더를 따로 정해 쓰는 PC에서는 기록이 다른 곳에 있을 수 있어 판단하지 않는다.
+    if shell.starts_with("wsl:") || std::env::var_os("CLAUDE_CONFIG_DIR").is_some() {
+        return;
+    }
+    // 고정 계정 세션의 기록은 기본 폴더와 프로필 가운데 어느 쪽에든 있을 수 있다(열기 직전에 옮긴다). 한 곳이라도 알 수 없으면 그대로 둔다.
+    let mut dirs = vec![session_profile::config_dir_of(app, &shell, None)];
+    if let Some(account) = &account {
+        dirs.push(session_profile::profile_dir(app, &rates::key_for_shell(&shell), account));
+    }
+    let lost = dirs.iter().all(|d| d.as_ref().is_ok_and(|d| !acct_switch::transcript_exists(d, &conversation)));
+    if lost
+        && let Ok(mut ws) = lock(workspace)
+        && ws.store.owns_lock()
+    {
+        let _ = ws.store.forget_agent_session(id, &conversation);
     }
 }
 
@@ -1505,8 +1534,9 @@ struct ChangeSummaryPayload {
     revision: Option<String>,
     branch: Option<String>,
     files: Vec<ChangedFilePayload>,
-    add_count: usize,
-    del_count: usize,
+    /// 줄 수를 세지 못하면 비운다. 목록과 커밋은 그대로 쓸 수 있어야 한다.
+    add_count: Option<usize>,
+    del_count: Option<usize>,
 }
 
 /// 블로킹 `svn`·`git` 실행을 비동기 런타임 작업 스레드가 아니라 전용 블로킹 스레드에서 돌린다
@@ -1527,13 +1557,14 @@ async fn get_changes(
 ) -> Result<ChangeSummaryPayload, String> {
     let kind = {
         let ws = lock(&workspace)?;
-        ws.store
-            .state()
-            .projects
-            .iter()
-            .find(|p| p.path == project_path)
-            .map(|p| p.kind)
-            .unwrap_or(Kind::Folder)
+        let state = ws.store.state();
+        // worktree 폴더는 프로젝트 목록에 없고 세션에만 적혀 있다.
+        let is_worktree = || state.sessions.iter().any(|s| s.worktree_path.as_deref() == Some(project_path.as_str()));
+        match state.projects.iter().find(|p| p.path == project_path) {
+            Some(p) => p.kind,
+            None if is_worktree() => Kind::Git,
+            None => Kind::Folder,
+        }
     };
 
     let (entries_svn, entries_git, branch, revision) = match kind {
@@ -1553,20 +1584,26 @@ async fn get_changes(
     };
 
     let mut files = vec![];
-    let mut add_count = 0usize;
-    let mut del_count = 0usize;
+    let (mut add_count, mut del_count) = (Some(0), Some(0));
 
     if let Some(svn) = entries_svn {
+        let pp = project_path.clone();
+        let (svn, counts) = blocking!(async move {
+            let counts = changes::svn_line_counts(&pp, &svn).await;
+            Ok::<_, anyhow::Error>((svn, counts))
+        })
+        .map_err(|e| e.to_string())?;
+        (add_count, del_count) = match counts {
+            Ok((add, del)) => (Some(add), Some(del)),
+            Err(e) => {
+                eprintln!("변경 줄 수 계산 실패: {e}");
+                (None, None)
+            }
+        };
         for e in &svn {
             let full_path = format!("{}/{}", project_path, e.rel_path);
             let session_ids = file_tracker.sessions_for_file(&full_path);
             let is_conflict = session_ids.len() > 1;
-            if e.status == 'A' {
-                add_count += 1;
-            }
-            if e.status == 'D' {
-                del_count += 1;
-            }
             files.push(ChangedFilePayload {
                 rel_path: e.rel_path.clone(),
                 status: e.status.to_string(),
@@ -1577,16 +1614,23 @@ async fn get_changes(
     }
 
     if let Some(git) = entries_git {
+        let pp = project_path.clone();
+        let (git, counts) = blocking!(async move {
+            let counts = changes::git_line_counts(&pp, &git).await;
+            Ok::<_, anyhow::Error>((git, counts))
+        })
+        .map_err(|e| e.to_string())?;
+        (add_count, del_count) = match counts {
+            Ok((add, del)) => (Some(add), Some(del)),
+            Err(e) => {
+                eprintln!("변경 줄 수 계산 실패: {e}");
+                (None, None)
+            }
+        };
         for e in &git {
             let full_path = format!("{}/{}", project_path, e.rel_path);
             let session_ids = file_tracker.sessions_for_file(&full_path);
             let is_conflict = session_ids.len() > 1;
-            if e.status == 'A' {
-                add_count += 1;
-            }
-            if e.status == 'D' {
-                del_count += 1;
-            }
             files.push(ChangedFilePayload {
                 rel_path: e.rel_path.clone(),
                 status: e.status.to_string(),
@@ -1607,7 +1651,7 @@ async fn get_changes(
 }
 
 fn get_git_branch(project_path: &str) -> Option<String> {
-    std::process::Command::new("git")
+    changes::command("git")
         .args(["-C", project_path, "branch", "--show-current"])
         .output()
         .ok()
@@ -2010,6 +2054,8 @@ pub fn run() {
                 }
             }
 
+            app.manage(chat::cmd::build(app.handle(), &dir, owns_data));
+
             // 설정한 주기마다 "usage-tick" 이벤트 발송 (프론트가 account_list를 호출해 갱신).
             // 1초씩 자며 설정을 다시 읽어, 주기를 바꾸면 바로 반영한다.
             let tick_app = app.handle().clone();
@@ -2089,6 +2135,7 @@ pub fn run() {
             wf_cmd::run_remove,
             wf_cmd::run_brief,
             wf_cmd::run_confirm,
+            wf_cmd::run_release,
             wf_cmd::vault_get,
             wf_cmd::vault_set_root,
             wf_cmd::vault_list,
@@ -2099,6 +2146,22 @@ pub fn run() {
             wf_cmd::lessons_active,
             wf_cmd::lesson_approve,
             wf_cmd::lesson_revoke,
+            chat::cmd::chat_state,
+            chat::cmd::chat_agents,
+            chat::cmd::chat_messages,
+            chat::cmd::chat_bot_save,
+            chat::cmd::chat_bot_delete,
+            chat::cmd::chat_room_save,
+            chat::cmd::chat_direct,
+            chat::cmd::chat_room_delete,
+            chat::cmd::chat_read,
+            chat::cmd::chat_send,
+            chat::cmd::chat_stop,
+            chat::cmd::chat_continue,
+            chat::cmd::chat_retry,
+            chat::cmd::chat_answer,
+            chat::cmd::chat_flow_started,
+            chat::cmd::chat_confirm,
             app_state,
             shells_list,
             project_detect,
@@ -2154,6 +2217,7 @@ pub fn run() {
             get_settings,
             save_settings,
             prevent_sleep,
+            window_drag::window_drag,
             update_last_running,
             get_last_running,
             mobile_start,
@@ -2192,6 +2256,9 @@ pub fn run() {
                 // 낡은 접속 파일이 남아 CLI가 죽은 서버로 접속하지 않게 한다.
                 if let Some(dir) = app.try_state::<control::DataDir>() {
                     control::discovery::remove(&dir.0);
+                }
+                if let Some(hub) = app.try_state::<Arc<chat::Hub>>() {
+                    hub.close();
                 }
                 app.state::<Sessions>().kill_all();
                 if let Ok(mut ws) = app.state::<Mutex<Workspace>>().lock() {

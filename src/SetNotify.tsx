@@ -112,7 +112,7 @@ export default function SetNotify({ settings, onChange }: Props) {
                   />
                   분 동안 출력이 없을 때
                   <div style={{ fontSize: 12, color: "var(--dim)", marginTop: 4 }}>
-                    멈춘 것 같은 세션을 사이드바 "확인 필요"에 모아요. 0분이면 끔.
+                    멈춘 것 같은 세션을 위쪽 "확인" 목록에 모아요. 0분이면 끔.
                   </div>
                 </td>
                 <td style={{ padding: "12px 10px", textAlign: "center" }}>
@@ -141,7 +141,7 @@ export default function SetNotify({ settings, onChange }: Props) {
         <div className="settings-card">
           <div className="settings-item" style={{ opacity: 0.5 }}>
             <span style={{ flex: 1, fontSize: 13, color: "var(--dim)" }}>
-              폰 알림 설정은 Stage 8(모바일 연동) 단계에서 추가돼요.
+              폰 알림은 아직 고를 수 없어요. 다음 버전에서 추가할 예정이에요.
             </span>
           </div>
         </div>

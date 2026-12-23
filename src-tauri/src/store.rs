@@ -773,7 +773,7 @@ impl Store {
                     return Err("묶음 번호가 겹쳐요".into());
                 }
                 if !(2..=MAX_GROUP).contains(&g.members.len()) {
-                    return Err("최대 8개까지 세션을 묶을 수 있고 8개까지 분할이 가능합니다.".into());
+                    return Err("세션은 한 묶음에 최대 8개까지 넣을 수 있어요".into());
                 }
                 for m in &g.members {
                     let session = state.sessions.iter().find(|s| &s.id == m).ok_or("없는 세션이 묶음에 있어요")?;
@@ -2014,8 +2014,9 @@ mod tests {
     fn rejects_layouts_the_screen_cannot_show() {
         let temp = Temp::new("layout-reject");
         let (mut store, _) = Store::open(&temp.0);
-        let nine = (0..8).fold(pane("s0"), |tree, _| split(0.5, tree, pane("s")));
-        assert!(store.set_layout(nine.clone()).is_err());
+        // 칸 수는 화면 크기로만 막는다(D153). 여기서는 읽지 못할 만큼 깊은 배치만 거른다.
+        let absurd = (0..65).fold(pane("s0"), |tree, _| split(0.5, tree, pane("s")));
+        assert!(store.set_layout(absurd.clone()).is_err());
         for ratio in [0.1, 0.9, f64::NAN] {
             assert!(
                 store
@@ -2024,7 +2025,7 @@ mod tests {
                 "{ratio}"
             );
         }
-        assert!(store.save_layout("a", nine).is_err());
+        assert!(store.save_layout("a", absurd).is_err());
         assert!(store.save_layout("  ", pane("a")).is_err());
         assert!(store.save_layout(&"가".repeat(41), pane("a")).is_err());
         for n in 0..20 {

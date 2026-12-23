@@ -65,27 +65,23 @@ function FileLine({
 }) {
   const bg = selected ? "var(--control)" : file.isConflict ? "color-mix(in srgb, var(--waiting) 18%, var(--surface))" : "transparent";
   return (
-    <label
-      className="changes-file-row"
-      style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", fontSize: 13, borderRadius: 8, background: bg, cursor: "pointer" }}
-      onClick={onSelect}
-    >
+    // label로 감싸지 않는다: 내용을 보려고 이름을 누를 때 커밋 선택까지 바뀐다.
+    <div className="changes-file-row" style={{ background: bg }}>
       <input
         type="checkbox"
         checked={checked}
         style={{ accentColor: "var(--accent)" }}
-        onChange={e => { e.stopPropagation(); onCheck(e.target.checked); }}
-        onClick={e => e.stopPropagation()}
+        onChange={e => onCheck(e.target.checked)}
         aria-label={`${file.relPath} 커밋에 포함`}
       />
-      <span className="mono" style={{ color: STATUS_COLOR[file.status] ?? "var(--muted)", fontSize: 11 }}>
-        {STATUS_LABEL[file.status] ?? file.status}
-      </span>
-      <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-        {file.relPath}
-      </span>
-      <SessionBadge sessionIds={file.sessionIds} sessions={sessions} />
-    </label>
+      <button type="button" className="changes-file-open" aria-pressed={selected} title={file.relPath} onClick={onSelect}>
+        <span className="mono" style={{ color: STATUS_COLOR[file.status] ?? "var(--muted)", fontSize: 11 }}>
+          {STATUS_LABEL[file.status] ?? file.status}
+        </span>
+        <span className="changes-file-name">{file.relPath}</span>
+        <SessionBadge sessionIds={file.sessionIds} sessions={sessions} />
+      </button>
+    </div>
   );
 }
 
@@ -98,10 +94,11 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
   const [error, setError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [diff, setDiff] = useState<string>("");
+  const [diffError, setDiffError] = useState<string | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [checkedFiles, setCheckedFiles] = useState<Set<string>>(new Set());
   const [commitMsg, setCommitMsg] = useState("");
-  const [filter, setFilter] = useState<SessionFilter>("all");
+  const [picked, setFilter] = useState<SessionFilter>("all");
   const [worktrees, setWorktrees] = useState<GitWorktreeInfo[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const toastRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -127,6 +124,15 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
     setToast(msg);
     if (toastRef.current) clearTimeout(toastRef.current);
     toastRef.current = setTimeout(() => setToast(null), 3000);
+  }, []);
+
+  /** 보던 파일을 닫는다. 읽는 중이던 비교의 늦은 응답도 버린다. */
+  const clearDiff = useCallback(() => {
+    diffSeq.current += 1;
+    setSelectedFile(null);
+    setDiff("");
+    setDiffError(null);
+    setDiffLoading(false);
   }, []);
 
   const load = useCallback(async () => {
@@ -159,11 +165,12 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
     const current = () => seq === diffSeq.current && rootRef.current === project.path;
     setSelectedFile(relPath);
     setDiffLoading(true);
+    setDiffError(null);
     try {
       const d = await api.getDiff(project.path, relPath, project.kind === "git");
       if (current()) setDiff(d);
-    } catch {
-      if (current()) setDiff("");
+    } catch (e) {
+      if (current()) { setDiff(""); setDiffError(String(e)); }
     } finally {
       if (current()) setDiffLoading(false);
     }
@@ -177,10 +184,23 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
     });
   }, []);
 
+  // 고른 세션의 파일이 모두 사라지면 그 단추도 없어지므로 전체로 돌아간다.
+  const filter: SessionFilter = summary?.files.some(f => f.sessionIds.includes(picked)) ? picked : "all";
+  const visibleFiles = useMemo(
+    () => summary?.files.filter(f => filter === "all" || f.sessionIds.includes(filter)) ?? [],
+    [summary, filter],
+  );
+  // 걸러서 보이지 않는 파일은 체크돼 있어도 커밋·되돌리기에 넣지 않는다.
+  const targetFiles = useMemo(
+    () => visibleFiles.map(f => f.relPath).filter(p => checkedFiles.has(p)),
+    [visibleFiles, checkedFiles],
+  );
+  const checkedCount = targetFiles.length;
+
   const handleCommit = useCallback(async () => {
     if (busyRef.current || loading || !summary) return;
     if (!commitMsg.trim()) { showToast("커밋 메시지를 입력해 주세요."); return; }
-    const files = [...checkedFiles];
+    const files = targetFiles;
     if (files.length === 0) { showToast("커밋할 파일을 선택해 주세요."); return; }
     busyRef.current = true;
     setBusy(true);
@@ -199,6 +219,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
       }
       showToast("커밋 완료!");
       setCommitMsg("");
+      clearDiff(); // 방금 커밋한 내용이 아직 바뀐 것처럼 남지 않게 한다
       load();
     } catch (e) {
       showToast(String(e));
@@ -206,11 +227,11 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
       busyRef.current = false;
       setBusy(false);
     }
-  }, [project, checkedFiles, commitMsg, loading, summary, load, showToast]);
+  }, [project, targetFiles, commitMsg, loading, summary, load, showToast, clearDiff]);
 
   const handleRevert = useCallback(async () => {
     if (busyRef.current || project.kind !== "svn") return;
-    const files = [...checkedFiles];
+    const files = targetFiles;
     if (files.length === 0) { showToast("되돌릴 파일을 선택해 주세요."); return; }
     busyRef.current = true;
     setBusy(true);
@@ -223,6 +244,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
         return;
       }
       showToast("되돌리기 완료!");
+      clearDiff();
       load();
     } catch (e) {
       showToast(String(e));
@@ -230,7 +252,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
       busyRef.current = false;
       setBusy(false);
     }
-  }, [project, checkedFiles, load, showToast]);
+  }, [project, targetFiles, load, showToast, clearDiff]);
 
   const handleUpdate = useCallback(async () => {
     try {
@@ -260,12 +282,6 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
     }
   };
   useEsc(() => void close());
-
-  const visibleFiles = summary?.files.filter(f =>
-    filter === "all" || f.sessionIds.includes(filter)
-  ) ?? [];
-
-  const checkedCount = [...checkedFiles].filter(p => visibleFiles.some(f => f.relPath === p)).length;
 
   const revisionLine = summary
     ? summary.kind === "svn"
@@ -302,9 +318,7 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
                     // 이전 폴더의 목록·선택·diff를 비워, 새 목록이 오기 전에 잘못 커밋하지 않게 한다.
                     setSummary(null);
                     setCheckedFiles(new Set());
-                    setSelectedFile(null);
-                    setDiff("");
-                    diffSeq.current += 1;
+                    clearDiff();
                     setRoot(e.target.value);
                   }}
                 >
@@ -322,8 +336,8 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
             {!loading && summary && (
               <div className="muted" style={{ fontSize: "12.5px", marginTop: 3 }}>
                 {revisionLine} · 파일 {summary.files.length}개&nbsp;
-                <span className="mono" style={{ color: "var(--done)" }}>+{summary.addCount}</span>&nbsp;
-                <span className="mono" style={{ color: "var(--error)" }}>−{summary.delCount}</span>
+                {summary.addCount !== null && <span className="mono" style={{ color: "var(--done)" }}>+{summary.addCount}</span>}&nbsp;
+                {summary.delCount !== null && <span className="mono" style={{ color: "var(--error)" }}>−{summary.delCount}</span>}
               </div>
             )}
           </div>
@@ -397,10 +411,12 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
             )}
             {diffLoading ? (
               <div role="status" style={{ padding: "24px 18px", color: "var(--muted)", fontSize: 13 }}>불러오는 중…</div>
+            ) : diffError ? (
+              <div role="alert" style={{ padding: "24px 18px", color: "var(--error)", fontSize: 13, whiteSpace: "pre-wrap" }}>{diffError}</div>
             ) : diff ? (
               <pre className="changes-diff-code">{diff}</pre>
             ) : (
-              <div className="dim" style={{ padding: "24px 18px", fontSize: 13 }}>파일을 클릭하면 diff가 표시돼요.</div>
+              <div className="dim" style={{ padding: "24px 18px", fontSize: 13 }}>{selectedFile ? "마지막 커밋과 비교해 달라진 내용이 없어요." : "파일을 클릭하면 diff가 표시돼요."}</div>
             )}
           </div>
         </div>

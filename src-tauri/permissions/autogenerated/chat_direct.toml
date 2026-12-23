@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-direct"
+description = "Enables the chat_direct command without any pre-configured scope."
+commands.allow = ["chat_direct"]
+
+[[permission]]
+identifier = "deny-chat-direct"
+description = "Denies the chat_direct command without any pre-configured scope."
+commands.deny = ["chat_direct"]

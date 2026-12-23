@@ -1,10 +1,49 @@
-/* 위쪽 틀(D147, docs/mockups/Redesign-B.html): 상단 한 줄 40px + 패널 머리글 30px. styles.css 뒤에 읽는다. */
-.topbar { height: 40px; gap: 6px; padding: 0 10px; border-bottom: 0; white-space: nowrap; container: topbar / inline-size }
-.titlebar { flex: none; display: flex; height: 40px }
-/* 컨테이너라서 내용으로 폭을 정하지 못한다. 남는 폭을 모두 준다. */
+/* 바깥 틀(D153·D154, docs/mockups/Main-v6.html·Chat-v6.html): 왼쪽은 위에서 아래까지 사이드바, 오른쪽은 상단 줄 46px과 본문, 맨 아래 상태 줄 34px. styles.css 뒤에 읽는다. */
+.frame { flex: 1; min-height: 0; display: flex }
+.work-col { flex: 1; min-width: 0; display: flex; flex-direction: column }
+.titlebar { flex: none; display: flex; height: 46px }
+.topbar { height: 46px; gap: 6px; padding: 0 6px 0 0; border-bottom: 0; white-space: nowrap }
 .titlebar > .topbar { flex: 1 1 0; min-width: 0 }
+.frame.no-sidebar .topbar { padding-left: 14px }
+
+/* 왼쪽 */
+.side-col { flex: none; width: var(--side-w, 268px); min-height: 0; display: flex; flex-direction: column; padding: 0 0 8px 10px }
+.frame.no-sidebar > .side-col, .frame.no-sidebar > .side-grip { display: none }
+.side-top { flex: none; height: 46px }
+.side-top-in { height: 100%; display: flex; align-items: center; justify-content: space-between }
+.side-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px }
+.side-work { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px }
+.side-work[hidden] { display: none }
+.space-tabs { flex: none; display: flex; padding: 3px; border-radius: 10px; background: var(--control) }
+.space-tabs button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 7px; height: 30px; border: 0; border-radius: 7px; background: none; color: var(--muted); font: inherit; font-size: 14px; font-weight: 500; white-space: nowrap; cursor: pointer }
+.space-tabs button:hover { color: var(--text) }
+.space-tabs [aria-selected="true"] { background: var(--page); color: var(--text); box-shadow: 0 1px 3px #0003 }
+.count-badge { flex: none; min-width: 18px; padding: 0 6px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11.5px; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums }
+.count-badge.need { background: var(--waiting); color: var(--page) }
+.side-menu { flex: none; display: flex; flex-direction: column; padding-bottom: 8px; border-bottom: 1px solid var(--line) }
+.side-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 0 9px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px; font-weight: 500; text-align: left; cursor: pointer }
+.side-row:hover { background: var(--control) }
+.side-row[aria-pressed="true"], .side-row[aria-current="true"] { background: var(--selected) }
+.side-row:disabled { color: var(--dim); cursor: default; background: none }
+.side-row .icon { width: 18px; height: 18px; color: var(--muted); stroke-width: 1.7 }
+.side-row-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.side-row kbd { font: 12px var(--mono); color: var(--dim) }
+.space-tabs button:focus-visible, .side-row:focus-visible, .tool:focus-visible { outline: 2px solid var(--working); outline-offset: -2px }
+/* 낮은 창에서는 메뉴 줄을 줄여 목록이 보이게 한다 */
+@media (max-height: 620px) { .side-row { min-height: 28px } }
+
+/* 상단 줄 오른쪽·상태 줄 오른쪽의 단추 */
+.top-actions { flex: none; display: flex; gap: 8px }
+.tool { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer }
+.tool:hover { background: var(--control); color: var(--text) }
+.tool:disabled { color: var(--dim); opacity: .55; cursor: default; background: none }
+.tool .icon { width: 17px; height: 17px }
+.tool.live .icon { color: var(--done) }
+.work-col { container: work / inline-size }
+@container work (max-width: 620px) { .top-actions .tool-text, .topbar .layout-name { display: none } }
+
 .win-buttons { flex: none; display: flex }
-.win-buttons button { width: 44px; border: 0; padding: 0; background: none; color: var(--muted); display: grid; place-items: center }
+.win-buttons button { width: 42px; border: 0; padding: 0; background: none; color: var(--muted); display: grid; place-items: center }
 .win-buttons button:hover { background: var(--control); color: var(--text) }
 .win-buttons button:active { background: var(--raised) }
 .win-buttons button:focus-visible { outline: 2px solid var(--working); outline-offset: -2px }
@@ -12,70 +51,95 @@
 .win-buttons .win-close:active { background: #a32417; color: #fff }
 .win-glyph { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1 }
 /* 전체를 덮는 창은 상단 줄 아래에서 시작한다(창 단추를 가리지 않는다). */
-.settings-overlay, .accounts-overlay, .changes-overlay { top: 40px }
-.settings-panel { max-height: calc(100vh - 100px) }
+.settings-overlay, .accounts-overlay, .changes-overlay { top: 46px }
+/* 높이를 고정한다: 탭을 바꾸거나 저장 줄이 나타날 때 창이 움직이면 방금 누른 자리가 어긋난다. */
+.settings-panel { height: min(720px, calc(100vh - 106px)); max-height: none }
 /* 낮은 창에서 넘치면 위쪽부터 보인다(가운데 맞춤이면 머리글이 스크롤로도 닿지 않는 곳으로 간다). */
 .changes-overlay { align-items: safe center }
 
-.topbar .btn { height: 28px; padding: 0 8px; font-size: 12px; flex: none }
+.topbar .btn { height: 28px; padding: 0 8px; font-size: 13px; flex: none }
 .topbar .icon-btn { padding: 0 6px }
-.topbar .brand { border: 0; background: none; color: var(--text); font: inherit; font-weight: 700; font-size: 14px; gap: 7px; padding: 0 7px 0 4px; height: 30px; border-radius: 8px; cursor: pointer; flex: none }
-.topbar .brand:hover, .topbar .brand[aria-pressed="true"] { background: var(--control) }
-.topbar .logo { width: 22px; height: 22px; border-radius: 6px }
+.brand { border: 0; background: none; color: var(--text); font: inherit; font-weight: 700; font-size: 15px; gap: 9px; padding: 0 8px 0 4px; height: 32px; border-radius: 8px; cursor: pointer; flex: none; white-space: nowrap }
+.brand:hover { background: var(--control) }
+.brand:focus-visible { outline: 2px solid var(--working); outline-offset: -2px }
+.side-top .side-toggle { height: 30px; padding: 0 7px; margin-right: 2px }
 .topbar-spacer { min-width: 0; align-self: stretch }
 .topbar .layout-bar { flex-wrap: nowrap; gap: 4px; min-width: 0; flex: 0 1 auto }
 .topbar .layout-presets { background: none; padding: 0; gap: 1px }
 .topbar .layout-bar .btn, .topbar .layout-bar .layout-presets .btn { padding: 0 7px }
 .topbar .btn.pressed { background: var(--control); color: var(--text) }
 .topbar .layout-name { overflow: hidden; text-overflow: ellipsis; min-width: 0 }
-.top-find { background: var(--control) !important; color: var(--muted) }
-.top-find kbd { font: 11px "JetBrains Mono", monospace; color: var(--dim); margin-left: 4px }
-.top-find .icon { width: 14px; height: 14px }
-.topbar .need { background: var(--warn-bg); color: var(--warn-text); font-weight: 600 }
-.topbar .need:hover { box-shadow: inset 0 0 0 1px currentColor }
-.topbar .need.zero { background: none; color: var(--dim); font-weight: 400 }
-.use { display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; min-width: 0; flex: 0 1 auto; overflow: hidden }
+.topbar .layout-save-text { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom }
+.side-toggle { color: var(--muted) }
+.side-toggle .icon { width: 18px; height: 18px }
+.side-toggle .fill { fill: currentColor; stroke: none }
+
+/* ＋: 패널 추가 */
+.add-pane { position: relative; flex: none }
+.add-plus { font-size: 14px; line-height: 1 }
+.add-caret { font-size: 10px; color: var(--dim); margin-left: 2px }
+.add-menu { position: absolute; z-index: 60; top: calc(100% + 6px); left: 0; width: 290px; padding: 6px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); box-shadow: 0 12px 30px var(--shadow) }
+.add-menu button { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; border-radius: 7px; padding: 9px 10px; background: none; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer }
+.add-menu button:hover, .add-menu button:focus-visible { background: var(--control); outline: none }
+.add-menu button[aria-disabled="true"] { color: var(--dim); cursor: default }
+.add-menu .icon { width: 18px; height: 18px }
+.add-menu em { display: block; font-style: normal; font-size: 11.5px; color: var(--waiting) }
+.add-menu kbd { margin-left: auto; font: 11.5px var(--mono); color: var(--dim) }
+
+/* 아래 상태 줄 */
+.status-bar { flex: none; height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 6px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); white-space: nowrap; container: status / inline-size }
+.status-gap { flex: 1 }
+.status-bar .tool { height: 28px; padding: 0 9px; font-size: 12px }
+.use { display: flex; align-items: center; gap: 10px; height: 24px; padding: 0 8px; border: 0; border-radius: 7px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; min-width: 0; flex: 0 1 auto; overflow: hidden }
 .use:hover { background: var(--control) }
-.use:focus-visible, .topbar .brand:focus-visible { outline: 2px solid var(--working); outline-offset: -2px }
+.use:focus-visible { outline: 2px solid var(--working); outline-offset: -2px }
 .use b { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums }
 .use-env, .use-acc { display: inline-flex; align-items: center; gap: 7px; flex: none }
-.use-env + .use-env { border-left: 1px solid var(--control); padding-left: 10px }
+.use-env { gap: 12px }
+.use-win { display: inline-flex; align-items: center; gap: 5px }
+.use-bar { width: 48px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden }
+.use-bar > i { display: block; height: 100%; border-radius: 3px; background: var(--working) }
+.use-bar > i.high { background: var(--waiting) }
+.use-env + .use-env { border-left: 1px solid var(--line); padding-left: 10px }
 .use-tag { font-size: 11px; background: var(--control); border-radius: 5px; padding: 1px 6px }
 .use:hover .use-tag { background: var(--bg) }
 .use-min { display: none }
-@container topbar (max-width: 1280px) { .topbar .layout-name { display: none } }
-@container topbar (max-width: 1100px) {
-  .top-find span, .top-find kbd, .layout-save-text { display: none }
-}
-@container topbar (max-width: 1000px) {
-  .use-acc, .brand-text { display: none }
-  .use-min { display: inline }
+/* 좁으면 막대부터 숨기고 숫자는 남긴다. 계정이 많으면(.many) 더 일찍 줄인다. */
+@container status (max-width: 1280px) { .use.many .use-bar { display: none } }
+@container status (max-width: 1000px) {
+  .use-bar, .use.many .use-acc { display: none }
+  .use.many .use-min { display: inline }
 }
 
-.workspace { gap: 0; padding: 0 8px 8px }
-.main { gap: 0 }
-.sidebar { flex-basis: var(--side-w, 280px); padding: 8px; gap: 8px }
+.main { gap: 0; min-height: 0; padding: 0 8px 8px 0 }
+.sidebar { flex: 1 1 0; background: none; border-radius: 0; padding: 4px 0 0; gap: 8px }
+.sidebar .side-chips { gap: 4px }
 .side-grip { flex: none; width: 8px; cursor: col-resize; border-radius: 4px; touch-action: none }
 .side-grip:hover, .side-grip:focus-visible, .side-grip:active { background: linear-gradient(var(--working), var(--working)) center / 2px 100% no-repeat; outline: none }
-.workspace.no-sidebar > .side-grip { display: none }
 
-.panel { position: relative; border: 1px solid var(--line); border-radius: 10px }
-.grid.split .pane.focused::after { border-radius: 10px }
-.panel .ph { flex: none; height: 30px; gap: 4px; padding: 0 4px 0 10px; white-space: nowrap }
-.panel .ph .btn { height: 24px; padding: 0 7px; font-size: 12px }
+.panel { position: relative; border: 1px solid var(--line); border-radius: 9px; background: var(--terminal) }
+.pane > .empty { position: relative; border: 1px solid var(--line); border-radius: 9px; background: var(--page) }
+.grid.split .pane.focused::after { border-radius: 9px; box-shadow: inset 0 0 0 1px var(--focus-line) }
+.panel .ph { flex: none; height: 36px; gap: 4px; padding: 0 5px 0 12px; white-space: nowrap; background: var(--pane-head) }
+.panel .ph .btn { height: 26px; padding: 0 7px; font-size: 12px }
 .panel .ph .icon-btn { padding: 0 5px }
 .panel .ph-title { min-width: 0; gap: 7px }
 .panel .ph-title .name { border: 0; background: none; color: inherit; font: inherit; font-size: 13px; font-weight: 600; padding: 1px 4px; border-radius: 6px; cursor: pointer; flex: 0 1 auto; text-align: left }
 .panel .ph-title .name:hover, .panel .ph-title .name[aria-expanded="true"] { background: var(--control) }
 .panel .ph-title .state { font-size: 12px }
 .panel .ph-title > :not(.name) { flex: none }
-.ph-info { position: absolute; z-index: 5; top: 32px; left: 8px; width: min(340px, calc(100% - 16px)); padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); box-shadow: 0 10px 30px var(--shadow); max-height: calc(100% - 40px); overflow: auto }
+.ph-info { position: absolute; z-index: 5; top: 38px; left: 8px; width: min(340px, calc(100% - 16px)); padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); box-shadow: 0 10px 30px var(--shadow); max-height: calc(100% - 40px); overflow: auto }
 .ph-info dl { display: grid; grid-template-columns: 64px 1fr; gap: 4px 8px; margin: 0; font-size: 12px }
 .ph-info dt { color: var(--dim) }
 .ph-info dd { margin: 0; overflow-wrap: anywhere }
 .panel .approve-row { flex-wrap: wrap }
+/* 패널 닫기는 세션 삭제(휴지통)와 헷갈리지 않게 떨어뜨린다. */
+.panel .ph .pane-x { margin-left: 10px }
+.empty .pane-x { position: absolute; top: 4px; right: 4px }
+.leave-ask { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px }
+.leave-ask span { flex: 1 1 260px }
 
-.need-list { width: min(380px, calc(100vw - 24px)); margin: 44px 12px auto auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: 0 14px 40px var(--shadow) }
+.need-list { width: min(380px, calc(100vw - 24px)); margin: 48px 12px auto auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: 0 14px 40px var(--shadow) } /* 자리는 NeedList가 "확인" 단추에 맞춘다 */
 .need-list::backdrop { background: #00000040 }
 .need-body { padding: 8px; max-height: 70vh; overflow-y: auto }
 .need-body h2 { font-size: 13px; font-weight: 600; margin: 4px 8px 6px }
@@ -89,4 +153,14 @@
 .panel .ph { container: ph / inline-size }
 .panel .ph-title .name { min-width: 48px }
 @container ph (max-width: 400px) { .ph .tmux-badge, .ph .ctx-ring-num { display: none } }
-.home-view { font-size: 13px }
+@container ph (max-width: 300px) { .ph .ph-title .state, .ph .ctx-ring { display: none } }
+/* 아주 좁은 칸은 이름과 ✕만 남긴다. 다음 지시·삭제는 칸을 넓히거나 사이드바에서 한다. */
+@container ph (max-width: 230px) { .panel .ph .btn:not(.pane-x):not(.primary) { display: none } }
+.home-view { inset: 0 8px 8px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--page); font-size: 13px }
+/* 터미널 칸의 바탕은 밝은 테마에서도 어두우므로, 글이 있는 줄은 머리글과 같은 바탕을 쓴다. */
+.panel .queue-row { background: var(--pane-head) }
+
+/* 창 틀에 가까운 글자는 고르지 못하게 한다(창 가장자리를 빗나가게 끌면 파랗게 칠해졌다). 터미널·대화·오류 글은 그대로 고를 수 있다. */
+button, .topbar, .sidebar, .side-top, .status-bar { user-select: none }
+/* 사이드바 안에 그려지는 창과 끌어 놓기 안내의 글은 고를 수 있게 둔다. */
+.sidebar dialog, .sidebar .drop-note { user-select: text }

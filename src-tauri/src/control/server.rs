@@ -1,6 +1,6 @@
 //! 제어 서버. 127.0.0.1 전용이고 모든 요청에 Bearer 토큰이 필요하다.
 
-use super::api::{ApiError, ControlApi};
+use super::api::{ApiError, ControlApi, Sent};
 use serde::Deserialize;
 use std::io::{self, Read};
 use std::sync::Arc;
@@ -240,9 +240,10 @@ fn route(request: &mut Request, guard: &Guard, api: &dyn ControlApi) -> (u16, St
                     Err(e) => error(e),
                 };
             }
-            let sent = if body.nolog { api.send_unlogged(caller, id, &body.text, wait) } else { api.send(caller, id, &body.text, wait) };
+            let sent = if body.nolog { api.send_unlogged(caller, id, &body.text, wait) } else { api.send(caller, id, &body.text, wait).map(|()| Sent::Now) };
             match sent {
-                Ok(()) => json(200, serde_json::json!({"ok": true})),
+                Ok(Sent::Now) => json(200, serde_json::json!({"ok": true})),
+                Ok(Sent::Later) => json(200, serde_json::json!({"ok": true, "queued": true})),
                 Err(e) => error(e),
             }
         }
@@ -273,6 +274,7 @@ fn route(request: &mut Request, guard: &Guard, api: &dyn ControlApi) -> (u16, St
                 Err(e) => error(e),
             }
         }
+        (Method::Post, ["v1", "workflow", "inbox"]) => json(200, serde_json::json!({"texts": api.take_handoffs(caller)})),
         (Method::Get, ["v1", "workflow", "guide"] | ["workflow", "guide"]) => match api.workflow_guide(caller) {
             Ok(text) => json(200, serde_json::json!({"text": text})),
             Err(e) => error(e),
@@ -347,9 +349,9 @@ mod tests {
             }
             Ok(())
         }
-        fn send_unlogged(&self, _caller: Option<&str>, id: &str, text: &str, _wait: Option<u64>) -> Result<(), ApiError> {
+        fn send_unlogged(&self, _caller: Option<&str>, id: &str, text: &str, _wait: Option<u64>) -> Result<Sent, ApiError> {
             self.calls.lock().unwrap().push(format!("unlogged {id} text={text}"));
-            Ok(())
+            Ok(if text == "바쁨" { Sent::Later } else { Sent::Now })
         }
         fn wait(&self, _caller: Option<&str>, id: &str, idle: u64, timeout: u64) -> Result<WaitResult, ApiError> {
             self.calls.lock().unwrap().push(format!("wait {id} idle={idle} timeout={timeout}"));
@@ -398,6 +400,11 @@ mod tests {
         assert_eq!(s, 200);
         let calls = fake.calls.lock().unwrap().clone();
         assert_eq!(calls, vec!["unlogged codex text=hi".to_string()], "{calls:?}");
+        let (s, body) = http(p, "POST", "/v1/sessions/codex/send", Some(&bearer()), &hdr, r#"{"text":"바쁨","nolog":true}"#.as_bytes());
+        assert!(s == 200 && body.contains(r#""queued":true"#), "맡겨 둔 것을 알린다: {body}");
+        let (s, body) = http(p, "POST", "/v1/workflow/inbox", Some(&bearer()), &hdr, b"");
+        assert!(s == 200 && body.contains(r#""texts":[]"#), "{s} {body}");
+        assert_eq!(http(p, "POST", "/v1/workflow/inbox", None, &hdr, b"").0, 404, "토큰이 없으면 꺼낼 수 없다");
     }
 
     #[test]

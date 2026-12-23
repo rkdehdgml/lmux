@@ -1,5 +1,5 @@
 import { api, type Created, type SessionGroup, type StoredState, type Workflow } from "./api";
-import { agentNodes, type Combo, combos, validate, comboLabel, MAX_SESSIONS } from "./workflow";
+import { agentNodes, type Combo, combos, firstComboIndex, validate, comboLabel, MAX_SESSIONS } from "./workflow";
 
 /** cmd용: Codex 시작 인수로 넘어가는 규칙문은 cmd 이스케이프에서 `%`가 전각으로 바뀌므로 `%`를 쓰지 않고 문장으로 안내한다. Rust `cli_call`과 같다. */
 export const CMD_CLI = "<LMUX_CLI 경로>";
@@ -40,6 +40,10 @@ type Opts = {
   name: string;
   shell: string;
   lessonsOn: boolean;
+  /** 대화방에서 시작할 때: 단계 id → 담당 봇(`workflow`는 이미 그 봇의 설정으로 바꾼 것). */
+  owners?: Record<string, string>;
+  /** 첫 단계를 맡은 세션에 첫 지시로 넣을 글. */
+  request?: string;
 };
 
 /** 조합마다 세션을 만들고(2개 이상이면 묶음으로 묶고) `run_start`까지 한다. 중간에 실패하면 만든 세션을 지운다. */
@@ -50,18 +54,19 @@ export async function launchWorkflow(o: Opts): Promise<Launched> {
   if (list.length === 0) throw new Error("Claude 또는 Codex 노드가 하나 이상 필요해요");
   if (list.length > MAX_SESSIONS) throw new Error(`에이전트 단계가 ${list.length}개예요. ${MAX_SESSIONS}개까지만 시작할 수 있어요`);
   const titles = agentNodes(o.workflow).map((n) => n.title.trim());
+  const first = firstComboIndex(o.workflow);
   const made: string[] = [];
   let state: StoredState | undefined;
   try {
     for (const [ci, c] of list.entries()) {
-      // 첫 사용자 메시지는 넣지 않는다(빈 세션). 규칙은 시스템 지침으로, 단계 지시는 `lmuxctl context`로 읽는다.
+      // 대화방에서 넘긴 요청이 없으면 첫 메시지를 넣지 않는다(빈 세션). 규칙은 시스템 지침으로, 단계 지시는 `lmuxctl context`로 읽는다.
       const created: Created = await api.createSession({
         projectId: o.projectId,
         name: cut(list.length === 1 ? o.name : `[${ci + 1}] ${cut(titles[ci] || o.name, 30)} · ${comboLabel(c)}`, 60),
         shell: o.shell,
         agent: c.agent,
         customCommand: "",
-        prompt: "",
+        prompt: ci === first ? (o.request ?? "") : "",
         rules: workflowRules(o.workflow, o.lessonsOn, ci, o.shell),
         ...(c.model ? { model: c.model } : {}),
         ...(c.agent === "codex" && c.readonly ? { readonly: true } : {}),
@@ -78,7 +83,7 @@ export async function launchWorkflow(o: Opts): Promise<Launched> {
       const current = (await api.appState()).state;
       state = await api.setGroups([...(current.groups ?? []), group]);
     }
-    await api.runStart(groupId ? `g:${groupId}` : `s:${made[0]}`, o.workflow.id, o.projectId, made, o.lessonsOn);
+    await api.runStart(groupId ? `g:${groupId}` : `s:${made[0]}`, o.workflow.id, o.projectId, made, o.lessonsOn, ...(o.owners ? [o.owners] : []));
     return { state: state!, sessionIds: made, groupId };
   } catch (e) {
     const left: string[] = [];

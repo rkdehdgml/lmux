@@ -1,8 +1,9 @@
 import type { SessionGroup, SessionRecord } from "./api";
+import { josa } from "./josa";
 
-/** 한 묶음의 최대 세션 수. 화면 분할 최대 수(`MAX_PANES`)와 같다. */
+/** 한 묶음의 최대 세션 수. 화면을 나누는 수에는 한도가 없다(크기로만 막는다). */
 export const MAX_GROUP = 8;
-export const FULL_MESSAGE = "최대 8개까지 세션을 묶을 수 있고 8개까지 분할이 가능합니다.";
+export const FULL_MESSAGE = "세션은 한 묶음에 최대 8개까지 넣을 수 있어요";
 export const CROSS_MESSAGE = "다른 프로젝트의 세션과는 묶을 수 없어요";
 
 /** 끌어서 놓은 자리. 사이드바의 요소가 가리키는 대상이다. */
@@ -112,7 +113,7 @@ export function describeDrop(groups: SessionGroup[], sessions: SessionRecord[], 
   if (!out) return null;
   if ("error" in out) return out.error;
   const nameOf = (id: string) => sessions.find((s) => s.id === id)?.name ?? id;
-  if (hit.kind === "session") return `"${nameOf(hit.id)}"와 새 묶음 만들기`;
+  if (hit.kind === "session") return `"${nameOf(hit.id)}"${josa(nameOf(hit.id), "과", "와")} 새 묶음 만들기`;
   if (hit.kind === "free") return "묶음에서 빼기";
   const g = out.groups.find((x) => x.members.includes(dragged));
   const before = groups.find((x) => x.members.includes(dragged));

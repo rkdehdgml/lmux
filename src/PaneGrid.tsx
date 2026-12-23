@@ -11,7 +11,9 @@ import { holdFit, releaseFit } from "./fitGate";
 import { landFocus } from "./focus";
 import {
   type Divider,
+  GAP,
   geometry,
+  insets,
   leaves,
   MAX_RATIO,
   MIN_PANE,
@@ -24,7 +26,6 @@ import {
 } from "./layout";
 import type { DragState } from "./useSessionDrag";
 
-const GAP = 10;
 const KEY_STEP = 0.02;
 const DROP_TEXT: Record<Zone, string> = {
   center: "여기 놓으면 이 패널에 열어요",
@@ -37,11 +38,9 @@ const DROP_TEXT: Record<Zone, string> = {
 const percent = (v: number) => `${v * 100}%`;
 
 /** 이웃한 패널 사이에만 간격을 둔다. */
-function box({ x, y, w, h }: Rect): CSSProperties {
-  const left = x > 0 ? GAP / 2 : 0;
-  const top = y > 0 ? GAP / 2 : 0;
-  const right = x + w < 0.999999 ? GAP / 2 : 0;
-  const bottom = y + h < 0.999999 ? GAP / 2 : 0;
+function box(rect: Rect): CSSProperties {
+  const { x, y, w, h } = rect;
+  const { left, top, right, bottom } = insets(rect);
   return {
     left: `calc(${percent(x)} + ${left}px)`,
     top: `calc(${percent(y)} + ${top}px)`,
@@ -101,7 +100,7 @@ type Props = {
   drag?: DragState;
   onFocus: (index: number) => void;
   onResize: (path: string, ratio: number) => void;
-  children: (session: string | null, focused: boolean) => ReactNode;
+  children: (session: string | null, focused: boolean, index: number) => ReactNode;
 };
 
 export function PaneGrid({ view, maximized, focusTick, drag, ...props }: Props) {
@@ -195,7 +194,7 @@ export function PaneGrid({ view, maximized, focusTick, drag, ...props }: Props) 
   });
 
   return (
-    <div ref={grid} className={`grid ${sessions.length > 1 && !maximized ? "split" : ""}`}>
+    <div ref={grid} data-pane-grid className={`grid ${sessions.length > 1 && !maximized ? "split" : ""}`}>
       {/* 경계선을 패널보다 앞에 두어, 터미널이 Tab을 가져가도 키보드로 닿게 한다. */}
       {!maximized &&
         dividers.map((d, i) => (
@@ -228,7 +227,7 @@ export function PaneGrid({ view, maximized, focusTick, drag, ...props }: Props) 
           style={maximized ? { inset: 0 } : box(panes[index])}
           onFocus={props.onFocus}
         >
-          {props.children(session, index === view.focus)}
+          {props.children(session, index === view.focus, index)}
           {target?.pane === index && (
             <div className={`drop-preview ${target.zone}`}>
               {swap ? "여기 놓으면 자리를 바꿔요" : DROP_TEXT[target.zone]}

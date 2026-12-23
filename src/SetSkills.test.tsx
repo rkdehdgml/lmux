@@ -66,7 +66,7 @@ describe("SkillPrompt", () => {
     vi.mocked(api.skillStatus).mockResolvedValue([win("missing"), wsl("missing")]);
     render(<SkillPrompt onOpenSettings={() => {}} />);
     await screen.findByText("lmux-cli 스킬을 설치할까요?", {}, { timeout: 4000 });
-    fireEvent.click(screen.getAllByRole("checkbox")[0]); // Windows 선택 해제
+    fireEvent.click((await screen.findAllByRole("checkbox"))[0]); // Windows 선택 해제
     fireEvent.click(screen.getByText("선택한 곳에 설치"));
     await waitFor(() => expect(api.skillPromptDone).toHaveBeenCalled());
     expect(api.skillInstall).toHaveBeenCalledTimes(1);
@@ -78,6 +78,6 @@ describe("SkillPrompt", () => {
     vi.mocked(api.skillStatus).mockResolvedValue([win("different"), wsl("missing")]);
     render(<SkillPrompt onOpenSettings={() => {}} />);
     await screen.findByText("lmux-cli 스킬을 설치할까요?", {}, { timeout: 4000 });
-    expect((screen.getAllByRole("checkbox")[0] as HTMLInputElement).disabled).toBe(true);
+    expect(((await screen.findAllByRole("checkbox"))[0] as HTMLInputElement).disabled).toBe(true);
   });
 });

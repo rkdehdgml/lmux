@@ -4,7 +4,7 @@ import { holdFit, releaseFit } from "./fitGate";
 const KEY = "lmux.sidebarWidth";
 export const SIDE_MIN = 220;
 export const SIDE_MAX = 420;
-const DEFAULT = 280;
+const DEFAULT = 268;
 const clamp = (w: number) => Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.round(w)));
 
 /** 저장한 사이드바 폭. 없거나 깨졌으면 기본값. */

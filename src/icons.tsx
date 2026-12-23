@@ -8,7 +8,31 @@ function Icon({ d }: { d: string }) {
 
 export const PlusIcon = () => <Icon d="M12 5v14M5 12h14" />;
 export const SearchIcon = () => <Icon d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4 4" />;
-export const MenuIcon = () => <Icon d="M4 6h16M4 12h16M4 18h16" />;
+/** 사이드바 접기 · 펴기: 왼쪽 칸을 표시한 네모. 펴져 있으면 그 칸을 채운다. */
+export const SidebarIcon = ({ open }: { open: boolean }) => (
+  <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+    <rect x="3" y="5" width="18" height="14" rx="2.5" />
+    {open && <path className="fill" d="M4 7.5A1.5 1.5 0 0 1 5.5 6H9v12H5.5A1.5 1.5 0 0 1 4 16.5z" />}
+    <path d="M9 5v14" />
+  </svg>
+);
+/* 왼쪽 메뉴 */
+export const HomeIcon = () => <Icon d="M4 11l8-7 8 7v9h-6v-6h-4v6H4z" />;
+export const WorkflowIcon = () => (
+  <Icon d="M10 3h4a1.5 1.5 0 0 1 1.5 1.5v2A1.5 1.5 0 0 1 14 8h-4a1.5 1.5 0 0 1-1.5-1.5v-2A1.5 1.5 0 0 1 10 3zM4 16h4a1.5 1.5 0 0 1 1.5 1.5v2A1.5 1.5 0 0 1 8 21H4a1.5 1.5 0 0 1-1.5-1.5v-2A1.5 1.5 0 0 1 4 16zM16 16h4a1.5 1.5 0 0 1 1.5 1.5v2A1.5 1.5 0 0 1 20 21h-4a1.5 1.5 0 0 1-1.5-1.5v-2A1.5 1.5 0 0 1 16 16zM12 8v4M6 16v-4h12v4" />
+);
+export const VaultIcon = () => <Icon d="M13 2.5l6 6-1.2 8.4L12 21.5l-6-4.6-1.2-8.4zM13 2.5L12 21.5M7 8.5l5 3.5 7-3.5" />;
+export const BellIcon = () => <Icon d="M12 3.5a6 6 0 0 1 6 6v5l2 3H4l2-3v-5a6 6 0 0 1 6-6zM10 20.5h4" />;
+export const ChangesIcon = () => (
+  <Icon d="M7 6.5v11M7 11h6a4 4 0 0 0 4-4v-.5M7 2.8a1.8 1.8 0 1 0 0 3.7 1.8 1.8 0 0 0 0-3.7zM17 2.8a1.8 1.8 0 1 0 0 3.7 1.8 1.8 0 0 0 0-3.7zM7 17.5a1.8 1.8 0 1 0 0 3.7 1.8 1.8 0 0 0 0-3.7z" />
+);
+/** 봇(사람 모양) */
+export const BotIcon = () => <Icon d="M12 4.5a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zM4.8 20a7.2 7.2 0 0 1 14.4 0" />;
+export const SendIcon = () => <Icon d="M12 19V5M6 11l6-6 6 6" />;
+export const ChatIcon = () => <Icon d="M5 5h14a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 17h-7l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 5 5z" />;
+/** 오른쪽 칸 열고 닫기(방 설정) */
+export const PanelIcon = () => <Icon d="M5.5 5h13A2.5 2.5 0 0 1 21 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5v-9A2.5 2.5 0 0 1 5.5 5zM15 5v14" />;
+export const StopIcon = () => <Icon d="M7 7h10v10H7z" />;
 export const PencilIcon = () => <Icon d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4" />;
 export const CloseIcon = () => <Icon d="M6 6l12 12M18 6L6 18" />;
 export const FolderIcon = () => (
@@ -31,6 +55,10 @@ const LAYOUTS = {
 };
 export const LayoutIcon = ({ panes }: { panes: 1 | 2 | 3 | 4 }) => (
   <Icon d={`M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z${LAYOUTS[panes]}`} />
+);
+/** 패널 추가 메뉴: 오른쪽(`row`)·아래(`col`)에 더할 자리. */
+export const AddPaneIcon = ({ dir }: { dir: "row" | "col" }) => (
+  <Icon d={`M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z${dir === "row" ? "M12 5v14M14.5 12h4M16.5 10v4" : "M3 12h18M10 15.5h4M12 13.5v4"}`} />
 );
 export const SwapIcon = () => <Icon d="M7 4v16M17 4v16M4 7h3M17 17h3" />;
 export function PhoneIcon() {

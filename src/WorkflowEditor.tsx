@@ -8,13 +8,27 @@ import {
   planText, removeEdge, removeNode, sessionPlan, setAgent, unverified, validate, yamlText,
 } from "./workflow";
 import { COORD_MAX } from "./workflowJson";
-import { routeEdge, type Rect } from "./edgeRoute";
+import { type Point, routeEdge, type Rect } from "./edgeRoute";
+import { routeLoops } from "./loopRoute";
 import { AccountSelect, ModelSelect, SkillPicker } from "./WorkflowPickers";
 import "./homeTabs.css";
 
 type Props = { workflow: Workflow; onChange: (w: Workflow) => void };
 
 const Tag = () => <span className="wf-tag new">적용 확인 전</span>;
+
+/** 고정 간선 경로. 앞으로 가는 연결은 곡선, 되돌림은 서로 겹치지 않는 전용 길. */
+function edgeRoutes(w: Pick<Workflow, "nodes" | "edges">): { i: number; loop: boolean; d: string; pts: Point[] }[] {
+  const rects: Record<string, Rect> = Object.fromEntries(w.nodes.map((n) => [n.id, { x: n.x, y: n.y, w: NODE_W, h: NODE_H }]));
+  const edges = w.edges.map((e, i) => ({ ...e, i })).filter((e) => rects[e.from] && rects[e.to]);
+  const forward = edges.filter((e) => !e.loop).map((e) => {
+    const A = rects[e.from], B = rects[e.to];
+    const others = Object.values(rects).filter((r) => r !== A && r !== B);
+    return { i: e.i, loop: false, ...routeEdge({ x: A.x + NODE_W / 2, y: A.y + NODE_H }, { x: B.x + NODE_W / 2, y: B.y }, others) };
+  });
+  const loops = edges.filter((e) => e.loop);
+  return [...forward, ...routeLoops(loops, rects, forward.map((f) => f.pts)).map((p, k) => ({ i: loops[k].i, loop: true, ...p }))];
+}
 
 /** 노드 편집기: 끌어 옮기기, 포트를 끌어 연결(또는 포트 클릭 후 노드 클릭), 되돌림 점선, 자동 맞춤, 오른쪽 노드 패널. */
 export function WorkflowEditor({ workflow: w, onChange }: Props) {
@@ -62,11 +76,13 @@ export function WorkflowEditor({ workflow: w, onChange }: Props) {
     const ns = wRef.current.nodes;
     if (!el || !el.clientWidth || !el.clientHeight) return; // 창이 아직 배치되기 전이면 건너뛴다(크기가 잡히면 다시 맞춘다)
     // 노드가 모인 영역에 딱 맞게: 가장 왼쪽·위 노드를 모서리에서 20px 안쪽으로 가져온다
-    const minX = ns.length ? Math.min(...ns.map((n) => n.x)) : 0, minY = ns.length ? Math.min(...ns.map((n) => n.y)) : 0;
-    const sc = fitScale(el.clientWidth - 20, el.clientHeight - 20, ns.map((n) => ({ x: n.x - minX, y: n.y - minY })));
+    // 노드 바깥으로 도는 되돌림 선도 잘리지 않게 함께 넣는다
+    const lp = edgeRoutes(wRef.current).filter((r) => r.loop).flatMap((r) => r.pts);
+    const minX = ns.length ? Math.min(...ns.map((n) => n.x), ...lp.map((p) => p.x)) : 0, minY = ns.length ? Math.min(...ns.map((n) => n.y), ...lp.map((p) => p.y)) : 0;
+    const maxX = ns.length ? Math.max(...ns.map((n) => n.x), ...lp.map((p) => p.x - NODE_W)) : 0, maxY = ns.length ? Math.max(...ns.map((n) => n.y), ...lp.map((p) => p.y - NODE_H)) : 0;
+    const sc = fitScale(el.clientWidth - 20, el.clientHeight - 20, ns.length ? [{ x: maxX - minX, y: maxY - minY }] : []);
     setScale(sc);
     // 노드 묶음을 캔버스 가운데에 둔다
-    const maxX = ns.length ? Math.max(...ns.map((n) => n.x)) : 0, maxY = ns.length ? Math.max(...ns.map((n) => n.y)) : 0;
     const bw = (maxX - minX + NODE_W) * sc, bh = (maxY - minY + NODE_H) * sc;
     setPan([Math.max(20, (el.clientWidth - bw) / 2) - minX * sc, Math.max(20, (el.clientHeight - bh) / 2) - minY * sc]);
   };
@@ -122,7 +138,11 @@ export function WorkflowEditor({ workflow: w, onChange }: Props) {
     };
     // 임시선 갱신은 프레임당 한 번만
     const mv = (e: PointerEvent) => { last = e; if (!frame) frame = requestAnimationFrame(paint); };
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setFrom(null); };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault(); // 연결만 취소한다. 막지 않으면 편집 창까지 닫힌다
+      setFrom(null);
+    };
     window.addEventListener("pointermove", mv);
     window.addEventListener("keydown", key);
     return () => { cancelAnimationFrame(frame); window.removeEventListener("pointermove", mv); window.removeEventListener("keydown", key); };
@@ -224,7 +244,7 @@ export function WorkflowEditor({ workflow: w, onChange }: Props) {
       setFrom(null);
     };
     // 끄는 중 Esc는 연결을 확정하지 않고 끌기를 취소한다(이어지는 pointerup도 무시)
-    const esc = (ev: KeyboardEvent) => { if (ev.key === "Escape") { end(); setFrom(null); } };
+    const esc = (ev: KeyboardEvent) => { if (ev.key === "Escape") { ev.preventDefault(); end(); setFrom(null); } };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
     el.addEventListener("pointercancel", end);
@@ -249,17 +269,7 @@ export function WorkflowEditor({ workflow: w, onChange }: Props) {
   const rects = (...skip: string[]): Rect[] => w.nodes.filter((n) => !skip.includes(n.id)).map((n) => ({ x: n.x, y: n.y, w: NODE_W, h: NODE_H }));
 
   // 고정 간선 경로는 노드·간선이 바뀔 때만 다시 계산한다(임시선이 움직일 때마다 전부 다시 계산하지 않게)
-  const edgePaths = useMemo(
-    () =>
-      w.edges.flatMap((e, i) => {
-        const A = w.nodes.find((n) => n.id === e.from), B = w.nodes.find((n) => n.id === e.to);
-        if (!A || !B) return [];
-        const skip = [A.id, B.id];
-        const others: Rect[] = w.nodes.filter((n) => !skip.includes(n.id)).map((n) => ({ x: n.x, y: n.y, w: NODE_W, h: NODE_H }));
-        return [{ i, loop: e.loop, d: routeEdge({ x: A.x + NODE_W / 2, y: A.y + NODE_H }, { x: B.x + NODE_W / 2, y: B.y }, others).d }];
-      }),
-    [w.nodes, w.edges],
-  );
+  const edgePaths = useMemo(() => edgeRoutes({ nodes: w.nodes, edges: w.edges }), [w.nodes, w.edges]);
 
   return (
     <div className="wf-editor">
@@ -286,7 +296,7 @@ export function WorkflowEditor({ workflow: w, onChange }: Props) {
               </label>
             )}
             <span style={{ flex: 1 }} />
-            <button type="button" className="btn" onClick={() => setShowFile(true)}>📄 파일 보기</button>
+            <button type="button" className="btn" onClick={() => { setFrom(null); setShowFile(true); }}>📄 파일 보기</button>
             <button type="button" className="btn" onClick={() => add("claude")}>＋ Claude</button>
             <button type="button" className="btn" onClick={() => add("codex")}>＋ Codex</button>
             <button type="button" className="btn" onClick={() => add("user")}>＋ 사용자 확인</button>
@@ -439,7 +449,7 @@ export function WorkflowEditor({ workflow: w, onChange }: Props) {
                   </div>
                 </details>
               )}
-              <button type="button" className="btn danger" onClick={() => { onChange(removeNode(w, node.id)); setSel(null); }}>이 노드 삭제</button>
+              <button type="button" className="btn danger" onClick={() => { onChange(removeNode(w, node.id)); setSel(null); setFrom(null); }}>이 노드 삭제</button>
             </>
           )}
         </div>

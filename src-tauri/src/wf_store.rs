@@ -1,7 +1,7 @@
 //! 워크플로·Run 저장(`workflows.json`, `runs.json`). 앱 데이터 폴더에 원자적으로(tmp→rename) 쓴다.
 //! 묶음 저장소(state.json)나 프로젝트 폴더에는 아무것도 쓰지 않는다.
 
-use crate::workflow::{Run, Workflow, new_run, validate};
+use crate::workflow::{Run, Workflow, validate};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -41,7 +41,7 @@ pub fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// 파일이 없을 때만 빈 목록(신규). 비었거나 읽지 못하거나 깨졌으면 오류(그 위에 덮어쓰지 않도록 호출자가 중단한다).
-fn load<T: serde::de::DeserializeOwned>(dir: &Path, name: &str) -> Result<Vec<T>, String> {
+pub(crate) fn load<T: serde::de::DeserializeOwned>(dir: &Path, name: &str) -> Result<Vec<T>, String> {
     match std::fs::read_to_string(dir.join(name)) {
         Ok(text) if text.trim().is_empty() => Err(format!("{name}이 비어 있어요(손상으로 봤어요). 파일은 그대로 두었어요")),
         Ok(text) => serde_json::from_str(&text).map_err(|_| format!("{name}을 읽지 못했어요(형식이 깨졌어요). 파일은 그대로 두었어요")),
@@ -50,7 +50,7 @@ fn load<T: serde::de::DeserializeOwned>(dir: &Path, name: &str) -> Result<Vec<T>
     }
 }
 
-fn save<T: serde::Serialize>(dir: &Path, name: &str, items: &[T]) -> Result<(), String> {
+pub(crate) fn save<T: serde::Serialize>(dir: &Path, name: &str, items: &[T]) -> Result<(), String> {
     let text = serde_json::to_string_pretty(items).map_err(|_| "저장 형식을 만들지 못했어요".to_string())?;
     std::fs::create_dir_all(dir).map_err(|_| "데이터 폴더를 만들지 못했어요".to_string())?;
     atomic_write(&dir.join(name), &text).map_err(|_| format!("{name}을 저장하지 못했어요"))
@@ -127,23 +127,21 @@ pub fn max_run_id(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-pub fn run_start(
-    dir: &Path,
-    key: &str,
-    wf: &Workflow,
-    project_id: &str,
-    sessions: Vec<String>,
-    lessons_on: bool,
-) -> Result<Run, String> {
-    // 호출자가 검증한 스냅샷을 그대로 쓴다(저장 시 다시 읽지 않는다).
-    let run = new_run(key, wf, project_id, sessions, lessons_on, now_ms())?;
+/// 검증을 마친 진행을 저장한다. 같은 키의 진행이 있으면 거절한다.
+pub fn run_add(dir: &Path, run: Run) -> Result<Run, String> {
     with_runs(dir, |runs| {
-        if runs.iter().any(|r| r.key == key) {
+        if runs.iter().any(|r| r.key == run.key) {
             return Err("이미 워크플로가 진행 중이에요".into());
         }
         runs.push(run.clone());
         Ok(run)
     })
+}
+
+/// 진행을 만들어 바로 저장한다(시험용).
+#[cfg(test)]
+pub fn run_start(dir: &Path, key: &str, wf: &Workflow, project_id: &str, sessions: Vec<String>, lessons_on: bool) -> Result<Run, String> {
+    run_add(dir, crate::workflow::new_run(key, wf, project_id, sessions, lessons_on, now_ms())?)
 }
 
 pub fn run_remove(dir: &Path, key: &str) -> Result<(), String> {

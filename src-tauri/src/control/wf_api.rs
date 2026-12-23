@@ -11,7 +11,7 @@ use std::path::PathBuf;
 const NOT_MEMBER: &str = "이 세션은 이 워크플로를 시작할 때의 구성원이 아니에요";
 
 /// 같은 Run인지 구별하는 값(같은 키로 다시 시작하면 시작 시각이 다르다).
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RunIdentity {
     key: String,
     started_at: u64,

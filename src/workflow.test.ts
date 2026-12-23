@@ -90,7 +90,7 @@ test("그래프 단계와 되돌림 여백", () => {
   const l = graphLayout(w);
   expect(l.levels).toEqual({ a: 0, b: 1, c: 1, d: 2 });
   expect(l.width).toBe(3 * 194 - 44);
-  expect(l.height).toBe(2 * 60 - 14 + 30);
+  expect(l.height).toBe(2 * 60 - 14 + 14 + 20); // 되돌림 가로 길 하나
   expect(l.pos.a[1]).toBeGreaterThan(0); // 가운데 맞춤
 });
 
