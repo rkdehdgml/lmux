@@ -173,14 +173,16 @@ pub(crate) fn states_of(app: &AppHandle, ids: Vec<String>) -> Vec<(String, Idle)
 }
 
 #[tauri::command(async)]
-pub fn claude_switch_list(
+pub async fn claude_switch_list(
     app: AppHandle,
     dirs: State<'_, ClaudeDirs>,
     vault_dir: State<'_, VaultDir>,
     pending: State<'_, Pending>,
-) -> Vec<SwitchInfo> {
+) -> Result<Vec<SwitchInfo>, String> {
+    crate::account::scanned(&app).await;
     let plans = g(&pending.plans).clone();
-    dirs.keys()
+    let list = dirs
+        .keys()
         .into_iter()
         .map(|scope| {
             let now = targets(&app, &scope);
@@ -200,7 +202,8 @@ pub fn claude_switch_list(
                 scope,
             }
         })
-        .collect()
+        .collect();
+    Ok(list)
 }
 
 /// 지금 로그인한 계정을 이 PC에 보관한다.

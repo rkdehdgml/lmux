@@ -417,13 +417,16 @@ fn session_delete(
 
 /// 저장한 기록대로 셸을 띄운다. 이미 떠 있으면 그 실행 번호를 돌려준다.
 #[tauri::command(async)]
-fn session_start(
+async fn session_start(
     app: AppHandle,
     id: String,
     cols: u16,
     rows: u16,
 ) -> Result<SessionStarted, String> {
-    start_session(&app, &id, cols, rows)
+    // 앱을 켤 때 여러 세션이 한꺼번에 시작한다. 오래 걸려도 다른 명령을 막지 않게 전용 스레드에서 돌린다.
+    tauri::async_runtime::spawn_blocking(move || start_session(&app, &id, cols, rows))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 화면 없이도 세션을 시작하는 핵심. 에이전트 제어(`spawn`)도 이것을 쓴다.
@@ -445,6 +448,8 @@ fn start_session(
     if let Some(run) = sessions.running(&id) {
         return Ok(SessionStarted { run, os_build });
     }
+    let shell = lock(&workspace)?.store.state().sessions.iter().find(|s| s.id == id).map(|s| s.shell.clone());
+    app.state::<account::ClaudeDirs>().ready_for(shell.as_deref().unwrap_or_default())?;
     // 같은 세션의 시작은 한 번에 하나. 기다리는 동안 다른 요청이 시작했을 수 있어 다시 확인한다.
     let start_lock = start_lock_for(&id);
     let _starting = start_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1450,14 +1455,19 @@ fn account_refresh(
     let _ = app.emit("usage-tick", ());
 }
 
+/// 대화 기록을 모두 읽어 몇 초 걸리므로 전용 스레드에서 돌린다(앱을 켤 때 다른 명령을 막지 않는다).
 #[tauri::command(async)]
-fn account_list(
-    app: AppHandle,
-    registry: State<'_, Mutex<AccountRegistry>>,
-    claude_dirs: State<'_, account::ClaudeDirs>,
-    rate_store: State<'_, rates::RateStore>,
-    utc_offset_minutes: i64,
-) -> Vec<account::AccountSummary> {
+async fn account_list(app: AppHandle, utc_offset_minutes: i64) -> Result<Vec<account::AccountSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || summarize_accounts(&app, utc_offset_minutes))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn summarize_accounts(app: &AppHandle, utc_offset_minutes: i64) -> Vec<account::AccountSummary> {
+    let registry: State<'_, Mutex<AccountRegistry>> = app.state();
+    let claude_dirs: State<'_, account::ClaudeDirs> = app.state();
+    let rate_store: State<'_, rates::RateStore> = app.state();
+    claude_dirs.wait_scan();
     // 계정 목록은 주기적으로 다시 만든다: WSL이 앱보다 늦게 켜져도, 홈이 늘어도 따라간다.
     let stale = registry
         .lock()
@@ -1472,7 +1482,7 @@ fn account_list(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    let profiles = profile_accounts(&app);
+    let profiles = profile_accounts(app);
     let reg = registry
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1931,6 +1941,7 @@ fn mobile_access_log(app_handle: AppHandle) -> Vec<mobile::AccessEntry> {
 
 pub fn run() {
     windows::restrict_dll_search();
+    let windows_accounts = AccountRegistry::windows_only();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // 두 번째 인스턴스가 시작되면 첫 번째 창을 화면에 보이고 포커스한다.
@@ -1946,11 +1957,18 @@ pub fn run() {
         .manage(Arc::new(HookStates::default()))
         .manage(rates::RateStore::default())
         .manage(Arc::new(FileTracker::default()))
-        .manage(AccountRegistry::new().claude_dirs())
-        .manage(Mutex::new(AccountRegistry::new()))
+        // WSL 계정은 창을 띄운 뒤에 찾는다(`setup`).
+        .manage(windows_accounts.claude_dirs())
+        .manage(Mutex::new(windows_accounts))
         .manage(claude_switch::Pending::default())
         .manage(Mutex::new(Option::<mobile::MobileServer>::None))
         .setup(|app| {
+            let scan_app = app.handle().clone();
+            std::thread::spawn(move || {
+                let dirs = scan_app.state::<account::ClaudeDirs>();
+                let _done = dirs.first_scan();
+                rebuild_registry(&scan_app.state(), &dirs);
+            });
             // LMUX_DATA_DIR은 확인 스크립트가 실제 데이터와 분리할 때 쓴다.
             let dir = match std::env::var_os("LMUX_DATA_DIR") {
                 Some(dir) => dir.into(),
@@ -2295,6 +2313,9 @@ fn handle_start(app: &AppHandle, states: &HookStates, ev: &SessionEvent) {
     let run = states.states.lock().unwrap().get(&ev.session).map(|e| e.run);
     let account = states.states.lock().unwrap().get(&ev.session).map(|e| e.account.clone());
     // 아직 등록 전이면 기록의 셸에서 계정을 구한다.
+    if account.is_none() {
+        app.state::<account::ClaudeDirs>().wait_scan();
+    }
     let account = account.or_else(|| {
         let workspace: Shared<'_> = app.state();
         let ws = lock(&workspace).ok()?;

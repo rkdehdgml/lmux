@@ -189,6 +189,9 @@ fn home_for(env: &str, dirs: &ClaudeDirs) -> Result<PathBuf, String> {
 #[tauri::command(async)]
 pub fn agent_options(env: String, dirs: State<'_, ClaudeDirs>, vault_dir: State<'_, VaultDir>) -> AgentOptions {
     let mut res = AgentOptions::default();
+    if env == "WSL" {
+        dirs.wait_scan();
+    }
     match home_for(&env, &dirs) {
         Ok(home) => {
             // `\\wsl$` 읽기가 멈출 수 있어 별도 스레드에서 5초만 기다린다. 이전 조회가 안 끝났으면 새로 만들지 않는다.

@@ -406,3 +406,9 @@ D141. 바뀐 파일: src/workflow.ts, workflowLaunch.ts, WorkflowEditor.tsx, New
 - 검증 결과: tsc 0, vitest 525, cargo 772+30, clippy 0. 검증 에이전트 5차까지(`docs/reviews/chat-agents-r*.md`). 클릭 시험은 build35를 새 데이터에서 처음부터 돌려 187건 통과, 실패 0(진짜 Claude 확인 포함). 여러 단계 워크플로는 가짜 에이전트로, 진짜 Claude는 세션·봇·거절까지.
 - 남은 문제: Codex 교차검증을 하지 못했다(사용량 한도, 2026-12-27 08:00에 풀림). 마지막 빌드는 전체 화면 computer use가 아니라 디버그 포트로 조작했다. 휴대폰·계정 전환·스킬 설치는 시험하지 않았다.
 - 설치 파일(2026-12-23 16:31): `npx tauri build`로 `Lmux_0.3.0_x64-setup.exe` 생성. 설치해서 여는 확인은 사용자가 한다.
+
+## 앱을 켤 때 창이 늦게 뜨던 문제 (2026-12-23 밤, 노트북)
+- 원인과 결정은 D164, 측정값은 `docs/reviews/startup-window.md`. 창이 뜨기 전에 `wsl.exe`를 네 번 기다리던 것을 창을 띄운 뒤로 옮겼다.
+- 바뀐 파일: `src-tauri/src/`의 `account.rs`·`lib.rs`·`claude_switch.rs`·`codex_switch.rs`·`skills.rs`·`agent_options.rs`, `index.html`. 버전 0.3.1.
+- 검증: tsc 0, vitest 525, cargo 776+30, clippy 0. 클릭 시험 처음부터 다시(가짜 에이전트와 진짜 Claude), computer use로 미리보기 창 확인.
+- 남은 문제: 실제 재부팅·실제 WSL·SVN PC에서는 확인하지 못했다. Codex 교차검증은 2026-12-27 08:00 이후.

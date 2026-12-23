@@ -5,7 +5,7 @@
 use crate::account::ClaudeDirs;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 /// 앱에 포함된 배포용 스킬 원본.
 const SKILL: &str = include_str!("../skill/lmux-cli/SKILL.md");
@@ -97,6 +97,7 @@ fn uninstall_from(config_dir: &Path) -> Result<(), String> {
 
 #[tauri::command(async)]
 pub fn skill_status(dirs: State<'_, ClaudeDirs>) -> Vec<SkillInfo> {
+    dirs.wait_scan();
     dirs.keys()
         .into_iter()
         .filter_map(|scope| {
@@ -126,11 +127,12 @@ pub fn skill_uninstall(scope: String, dirs: State<'_, ClaudeDirs>) -> Result<(),
 
 /// 설치 뒤 첫 실행 안내를 보일지: 아직 안 했고, 설치되지 않은 위치가 있을 때만.
 #[tauri::command(async)]
-pub fn skill_prompt_pending(dirs: State<'_, ClaudeDirs>, marker: State<'_, PromptMarker>) -> bool {
+pub async fn skill_prompt_pending(app: AppHandle, dirs: State<'_, ClaudeDirs>, marker: State<'_, PromptMarker>) -> Result<bool, String> {
     if marker.0.exists() {
-        return false;
+        return Ok(false);
     }
-    dirs.keys().into_iter().filter_map(|s| dirs.dir(&s)).any(|d| state_of(&d) == Ok(SkillState::Missing))
+    crate::account::scanned(&app).await;
+    Ok(dirs.keys().into_iter().filter_map(|s| dirs.dir(&s)).any(|d| state_of(&d) == Ok(SkillState::Missing)))
 }
 
 #[tauri::command(async)]

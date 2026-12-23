@@ -375,6 +375,7 @@ pub struct CodexSwitchInfo {
 
 #[tauri::command(async)]
 pub fn codex_switch_list(app: AppHandle) -> Vec<CodexSwitchInfo> {
+    app.state::<crate::account::ClaudeDirs>().wait_scan();
     let plans = g(&PENDING.plans).clone();
     let v = vault(&app);
     homes(&app)

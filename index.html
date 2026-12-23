@@ -7,7 +7,13 @@
   </head>
 
   <body spellcheck="false">
-    <div id="root"></div>
+    <!-- 스크립트가 준비되기 전에 먼저 보이는 화면. App이 상태를 읽는 동안 그리는 것과 같아 바뀔 때 깜빡이지 않는다. -->
+    <div id="root">
+      <div class="app">
+        <div class="titlebar" data-tauri-drag-region><div class="topbar" data-tauri-drag-region></div></div>
+        <div class="empty muted">불러오는 중</div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

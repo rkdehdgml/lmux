@@ -22,14 +22,61 @@ pub struct AccountSummary {
 }
 
 /// Claude 계정 키 → 설정 폴더. 계정 목록을 새로 만들 때 함께 바꿔 끼운다(`replace`).
-pub struct ClaudeDirs(std::sync::Mutex<Vec<(String, PathBuf)>>, std::sync::Mutex<HashMap<String, std::time::Instant>>);
+pub struct ClaudeDirs(std::sync::Mutex<Vec<(String, PathBuf)>>, std::sync::Mutex<HashMap<String, std::time::Instant>>, FirstScan);
+
+/// 앱을 켠 뒤 첫 WSL 계정 확인이 끝났는지. 창은 이것을 기다리지 않고 뜬다(재부팅 직후 `wsl.exe`는 몇 초 걸린다).
+#[derive(Default)]
+struct FirstScan(std::sync::Mutex<bool>, std::sync::Condvar);
+
+/// 첫 확인을 기다리는 한도. `wsl.exe` 두 번의 한도(5초씩)와 `\\wsl$` 읽기보다 넉넉하다.
+const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// 사라질 때 첫 확인이 끝났다고 알린다: 확인하던 스레드가 패닉해도 기다리던 쪽이 풀린다.
+pub struct ScanDone<'a>(&'a ClaudeDirs);
+
+impl Drop for ScanDone<'_> {
+    fn drop(&mut self) {
+        let FirstScan(done, changed) = &self.0.2;
+        *done.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        changed.notify_all();
+    }
+}
 
 /// 못 읽는 홈(로그아웃·사용자 여럿)에서 `wsl.exe`를 계속 부르지 않게 하는 다시 만들기 최소 간격.
 const REFRESH_GAP: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl ClaudeDirs {
     pub fn new(dirs: Vec<(String, PathBuf)>) -> Self {
-        Self(std::sync::Mutex::new(dirs), Default::default())
+        Self(std::sync::Mutex::new(dirs), Default::default(), FirstScan::default())
+    }
+
+    /// 첫 확인을 시작한다. 돌려준 값이 사라지면 끝난 것으로 본다.
+    pub fn first_scan(&self) -> ScanDone<'_> {
+        ScanDone(self)
+    }
+
+    /// 첫 확인이 끝날 때까지 기다린다(끝났으면 바로 돌아온다). WSL 계정까지 다 있어야 하는 일의 맨 앞에서,
+    /// **작업 공간 잠금을 쥐지 않고** 부른다(쥔 채 기다리면 화면이 상태를 읽지 못한다). 한도를 넘기면 false.
+    pub fn wait_scan(&self) -> bool {
+        self.wait_scan_for(SCAN_WAIT)
+    }
+
+    fn wait_scan_for(&self, limit: std::time::Duration) -> bool {
+        let FirstScan(done, changed) = &self.2;
+        let done = done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *changed.wait_timeout_while(done, limit, |done| !*done).unwrap_or_else(std::sync::PoisonError::into_inner).0
+    }
+
+    /// 세션을 시작하기 전: WSL 셸이면 첫 확인을 기다린다. 확인 전에는 지금 로그인을 몰라 개별 계정을 잘못 고를 수 있다.
+    pub fn ready_for(&self, shell_id: &str) -> Result<(), String> {
+        self.ready_within(shell_id, SCAN_WAIT)
+    }
+
+    fn ready_within(&self, shell_id: &str, limit: std::time::Duration) -> Result<(), String> {
+        if !shell_id.starts_with("wsl:") || self.wait_scan_for(limit) {
+            return Ok(());
+        }
+        Err("WSL이 아직 응답하지 않아요. 잠시 뒤 다시 열어 주세요".into())
     }
 
     /// 새 목록에 없는 키는 이전 폴더를 남긴다: `wsl.exe` 조회가 잠깐 실패하면 WSL 계정이 통째로 빠지기 때문이다.
@@ -127,7 +174,8 @@ impl Default for AccountRegistry {
 }
 
 impl AccountRegistry {
-    pub fn new() -> Self {
+    /// Windows 계정만. `wsl.exe`를 부르지 않아 창을 띄우기 전에 써도 된다.
+    pub fn windows_only() -> Self {
         let mut accounts: Vec<(String, Vec<PathBuf>, AccountKind)> = Vec::new();
 
         if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -140,7 +188,11 @@ impl AccountRegistry {
                 accounts.push(("Codex".to_string(), vec![codex_path], AccountKind::Codex));
             }
         }
+        Self { accounts, built: std::time::Instant::now() }
+    }
 
+    pub fn new() -> Self {
+        let mut accounts = Self::windows_only().accounts;
         let distros = crate::shell::wsl_running_distros();
         for (name, path) in wsl_dot_dirs(&distros, ".claude") {
             accounts.push((name, vec![path], AccountKind::Claude));
@@ -272,6 +324,13 @@ fn merge_window(dst: &mut WindowUsage, src: &WindowUsage) {
     dst.seven_day.add(&src.seven_day);
 }
 
+/// `wait_scan`을 비동기 명령에서 기다린다: 명령을 돌리는 작업 스레드를 붙잡지 않는다(화면이 상태를 읽는 명령도 같은 스레드를 쓴다).
+pub async fn scanned(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let app = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || app.state::<ClaudeDirs>().wait_scan()).await;
+}
+
 /// Claude 설정 폴더만 지금 다시 찾는다(이메일 확인용).
 pub fn scan_claude_dirs() -> Vec<(String, PathBuf)> {
     let windows = std::env::var("USERPROFILE").ok().map(|p| PathBuf::from(p).join(".claude")).filter(|p| p.is_dir());
@@ -314,6 +373,48 @@ fn wsl_dot_dirs(distros: &[String], dir: &str) -> Vec<(String, PathBuf)> {
 mod tests {
     use super::*;
     use crate::events::Window;
+
+    const SHORT: std::time::Duration = std::time::Duration::from_millis(30);
+
+    #[test]
+    fn a_wsl_session_waits_for_the_first_account_scan() {
+        let dirs = ClaudeDirs::new(Vec::new());
+        assert!(dirs.ready_within("wsl:Ubuntu", SHORT).is_err());
+        std::thread::scope(|s| {
+            let scan = dirs.first_scan();
+            let waiting = s.spawn(|| dirs.ready_for("wsl:Ubuntu").map(|()| dirs.dir("wsl:Ubuntu")));
+            std::thread::sleep(SHORT);
+            assert!(!waiting.is_finished());
+            dirs.replace(vec![("wsl:Ubuntu".into(), PathBuf::from("found"))]);
+            drop(scan);
+            assert_eq!(waiting.join().unwrap(), Ok(Some(PathBuf::from("found"))));
+        });
+        assert!(dirs.wait_scan_for(std::time::Duration::ZERO));
+    }
+
+    #[test]
+    fn a_windows_session_does_not_wait_for_the_account_scan() {
+        let dirs = ClaudeDirs::new(Vec::new());
+        for shell in ["powershell", "gitbash", "cmd"] {
+            assert_eq!(dirs.ready_within(shell, std::time::Duration::ZERO), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_failed_account_scan_still_releases_the_waiters() {
+        let dirs = ClaudeDirs::new(Vec::new());
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _scan = dirs.first_scan();
+            panic!("scan failed");
+        }));
+        assert!(failed.is_err());
+        assert!(dirs.wait_scan_for(std::time::Duration::ZERO));
+    }
+
+    #[test]
+    fn the_list_used_before_the_window_opens_has_no_wsl_accounts() {
+        assert!(AccountRegistry::windows_only().accounts.iter().all(|(name, ..)| !name.starts_with("WSL:")));
+    }
 
     #[test]
     fn the_login_email_follows_a_replaced_folder_list() {
