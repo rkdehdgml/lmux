@@ -73,7 +73,7 @@ test("로고는 홈으로, 접기 단추는 지금 상태를 알려 준다", () 
 
 const actions = (over: Partial<Parameters<typeof TopActions>[0]> = {}) => {
   const on = { onNeed: vi.fn(), onChanges: vi.fn() };
-  render(<TopActions need={0} changesOf="쇼핑몰" keys {...on} {...over} />);
+  render(<TopActions need={0} changesOf="쇼핑몰" open={false} {...on} {...over} />);
   return on;
 };
 
@@ -96,6 +96,9 @@ test("변경은 어느 프로젝트인지 알려 주고, 프로젝트가 없으�
   expect(open.title).toContain("쇼핑몰");
   fireEvent.click(open);
   expect(first.onChanges).toHaveBeenCalledTimes(1);
+  cleanup();
+  actions({ open: true });
+  expect(screen.getByRole("button", { name: "변경 사항 · 쇼핑몰", pressed: true }).title).toContain("돌아가기");
   cleanup();
   const on = actions({ changesOf: undefined });
   const button = screen.getByRole<HTMLButtonElement>("button", { name: "변경 사항" });

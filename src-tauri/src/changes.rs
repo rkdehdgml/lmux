@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::process::Command;
 use std::sync::Mutex;
 
-const MAX_DIFF_BYTES: usize = 200 * 1024; // 200 KB
+use crate::file_diff::{decode, file_diff, new_file_diff, FileDiff};
 
 /// 콘솔 창이 깜빡이지 않게 실행한다.
 pub fn command(program: &str) -> Command {
@@ -15,16 +15,6 @@ pub fn command(program: &str) -> Command {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     cmd
-}
-
-fn truncate_diff(bytes: &[u8]) -> String {
-    let mut s = String::from_utf8_lossy(bytes).into_owned();
-    if s.len() > MAX_DIFF_BYTES {
-        let cut = s.floor_char_boundary(MAX_DIFF_BYTES);
-        s.truncate(cut);
-        s.push_str("\n... (diff truncated) ...");
-    }
-    s
 }
 
 /// SVN이 아직 관리하지 않는 새 파일의 줄 수. 폴더와 이진 파일은 0.
@@ -135,7 +125,8 @@ pub fn parse_svn_status(output: &[u8]) -> Vec<SvnEntry> {
                 return None;
             }
             let ch = *line.first()? as char;
-            let path = std::str::from_utf8(line.get(1..)?).ok()?.trim().to_string();
+            // Windows의 svn은 이름을 CP949로 낸다. 한글 이름 파일이 목록에서 빠지지 않게 한다.
+            let path = decode(line.get(1..)?).trim().to_string();
             if path.is_empty() {
                 return None;
             }
@@ -170,16 +161,41 @@ pub async fn svn_status(project_path: &str) -> anyhow::Result<Vec<SvnEntry>> {
     Ok(parse_svn_status(&output.stdout))
 }
 
-pub async fn svn_diff_file(project_path: &str, rel_path: &str) -> anyhow::Result<String> {
-    let output = command("svn")
-        .args(["diff", "--", rel_path])
-        .current_dir(project_path)
-        .output()
-        .map_err(|e| anyhow::anyhow!("svn 실행 오류: {e}"))?;
-    if !output.status.success() {
-        return Err(anyhow::anyhow!("svn diff 오류: {}", String::from_utf8_lossy(&output.stderr)));
+/// svn은 이름의 마지막 `@` 뒤를 리비전으로 읽으므로, `@`가 든 이름에는 하나를 더 붙인다.
+pub fn svn_target(rel_path: &str) -> String {
+    if rel_path.contains('@') { format!("{rel_path}@") } else { rel_path.to_string() }
+}
+
+/// 받아 온 원본(BASE)과 지금 파일의 비교.
+pub async fn svn_diff_file(project_path: &str, rel_path: &str) -> anyhow::Result<FileDiff> {
+    let run = |args: &[&str], target: &str| -> anyhow::Result<Vec<u8>> {
+        let output = command("svn")
+            .args(args)
+            .args(["--", target])
+            .current_dir(project_path)
+            .output()
+            .map_err(|e| anyhow::anyhow!("svn 실행 오류: {e}"))?;
+        if !output.status.success() {
+            return Err(anyhow::anyhow!("svn {} 오류: {}", args[0], decode(&output.stderr)));
+        }
+        Ok(output.stdout)
+    };
+    if run(&["status", "--depth", "empty"], &svn_target(rel_path))?.starts_with(b"?") {
+        return new_file_diff(&std::path::Path::new(project_path).join(rel_path));
     }
-    Ok(truncate_diff(&output.stdout))
+    if std::path::Path::new(project_path).join(rel_path).is_dir() {
+        return Err(anyhow::anyhow!("폴더예요. 안의 파일을 골라 비교해 주세요."));
+    }
+    file_diff(|context, ignore_eol| {
+        let ext = format!("-U {context}{}", if ignore_eol { " --ignore-eol-style" } else { "" });
+        // 작업 사본끼리 비교하는 diff는 다른 명령과 달리 `@`를 떼지 않으므로 이름을 그대로 넘긴다.
+        let out = run(&["diff", "--internal-diff", "-x", &ext], rel_path)?;
+        // 지운 폴더는 디스크에 없어 위에서 걸리지 않는다. 여러 파일의 비교를 한 파일처럼 보이지 않게 한다.
+        if out.split(|&b| b == b'\n').filter(|l| l.starts_with(b"Index: ")).count() > 1 {
+            return Err(anyhow::anyhow!("폴더예요. 안의 파일을 골라 비교해 주세요."));
+        }
+        Ok(out)
+    })
 }
 
 /// 작업 사본 전체의 추가·삭제 줄 수. 버전 관리에 없는 새 파일의 줄도 더한다.
@@ -220,9 +236,9 @@ pub async fn svn_commit(
     message: &str,
 ) -> anyhow::Result<String> {
     let mut args = vec!["commit", "-m", message];
-    for f in files {
-        args.push(f.as_str());
-    }
+    let targets: Vec<String> = files.iter().map(|f| svn_target(f)).collect();
+    args.push("--");
+    args.extend(targets.iter().map(String::as_str));
     let output = command("svn")
         .args(&args)
         .current_dir(project_path)
@@ -231,7 +247,7 @@ pub async fn svn_commit(
     if !output.status.success() {
         return Err(anyhow::anyhow!(
             "svn commit 오류: {}",
-            String::from_utf8_lossy(&output.stderr)
+            decode(&output.stderr)
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -239,9 +255,9 @@ pub async fn svn_commit(
 
 pub async fn svn_revert(project_path: &str, files: &[String]) -> anyhow::Result<String> {
     let mut args = vec!["revert"];
-    for f in files {
-        args.push(f.as_str());
-    }
+    let targets: Vec<String> = files.iter().map(|f| svn_target(f)).collect();
+    args.push("--");
+    args.extend(targets.iter().map(String::as_str));
     let output = command("svn")
         .args(&args)
         .current_dir(project_path)
@@ -250,7 +266,7 @@ pub async fn svn_revert(project_path: &str, files: &[String]) -> anyhow::Result<
     if !output.status.success() {
         return Err(anyhow::anyhow!(
             "svn revert 오류: {}",
-            String::from_utf8_lossy(&output.stderr)
+            decode(&output.stderr)
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -462,12 +478,19 @@ pub async fn git_line_counts(project_path: &str, entries: &[GitEntry]) -> anyhow
 }
 
 /// 커밋하면 들어갈 내용(마지막 커밋과 지금 파일의 차이).
-pub async fn git_diff_file(project_path: &str, rel_path: &str) -> anyhow::Result<String> {
+pub async fn git_diff_file(project_path: &str, rel_path: &str) -> anyhow::Result<FileDiff> {
     let new_files: &[&str] = if exists_on_disk(project_path, rel_path)? { &[rel_path] } else { &[] };
     let scratch = ScratchIndex::new(project_path, new_files)?;
     let base = git_base(project_path)?;
-    let out = run_git_paths(project_path, Some(&scratch.0), &["-c", "core.quotepath=false", "diff", &base, "--", rel_path], &[])?;
-    Ok(truncate_diff(&out))
+    file_diff(|context, ignore_eol| {
+        let unified = format!("-U{context}");
+        let mut args = vec!["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", &unified];
+        if ignore_eol {
+            args.push("--ignore-cr-at-eol");
+        }
+        args.extend([base.as_str(), "--", rel_path]);
+        run_git_paths(project_path, Some(&scratch.0), &args, &[])
+    })
 }
 
 pub async fn git_commit(
@@ -1108,7 +1131,7 @@ mod tests {
         std::fs::write(dir.path().join("한글 이름.txt"), "a\nc\n").unwrap();
         let entries = block(git_status(&path)).unwrap();
         assert_eq!(entries, vec![GitEntry { status: 'M', rel_path: "한글 이름.txt".into() }]);
-        let diff = block(git_diff_file(&path, "한글 이름.txt")).unwrap();
+        let diff = block(git_diff_file(&path, "한글 이름.txt")).unwrap().text;
         assert!(diff.contains("+c"));
         assert!(diff.contains("+++ b/한글 이름.txt"), "머리글의 한글 이름이 숫자로 바뀌지 않는다: {diff}");
         block(git_commit(&path, &["한글 이름.txt".into()], "msg")).unwrap();
@@ -1121,8 +1144,8 @@ mod tests {
         std::fs::write(dir.path().join("한글 이름.txt"), "a\nstaged\n").unwrap();
         run_git(&path, &["add", "."]);
         std::fs::write(dir.path().join("새 파일.txt"), "new\n").unwrap();
-        assert!(block(git_diff_file(&path, "한글 이름.txt")).unwrap().contains("+staged"));
-        assert!(block(git_diff_file(&path, "새 파일.txt")).unwrap().contains("+new"));
+        assert!(block(git_diff_file(&path, "한글 이름.txt")).unwrap().text.contains("+staged"));
+        assert!(block(git_diff_file(&path, "새 파일.txt")).unwrap().text.contains("+new"));
     }
 
     #[test]
@@ -1145,7 +1168,7 @@ mod tests {
         run_git(path, &["add", "."]);
         let entries = block(git_status(path)).unwrap();
         assert_eq!(block(git_line_counts(path, &entries)).unwrap(), (2, 0));
-        assert!(block(git_diff_file(path, "a.txt")).unwrap().contains("+1"));
+        assert!(block(git_diff_file(path, "a.txt")).unwrap().text.contains("+1"));
     }
 
     #[test]
@@ -1229,7 +1252,7 @@ mod tests {
         std::fs::write(dir.path().join("지울 파일.txt"), "again\n").unwrap();
         let entries = block(git_status(&path)).unwrap();
         assert_eq!(entries, vec![GitEntry { status: 'M', rel_path: "지울 파일.txt".into() }]);
-        let diff = block(git_diff_file(&path, "지울 파일.txt")).unwrap();
+        let diff = block(git_diff_file(&path, "지울 파일.txt")).unwrap().text;
         assert!(diff.contains("-z") && diff.contains("+again"), "{diff}");
         assert_eq!(block(git_line_counts(&path, &entries)).unwrap(), (1, 1));
         block(git_commit(&path, &["지울 파일.txt".into()], "msg")).unwrap();
@@ -1255,7 +1278,7 @@ mod tests {
         run_git(&path, &["rm", "-q", "--cached", "지울 파일.txt"]);
         let entries = block(git_status(&path)).unwrap();
         assert!(entries.contains(&GitEntry { status: 'D', rel_path: "지울 파일.txt".into() }), "{entries:?}");
-        assert!(block(git_diff_file(&path, "지울 파일.txt")).unwrap().contains("-z"));
+        assert!(block(git_diff_file(&path, "지울 파일.txt")).unwrap().text.contains("-z"));
         assert_eq!(block(git_line_counts(&path, &entries)).unwrap(), (1, 1));
         let before = git_out(&path, &["status", "--porcelain"]);
         let both = ["지울 파일.txt".to_string(), ".gitignore".to_string()];
@@ -1336,6 +1359,6 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "1\n").unwrap();
         let entries = block(git_status(path)).unwrap();
         assert_eq!(block(git_line_counts(path, &entries)).unwrap(), (1, 0));
-        assert!(block(git_diff_file(path, "a.txt")).unwrap().contains("+1"));
+        assert!(block(git_diff_file(path, "a.txt")).unwrap().text.contains("+1"));
     }
 }

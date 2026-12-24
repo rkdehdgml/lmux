@@ -412,3 +412,11 @@ D141. 바뀐 파일: src/workflow.ts, workflowLaunch.ts, WorkflowEditor.tsx, New
 - 바뀐 파일: `src-tauri/src/`의 `account.rs`·`lib.rs`·`claude_switch.rs`·`codex_switch.rs`·`skills.rs`·`agent_options.rs`, `index.html`. 버전 0.3.1.
 - 검증: tsc 0, vitest 525, cargo 776+30, clippy 0. 클릭 시험 처음부터 다시(가짜 에이전트와 진짜 Claude), computer use로 미리보기 창 확인.
 - 남은 문제: 실제 재부팅·실제 WSL·SVN PC에서는 확인하지 못했다. Codex 교차검증은 2026-12-27 08:00 이후.
+
+## 변경 사항 페이지와 좌우 비교 (2026-12-24)
+- 요구와 결정은 D165. "변경"이 모달 대신 페이지로 열리고, 소스 파일을 누르면 기존과 지금 파일을 나란히 비교한다. 한글·엑셀 같은 문서는 비교하지 않는다.
+- 바뀐 파일: `src/ChangesPanel.tsx`·`App.tsx`·`TopActions.tsx`·`keys.ts`·`api.ts`·`styles.css`·`shell.css`, 새로 만든 `src/DiffView.tsx`·`sideBySide.ts`·`changes.css`, `src-tauri/src/file_diff.rs`(새)·`changes.rs`·`lib.rs`. 버전 0.3.2.
+- 함께 고친 것: SVN에서 한글 이름 파일이 목록에서 빠지던 것, 이름에 `@`가 든 파일의 SVN 커밋·되돌리기, 다시 읽기에 실패해도 옛 목록으로 커밋할 수 있던 것.
+- 시험 코드: `stopping_ends_the_whole_family_at_once`가 PC가 바쁠 때 실패했다(0.7초 안에 첫 줄이 온다고 가정). 첫 줄을 받은 뒤 멈추도록 고쳤다.
+- 검증: tsc 0, vitest 540, cargo 782+30, clippy 0. 실제 앱(식별자·데이터 분리)을 디버그 포트로 조작해 39건 통과, 실패 0(임시 Git·SVN 저장소). 검증 에이전트 2차까지(`docs/reviews/changes-page.md`).
+- 남은 문제: SVN에 추가하지 않은 새 파일(`?`)은 목록에서 골라도 SVN이 커밋을 거절한다(전부터 그랬다). EUC-KR 줄이 섞인 파일에서 한글 없이 `©` 같은 글자만 있는 UTF-8 줄은 깨져 보일 수 있다. README의 변경 사항 그림이 옛 창이다. Codex 교차검증은 하지 못했다.

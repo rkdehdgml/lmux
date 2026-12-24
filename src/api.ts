@@ -223,6 +223,8 @@ export type ChangeSummary = {
   addCount: number | null;
   delCount: number | null;
 };
+/** 한 파일의 비교(뒤쪽 `FileDiff`). `text`는 되도록 파일 전체를 담은 통합 diff다. */
+export type FileDiff = { text: string; binary: boolean; partial: boolean; eolChanged: boolean };
 export type GitWorktreeInfo = {
   path: string;
   branch: string;
@@ -376,7 +378,7 @@ export const api = {
   getChanges: (projectPath: string) =>
     invoke<ChangeSummary>("get_changes", { projectPath }),
   getDiff: (projectPath: string, filePath: string, isGit: boolean) =>
-    invoke<string>("get_diff", { projectPath, filePath, isGit }),
+    invoke<FileDiff>("get_diff", { projectPath, filePath, isGit }),
   svnCommit: (projectPath: string, files: string[], message: string) =>
     invoke<string>("svn_commit_cmd", { projectPath, files, message }),
   svnRevert: (projectPath: string, files: string[]) =>

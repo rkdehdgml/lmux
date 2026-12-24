@@ -190,7 +190,7 @@ test("화면을 덮은 창 뒤의 세션에는 단축키를 적용하지 않는�
   expect(shortcutCovered("approve", false, page(null))).toBe(false);
   expect(shortcutCovered("approve", true, page(null))).toBe(true); // 홈
   expect(shortcutCovered("compact", true, page(null))).toBe(true);
-  for (const t of ["split", "focus", "swap", "maximize", "equalize", "leave", "changes", "closePane"] as const) {
+  for (const t of ["split", "focus", "swap", "maximize", "equalize", "leave", "closePane"] as const) {
     expect(shortcutCovered(t, true, page(null))).toBe(true); // 홈 뒤의 배치를 바꾸지 않는다
     expect(shortcutCovered(t, false, page(null))).toBe(false);
   }

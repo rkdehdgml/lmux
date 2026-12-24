@@ -57,6 +57,8 @@ test("worktree 세션이 있으면 프로젝트 폴더와 세션 작업 폴더�
 const file = (relPath: string) => ({ relPath, status: "modified", sessionIds: [], isConflict: false, additions: 1, deletions: 0 });
 const summary = (...paths: string[]) => ({ kind: "git", revision: null, branch: "main", files: paths.map(file), addCount: 1, delCount: 0 });
 
+const fileDiff = (text: string, over = {}) => ({ text, binary: false, partial: false, eolChanged: false, ...over });
+
 const wtSessions = [
   { id: "s1", projectId: "p1", name: "첫째", shell: "pwsh", agent: "claude" as const, customCommand: "", worktreePath: "C:/proj.worktrees/s1" },
 ];
@@ -153,10 +155,13 @@ test.each([
   expect(calls.filter((c) => /commit|revert/.test(c))).toEqual([]);
 });
 
-test("Esc로 닫힌다", () => {
+test("Esc로 닫히지만 커밋 메시지를 쓰는 중에는 닫히지 않는다", () => {
   const onClose = vi.fn();
   render(<ChangesPanel project={proj} sessions={[]} onClose={onClose} />);
-  fireEvent.keyDown(window, { key: "Escape" });
+  expect(document.activeElement).toBe(screen.getByRole("region", { name: /변경 사항/ })); // 열면 바로 키가 듣는다
+  fireEvent.keyDown(screen.getByLabelText("커밋 메시지"), { key: "Escape" });
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
@@ -214,7 +219,7 @@ test("내용을 보려고 파일 이름을 눌러도 커밋 선택은 그대로�
   const { invoke } = await import("@tauri-apps/api/core");
   (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
     if (cmd === "get_changes") return Promise.resolve(summary("a.txt", "b.txt"));
-    if (cmd === "get_diff") return Promise.resolve("+내용");
+    if (cmd === "get_diff") return Promise.resolve(fileDiff("@@ -0,0 +1 @@\n+내용\n"));
     return Promise.resolve([]);
   });
   render(<ChangesPanel project={gitProj} sessions={[]} onClose={() => {}} />);
@@ -223,7 +228,7 @@ test("내용을 보려고 파일 이름을 눌러도 커밋 선택은 그대로�
 
   fireEvent.click(screen.getByText("a.txt"));
 
-  expect(await screen.findByText("+내용")).toBeTruthy();
+  expect(await screen.findByText("내용")).toBeTruthy();
   expect(box.checked).toBe(true);
   fireEvent.click(box);
   expect(box.checked).toBe(false);
@@ -250,16 +255,153 @@ test("커밋하면 보던 비교 내용을 닫는다", async () => {
   const { invoke } = await import("@tauri-apps/api/core");
   (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
     if (cmd === "get_changes") return Promise.resolve(summary("a.txt"));
-    if (cmd === "get_diff") return Promise.resolve("+내용");
+    if (cmd === "get_diff") return Promise.resolve(fileDiff("@@ -0,0 +1 @@\n+내용\n"));
     return Promise.resolve([]);
   });
   vi.spyOn(window, "confirm").mockResolvedValue(true as never);
   render(<ChangesPanel project={gitProj} sessions={[]} onClose={() => {}} />);
   fireEvent.click(await screen.findByText("a.txt"));
-  await screen.findByText("+내용");
+  await screen.findByText("내용");
   fireEvent.change(screen.getByLabelText("커밋 메시지"), { target: { value: "msg" } });
 
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "파일 1개 Git 커밋" })); });
 
-  expect(screen.queryByText("+내용")).toBeNull();
+  expect(screen.queryByText("내용")).toBeNull();
+});
+
+const mockDiff = async (paths: string[], diff: unknown) => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const read: string[] = [];
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args: { filePath: string }) => {
+    if (cmd === "get_changes") return Promise.resolve(summary(...paths));
+    if (cmd === "get_diff") { read.push(args.filePath); return Promise.resolve(diff); }
+    return Promise.resolve([]);
+  });
+  return read;
+};
+
+test("소스 파일을 누르면 왼쪽에 기존, 오른쪽에 바뀐 내용을 보인다", async () => {
+  await mockDiff(["src/A.java"], fileDiff("@@ -1,3 +1,4 @@\n 처음\n-int a = 1;\n+int a = 2;\n+int b;\n 끝\n"));
+  render(<ChangesPanel project={gitProj} sessions={[]} onClose={() => {}} />);
+  fireEvent.click(await screen.findByText("A.java"));
+  const left = await screen.findByRole("region", { name: /^기존/ });
+  const right = screen.getByRole("region", { name: /^바뀐 내용/ });
+  const lines = (el: HTMLElement) => [...el.querySelectorAll(".diff-row")].map((r) => r.textContent);
+  expect(lines(left)).toEqual(["1처음", "2int a = 1;", "", "3끝"]);
+  expect(lines(right)).toEqual(["1처음", "2int a = 2;", "3int b;", "4끝"]);
+  expect([...right.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["2"]);
+  expect(screen.getByText("차이 1 / 1")).toBeTruthy();
+});
+
+test("한글·엑셀 문서는 읽지 않고 안내만 하고, 이진으로 밝혀진 파일도 비교하지 않는다", async () => {
+  const read = await mockDiff(["보고서.HWP", "표.xlsx", "data.x"], fileDiff("", { binary: true }));
+  render(<ChangesPanel project={gitProj} sessions={[]} onClose={() => {}} />);
+  for (const name of ["보고서.HWP", "표.xlsx", "data.x"]) {
+    fireEvent.click(await screen.findByText(name));
+    expect(await screen.findByText(/소스 파일만 비교해요/)).toBeTruthy();
+  }
+  expect(read).toEqual(["data.x"]);
+});
+
+test("새로 고쳐도 뺀 파일은 뺀 채로 두고 새 파일은 고른다", async () => {
+  const paths = ["a.txt", "b.txt"];
+  await mockDiff(paths, fileDiff(""));
+  render(<ChangesPanel project={gitProj} sessions={[]} onClose={() => {}} />);
+  fireEvent.click(await screen.findByLabelText("a.txt 커밋에 포함"));
+  paths.push("c.txt");
+  fireEvent.click(screen.getByRole("button", { name: "새로 고침" }));
+  await screen.findByLabelText("c.txt 커밋에 포함");
+  expect(paths.map((p) => screen.getByLabelText<HTMLInputElement>(`${p} 커밋에 포함`).checked)).toEqual([false, true, true]);
+});
+
+test("숨겼다 다시 열면 목록을 새로 읽되 쓰던 글과 뺀 파일은 그대로다", async () => {
+  const paths = ["a.txt", "b.txt"];
+  await mockDiff(paths, fileDiff(""));
+  const page = (hidden: boolean) => <ChangesPanel project={gitProj} sessions={[]} hidden={hidden} onClose={() => {}} />;
+  const view = render(page(false));
+  fireEvent.click(await screen.findByLabelText("a.txt 커밋에 포함"));
+  fireEvent.change(screen.getByLabelText("커밋 메시지"), { target: { value: "쓰던 글" } });
+  view.rerender(page(true));
+  paths.push("c.txt");
+  view.rerender(page(false));
+  await screen.findByLabelText("c.txt 커밋에 포함");
+  expect(screen.getByLabelText<HTMLInputElement>("a.txt 커밋에 포함").checked).toBe(false);
+  expect(screen.getByLabelText<HTMLTextAreaElement>("커밋 메시지").value).toBe("쓰던 글");
+});
+
+test("숨어 있는 동안 끝난 커밋은 알리고, 끝날 때까지 글을 고치거나 다시 커밋할 수 없다", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  let finish: (v: unknown) => void = () => {};
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
+    if (cmd === "get_changes") return Promise.resolve(summary("a.txt"));
+    if (cmd === "git_commit_cmd") return new Promise((r) => { finish = r; });
+    return Promise.resolve([]);
+  });
+  vi.spyOn(window, "confirm").mockResolvedValue(true as never);
+  const onNotice = vi.fn();
+  const page = (hidden: boolean) => <ChangesPanel project={gitProj} sessions={[]} hidden={hidden} onClose={() => {}} onNotice={onNotice} />;
+  const view = render(page(false));
+  await screen.findByLabelText("a.txt 커밋에 포함");
+  const box = screen.getByLabelText<HTMLTextAreaElement>("커밋 메시지");
+  fireEvent.change(box, { target: { value: "보낸 글" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Git 커밋/ })); });
+  view.rerender(page(true));
+  view.rerender(page(false));
+  expect(box.readOnly).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /Git 커밋/ }).disabled).toBe(true);
+  view.rerender(page(true));
+  await act(async () => finish("ok"));
+  expect(onNotice).toHaveBeenCalledWith("web-portal: 커밋 완료!");
+  expect([box.readOnly, box.value]).toEqual([false, ""]);
+});
+
+test("다시 읽지 못하면 옛 목록으로 커밋할 수 없다", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  let fail = false;
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) =>
+    cmd !== "get_changes" ? Promise.resolve([]) : fail ? Promise.reject("읽기 오류") : Promise.resolve(summary("a.txt")));
+  render(<ChangesPanel project={gitProj} sessions={[]} onClose={() => {}} />);
+  await screen.findByLabelText("a.txt 커밋에 포함");
+  fail = true;
+  fireEvent.click(screen.getByRole("button", { name: "새로 고침" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("읽기 오류");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /Git 커밋/ }).disabled).toBe(true);
+});
+
+test("너무 커서 담지 못한 비교를 변경 없음으로 보이지 않는다", async () => {
+  await mockDiff(["a.js"], fileDiff("", { partial: true }));
+  render(<ChangesPanel project={gitProj} sessions={[]} onClose={() => {}} />);
+  fireEvent.click(await screen.findByText("a.js"));
+  expect(await screen.findByText(/너무 커서/)).toBeTruthy();
+});
+
+test("앱 상태가 새 객체로 와도 다시 읽지 않고, 보던 worktree의 세션이 지워지면 프로젝트 폴더로 돌아간다", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const read: string[] = [];
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args: { projectPath: string }) => {
+    if (cmd !== "get_changes") return Promise.resolve([]);
+    read.push(args.projectPath);
+    return Promise.resolve(summary("a.txt"));
+  });
+  const page = (sessions: typeof wtSessions) => <ChangesPanel project={{ ...gitProj }} sessions={sessions} onClose={() => {}} />;
+  const view = render(page(wtSessions));
+  await screen.findByLabelText("a.txt 커밋에 포함");
+  view.rerender(page(wtSessions));
+  expect(read).toEqual([gitProj.path]);
+  const to = wtSessions.find((x) => x.worktreePath)!.worktreePath!;
+  fireEvent.change(screen.getByLabelText("작업 폴더"), { target: { value: to } });
+  await screen.findByLabelText("a.txt 커밋에 포함");
+  view.rerender(page([]));
+  await screen.findByLabelText("a.txt 커밋에 포함");
+  expect(read).toEqual([gitProj.path, to, gitProj.path]);
+});
+
+test("다시 읽는 동안에도 보던 비교를 그대로 둔다", async () => {
+  await mockDiff(["a.js"], fileDiff("@@ -1 +1 @@\n-a\n+b\n"));
+  render(<ChangesPanel project={gitProj} sessions={[]} onClose={() => {}} />);
+  fireEvent.click(await screen.findByText("a.js"));
+  const pane = await screen.findByRole("region", { name: /^기존/ });
+  fireEvent.click(screen.getByRole("button", { name: "새로 고침" }));
+  await act(async () => {});
+  expect(screen.getByRole("region", { name: /^기존/ })).toBe(pane);
 });

@@ -232,14 +232,10 @@ mod tests {
     fn stopping_ends_the_whole_family_at_once() {
         let start = std::time::Instant::now();
         let mut lines = 0;
-        run(cmd("ping -n 60 127.0.0.1", ""), |p| {
-            let p = Arc::clone(p);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(700));
-                p.kill();
-            });
-        }, |_, _| {
+        // 정한 시간 뒤가 아니라 첫 줄을 받은 뒤에 멈춘다. PC가 바쁘면 그때까지 아무 줄도 오지 않을 수 있다.
+        run(cmd("ping -n 60 127.0.0.1", ""), |_| {}, |p, _| {
             lines += 1;
+            p.kill();
             false
         })
         .unwrap();

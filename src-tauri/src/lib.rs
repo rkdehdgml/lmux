@@ -11,6 +11,7 @@ mod codex_switch;
 mod context;
 mod control;
 mod events;
+mod file_diff;
 mod hook_server;
 mod hooks;
 mod identity;
@@ -1671,7 +1672,7 @@ fn get_git_branch(project_path: &str) -> Option<String> {
 }
 
 #[tauri::command(async)]
-async fn get_diff(project_path: String, file_path: String, is_git: bool) -> Result<String, String> {
+async fn get_diff(project_path: String, file_path: String, is_git: bool) -> Result<file_diff::FileDiff, String> {
     if is_git {
         blocking!(changes::git_diff_file(&project_path, &file_path)).map_err(|e| e.to_string())
     } else {

@@ -86,7 +86,6 @@ type Modal =
   | { type: "account-restart"; session: SessionRecord }
   | { type: "edit-session"; session: SessionRecord }
   | { type: "accounts" }
-  | { type: "changes"; project: Project }
   | { type: "settings"; tab?: SettingsTab }
   | { type: "quick" }
   | { type: "need" }
@@ -150,20 +149,40 @@ export default function App() {
   const menus = wfEnabled || noteDirty;
   const screen = screenOf(place, menus);
   /** 채팅은 "작업"의 화면을 그대로 둔 채 그 위를 덮는다. 돌아오면 보던 화면이 그대로 있다. */
-  const [space, setSpace] = useState<Space>("work");
+  const [space, setSpaceRaw] = useState<Space>("work");
+  /** 변경 사항 페이지로 보고 있는 프로젝트. 보던 화면 위를 덮고, 다른 화면으로 옮기면 닫힌다. */
+  const [changesId, setChangesId] = useState<string>();
+  /** 한 번이라도 연 프로젝트. 페이지를 숨긴 채 남겨 쓰던 메시지와 고른 파일을 지킨다. */
+  const [changesSeen, setChangesSeen] = useState<string[]>([]);
+  const changesOpen = state?.projects.find((p) => p.id === changesId);
+  const changesOpenRef = useRef(false);
+  changesOpenRef.current = !!changesOpen;
+  const showChanges = useCallback((id: string | undefined) => {
+    setChangesId(id);
+    if (id) setChangesSeen((seen) => (seen.includes(id) ? seen : [...seen, id]));
+  }, []);
+  const setSpace = useCallback((to: Space) => {
+    setChangesId(undefined);
+    setSpaceRaw(to);
+  }, []);
   const inChat = space === "chat";
   const spaceRef = useRef(space);
   useEffect(() => {
     spaceRef.current = space;
   }, [space]);
-  const pageOpen = inChat || screen !== "term";
-  const chat = useChat(inChat, setNotice);
-  const goChat = chat.go;
+  const pageOpen = inChat || screen !== "term" || !!changesOpen;
+  const chatHook = useChat(inChat && !changesOpen, setNotice);
+  const chatGo = chatHook.go;
+  const goChat = useCallback<typeof chatGo>((...to) => {
+    setChangesId(undefined);
+    return chatGo(...to);
+  }, [chatGo]);
+  const chat = { ...chatHook, go: goChat };
   const goScreen = useCallback((to: Screen) => {
     setHomeFocus(undefined);
     setSpace("work");
     setPlace(goTo(to, noteDirty));
-  }, [noteDirty]);
+  }, [noteDirty, setSpace]);
   const [sidebarHidden, setSidebarHidden] = useState(() => {
     try {
       return localStorage.getItem("lmux.sidebarHidden") === "1";
@@ -534,9 +553,17 @@ export default function App() {
     return state?.projects.find((p) => p.id === session?.projectId);
   };
   const changesProject = projectOf(shownIds[view.focus]) ?? shownIds.map(projectOf).find(Boolean) ?? state?.projects[0];
+  const closeChanges = useCallback(() => {
+    setChangesId(undefined);
+    // 터미널로 돌아오면 바로 칠 수 있게 하고, 다른 화면이면 초점이 사라지지 않게 연 단추에 둔다.
+    if (inChat || screen !== "term") document.querySelector<HTMLElement>("[data-changes-anchor]")?.focus();
+    else setFocusTick((n) => n + 1);
+  }, [inChat, screen]);
+  /** 한 번 더 누르면 보던 화면으로 돌아간다. */
   const openChanges = useCallback(() => {
-    if (changesProject) setModal({ type: "changes", project: changesProject });
-  }, [changesProject]);
+    if (changesOpen) closeChanges();
+    else showChanges(changesProject?.id);
+  }, [changesOpen, changesProject, closeChanges, showChanges]);
 
   // 터미널보다 먼저 받아, 앱 단축키는 셸에 보내지 않는다. 판정은 설정 화면의 표와 같은 `appShortcut`이다.
   useEffect(() => {
@@ -753,7 +780,9 @@ export default function App() {
   };
   const pressMenu = (to: Page) => {
     setHomeFocus(undefined);
-    setPlace((p) => press({ ...p, at: screen }, to, noteDirty));
+    setChangesId(undefined);
+    // 변경 사항에 덮인 화면의 메뉴는 끄는 것이 아니라 다시 보이는 것이다.
+    setPlace((p) => press({ ...p, at: changesOpen ? "term" : screen }, to, noteDirty));
     setFocusTick((n) => n + 1); // 터미널로 돌아오면 바로 칠 수 있게 한다
   };
   /** 방향키로 옮길 때는 초점을 탭에 둔다. */
@@ -821,7 +850,7 @@ export default function App() {
           approve(session.id, run, h.live.request, choice);
         }}
         conflictFiles={conflictFiles}
-        onOpenChanges={() => setModal({ type: "changes", project })}
+        onOpenChanges={() => showChanges(project.id)}
       />
     );
   };
@@ -861,7 +890,7 @@ export default function App() {
     goChat({ at: "room", id });
   };
   /** 전체를 덮는 창 뒤의 화면은 누르거나 Tab으로 갈 수 없게 한다. */
-  const covered = modal?.type === "settings" || modal?.type === "accounts" || modal?.type === "changes";
+  const covered = modal?.type === "settings" || modal?.type === "accounts";
   const quickCommands = (): QuickCommand[] => {
     const app = (shortcut: AppShortcut, label: string, keys?: string): QuickCommand[] =>
       pageOpen && PAGE_BLOCKED.includes(shortcut.type)
@@ -922,7 +951,7 @@ export default function App() {
         )}
         <div className="side-work" hidden={inChat}>
         <WorkMenu
-          screen={screen}
+          screen={changesOpen ? "term" : screen}
           menus={menus}
           onNewSession={() => execRef.current({ type: "newSession" })}
           onFind={() => setModal({ type: "quick" })}
@@ -991,7 +1020,7 @@ export default function App() {
           />
         )}
         <div className="topbar-spacer" data-tauri-drag-region />
-        <TopActions need={needN} changesOf={changesProject?.name} keys={!pageOpen} onNeed={() => setModal({ type: "need" })} onChanges={openChanges} />
+        <TopActions need={needN} changesOf={changesProject?.name} open={!!changesOpen} onNeed={() => setModal({ type: "need" })} onChanges={openChanges} />
       </header>
       <WindowButtons onError={setNotice} />
       </div>
@@ -1000,7 +1029,7 @@ export default function App() {
           {(screen !== "term" || noteDirty) && (
             <HomeView
               screen={screen === "term" ? "ob" : screen}
-              hidden={inChat || screen === "term"}
+              hidden={inChat || screen === "term" || !!changesOpen}
               leaving={place.leaving}
               onLeave={(discard) => setPlace((p) => ({ at: discard ? (p.leaving ?? p.at) : "ob" }))}
               focusRun={homeFocus}
@@ -1024,7 +1053,7 @@ export default function App() {
           {(inChat || chat.dirty) && (
             <ChatMain
               chat={chat}
-              hidden={!inChat}
+              hidden={!inChat || !!changesOpen}
               projects={state.projects}
               runs={wfRuns}
               flowEnabled={wfEnabled}
@@ -1034,8 +1063,8 @@ export default function App() {
                 const adopted = setState(next);
                 reloadRuns();
                 if (unlinked) setNotice(unlinked);
-                if (spaceRef.current !== "chat") {
-                  // 기다리는 동안 "작업"으로 옮겼으면 보던 화면을 바꾸지 않고 뒤에서 시작한다.
+                if (spaceRef.current !== "chat" || changesOpenRef.current) {
+                  // 기다리는 동안 "작업"이나 변경 사항으로 옮겼으면 보던 화면을 바꾸지 않고 뒤에서 시작한다.
                   for (const id of sessionIds) void start(id);
                   if (!unlinked) setNotice((now) => [now, "대화방에서 부탁한 워크플로를 시작했어요"].filter(Boolean).join(" · "));
                   return;
@@ -1047,6 +1076,16 @@ export default function App() {
               }}
             />
           )}
+          {state.projects.filter((p) => changesSeen.includes(p.id)).map((p) => (
+            <ChangesPanel
+              key={p.id}
+              project={p}
+              hidden={p.id !== changesOpen?.id}
+              sessions={state.sessions.filter((s) => s.projectId === p.id)}
+              onClose={closeChanges}
+              onNotice={(text) => setNotice((now) => [now, text].filter(Boolean).join(" · "))}
+            />
+          ))}
           {/* 다른 화면이 덮고 있는 동안 뒤 터미널로 초점·입력이 가지 않게 한다 */}
           <div style={{ display: "contents" }} inert={pageOpen}>
           <PaneGrid
@@ -1198,13 +1237,6 @@ export default function App() {
           <ClaudeSwitch onNotice={setNotice} />
           <CodexSwitch onNotice={setNotice} />
         </LiveAccountsPanel>
-      )}
-      {modal?.type === "changes" && (
-        <ChangesPanel
-          project={modal.project}
-          sessions={state.sessions.filter((s) => s.projectId === modal.project.id)}
-          onClose={close}
-        />
       )}
       {modal?.type === "quick" && (
         <QuickSwitch

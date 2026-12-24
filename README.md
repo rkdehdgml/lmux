@@ -45,7 +45,7 @@ Claude 세션은 훅으로 상태와 컨텍스트 사용률을 읽어 옵니다.
 에이전트가 바꾼 파일과 diff를 앱 안에서 보고, **체크한 파일만** 커밋합니다. Git과 SVN을 모두 지원합니다.
 두 세션이 같은 파일을 고치면 경고합니다.
 
-<p align="center"><img src="docs/images/changes.png" alt="변경된 파일과 diff, 커밋 메시지를 보여 주는 변경 사항 창" width="820" /></p>
+<p align="center"><img src="docs/images/changes.png" alt="변경된 파일과 diff, 커밋 메시지를 보여 주는 변경 사항 화면" width="820" /></p>
 
 ### ④ 반복되는 흐름은 묶어 둔다
 

@@ -1,11 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type ChangedFile, type ChangeSummary, type GitWorktreeInfo, type Project, type SessionRecord } from "./api";
-import useEsc from "./useEsc";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { api, type ChangedFile, type ChangeSummary, type FileDiff, type GitWorktreeInfo, type Project, type SessionRecord } from "./api";
+import { DiffView } from "./DiffView";
+import { CloseIcon } from "./icons";
+import { isSource } from "./sideBySide";
+import "./changes.css";
 
 type Props = {
   project: Project;
   sessions: SessionRecord[];
+  /** 다른 화면으로 옮긴 동안 숨긴다. 쓰던 메시지·고른 파일·작업 폴더·진행 중인 커밋을 잃지 않게 지우지 않는다. */
+  hidden?: boolean;
   onClose: () => void;
+  /** 숨어 있는 동안 끝난 커밋·되돌리기의 결과를 알린다. */
+  onNotice?: (text: string) => void;
 };
 
 type SessionFilter = "all" | string;
@@ -19,15 +26,7 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 function KindBadge({ kind }: { kind: "svn" | "git" | "folder" }) {
-  const color = `color-mix(in srgb, var(--${kind === "svn" ? "svn" : "git"}-text) 18%, transparent)`;
-  const text = kind === "svn" ? "SVN" : "Git";
-  const textColor = `var(--${kind === "svn" ? "svn" : "git"}-text)`;
-  if (kind === "folder") return null;
-  return (
-    <span style={{ background: color, color: textColor, fontSize: "10.5px", fontWeight: 600, borderRadius: 5, padding: "1px 6px", lineHeight: "16px" }}>
-      {text}
-    </span>
-  );
+  return kind === "folder" ? null : <span className={`changes-kind ${kind}`}>{kind === "svn" ? "SVN" : "Git"}</span>;
 }
 
 function SessionBadge({ sessionIds, sessions }: { sessionIds: string[]; sessions: SessionRecord[] }) {
@@ -78,26 +77,34 @@ function FileLine({
         <span className="mono" style={{ color: STATUS_COLOR[file.status] ?? "var(--muted)", fontSize: 11 }}>
           {STATUS_LABEL[file.status] ?? file.status}
         </span>
-        <span className="changes-file-name">{file.relPath}</span>
+        <span className="changes-file-name">
+          <span>{file.relPath.split(/[\\/]/).pop()}</span>
+          <span className="dim changes-file-dir">{file.relPath.split(/[\\/]/).slice(0, -1).join("/")}</span>
+        </span>
         <SessionBadge sessionIds={file.sessionIds} sessions={sessions} />
       </button>
     </div>
   );
 }
 
-export default function ChangesPanel({ project: base, sessions, onClose }: Props) {
+/** 변경 사항 페이지. 가운데 화면을 덮고, 왼쪽에서 고른 파일을 오른쪽에서 기존과 비교한다. */
+export default function ChangesPanel({ project: base, sessions, hidden = false, onClose, onNotice }: Props) {
   // worktree 세션이 있으면 그 세션의 작업 폴더로 바꿔 볼 수 있다.
   const [root, setRoot] = useState(base.path);
-  const project = useMemo(() => ({ ...base, path: root }), [base, root]);
+  // 앱 상태가 바뀔 때마다 base는 새 객체로 온다. 값이 같으면 다시 읽지 않는다(숨은 페이지까지 모두 읽게 된다).
+  const { id, name, kind } = base;
+  const project = useMemo(() => ({ id, name, kind, path: root }), [id, name, kind, root]);
   const [summary, setSummary] = useState<ChangeSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [diff, setDiff] = useState<string>("");
+  const [diff, setDiff] = useState<FileDiff>();
   const [diffError, setDiffError] = useState<string | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [checkedFiles, setCheckedFiles] = useState<Set<string>>(new Set());
+  const uid = useId(); // 숨겨 둔 다른 프로젝트의 페이지와 겹치지 않게 한다
   const [commitMsg, setCommitMsg] = useState("");
+  const pageRef = useRef<HTMLDivElement>(null);
   const [picked, setFilter] = useState<SessionFilter>("all");
   const [worktrees, setWorktrees] = useState<GitWorktreeInfo[]>([]);
   const [toast, setToast] = useState<string | null>(null);
@@ -113,28 +120,33 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
   // 확인창이 비동기라 단추를 연달아 누를 수 있다. 잠금은 ref로 하고 busy는 화면 표시용이다.
   const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
-  const closingRef = useRef(false);
   const aliveRef = useRef(true);
   useEffect(() => {
     aliveRef.current = true;
     return () => { aliveRef.current = false; };
   }, []);
 
+  const noticeRef = useRef(onNotice);
+  noticeRef.current = onNotice;
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
   const showToast = useCallback((msg: string) => {
+    if (!aliveRef.current || hiddenRef.current) return noticeRef.current?.(`${base.name}: ${msg}`);
     setToast(msg);
     if (toastRef.current) clearTimeout(toastRef.current);
     toastRef.current = setTimeout(() => setToast(null), 3000);
-  }, []);
+  }, [base.name]);
 
   /** 보던 파일을 닫는다. 읽는 중이던 비교의 늦은 응답도 버린다. */
   const clearDiff = useCallback(() => {
     diffSeq.current += 1;
     setSelectedFile(null);
-    setDiff("");
+    setDiff(undefined);
     setDiffError(null);
     setDiffLoading(false);
   }, []);
 
+  const known = useRef(new Set<string>());
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     const stale = () => seq !== loadSeq.current;
@@ -144,37 +156,77 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
       const s = await api.getChanges(project.path);
       if (stale()) return;
       setSummary(s);
-      setCheckedFiles(new Set(s.files.map(f => f.relPath)));
+      // 새로 나온 파일은 고르고, 사용자가 뺀 파일은 다시 읽어도 뺀 채로 둔다.
+      const seen = known.current;
+      known.current = new Set(s.files.map(f => f.relPath));
+      setCheckedFiles(prev => new Set([...known.current].filter(p => prev.has(p) || !seen.has(p))));
       if (project.kind === "git") {
         const wt = await api.gitWorktreeList(project.path);
         if (stale()) return;
         setWorktrees(wt);
       }
     } catch (e) {
-      if (!stale()) setError(String(e));
+      if (!stale()) {
+        // 옛 목록으로 커밋하지 않게 한다.
+        setSummary(null);
+        setError(String(e));
+      }
     } finally {
       if (!stale()) setLoading(false);
     }
   }, [project]);
 
   useEffect(() => { load(); }, [load]);
+
+  /** 작업 폴더를 바꾼다. 이전 폴더의 목록·선택·diff를 비워, 새 목록이 오기 전에 잘못 커밋하지 않게 한다. */
+  const changeRoot = useCallback((to: string) => {
+    setSummary(null);
+    known.current = new Set();
+    setCheckedFiles(new Set());
+    clearDiff();
+    setRoot(to);
+  }, [clearDiff]);
+  // 보던 worktree의 세션이 지워지면 프로젝트 폴더로 돌아간다.
+  const rootGone = root !== base.path && !sessions.some((x) => x.worktreePath === root);
+  useEffect(() => {
+    if (rootGone) changeRoot(base.path);
+  }, [rootGone, changeRoot, base.path]);
   useEffect(() => () => { if (toastRef.current) clearTimeout(toastRef.current); }, []);
 
-  const selectFile = useCallback(async (relPath: string) => {
+  const selectFile = useCallback(async (relPath: string, again = false) => {
     const seq = ++diffSeq.current;
     const current = () => seq === diffSeq.current && rootRef.current === project.path;
     setSelectedFile(relPath);
-    setDiffLoading(true);
     setDiffError(null);
+    // 보던 파일을 다시 읽을 때는 새 내용이 올 때까지 그대로 두어 보던 줄을 잃지 않게 한다.
+    if (!again) setDiff(undefined);
+    if (!isSource(relPath)) return setDiffLoading(false); // 문서는 읽지 않고 안내만 보인다
+    setDiffLoading(!again);
     try {
       const d = await api.getDiff(project.path, relPath, project.kind === "git");
       if (current()) setDiff(d);
     } catch (e) {
-      if (current()) { setDiff(""); setDiffError(String(e)); }
+      if (current()) { setDiff(undefined); setDiffError(String(e)); }
     } finally {
       if (current()) setDiffLoading(false);
     }
   }, [project]);
+
+  /** 목록과 보던 비교를 다시 읽는다. */
+  const reload = useCallback(() => {
+    void load();
+    if (selectedFile) void selectFile(selectedFile, true);
+  }, [load, selectFile, selectedFile]);
+  // 다시 보일 때마다 그사이 바뀐 것을 읽는다(커밋하는 중이면 끝난 뒤에 스스로 읽는다). 처음은 위에서 읽는다.
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  const shownBefore = useRef(false);
+  useEffect(() => {
+    if (hidden) return;
+    pageRef.current?.focus();
+    if (shownBefore.current && !busyRef.current) reloadRef.current();
+    shownBefore.current = true;
+  }, [hidden]);
 
   const toggleCheck = useCallback((relPath: string, v: boolean) => {
     setCheckedFiles(prev => {
@@ -255,6 +307,9 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
   }, [project, targetFiles, load, showToast, clearDiff]);
 
   const handleUpdate = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
     try {
       const r = await api.svnUpdate(project.path);
       if (rootRef.current !== project.path) {
@@ -262,26 +317,14 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
         return;
       }
       showToast(r || "svn update 완료!");
-      load();
-    } catch (e) {
-      showToast(String(e));
-    }
-  }, [project, load, showToast]);
-
-  // 작성한 커밋 메시지가 있으면 닫기 전에 확인한다.
-  const close = async () => {
-    if (closingRef.current) return;
-    if (!commitMsg.trim()) return onClose();
-    closingRef.current = true;
-    try {
-      if ((await window.confirm("작성한 커밋 메시지가 사라져요. 닫을까요?")) === true) onClose();
+      reloadRef.current();
     } catch (e) {
       showToast(String(e));
     } finally {
-      closingRef.current = false;
+      busyRef.current = false;
+      setBusy(false);
     }
-  };
-  useEsc(() => void close());
+  }, [project, showToast]);
 
   const revisionLine = summary
     ? summary.kind === "svn"
@@ -295,95 +338,74 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
     new Set(summary?.files.flatMap(f => f.sessionIds) ?? [])
   ).map(id => sessions.find(s => s.id === id)).filter(Boolean) as SessionRecord[];
 
+  const beforeLabel = project.kind === "svn" ? "기존 · 받아 온 원본(BASE)" : "기존 · 마지막 커밋";
   return (
-    <div className="changes-overlay" data-overlay role="dialog" aria-labelledby="mg-title">
-      <div className="changes-panel">
-        {/* Header */}
-        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "20px 24px", flexWrap: "wrap" }}>
-          <div style={{ flex: 1, minWidth: 240 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <h2 id="mg-title" style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>
-                변경 사항 · {project.name}
-              </h2>
-              <KindBadge kind={project.kind} />
-            </div>
-            {sessions.some((x) => x.worktreePath) && (
-              <label className="muted" style={{ fontSize: "12.5px", display: "block", marginTop: 3 }}>
-                작업 폴더{" "}
-                <select
-                  className="input"
-                  aria-label="작업 폴더"
-                  value={root}
-                  onChange={(e) => {
-                    // 이전 폴더의 목록·선택·diff를 비워, 새 목록이 오기 전에 잘못 커밋하지 않게 한다.
-                    setSummary(null);
-                    setCheckedFiles(new Set());
-                    clearDiff();
-                    setRoot(e.target.value);
-                  }}
-                >
-                  <option value={base.path}>프로젝트 폴더</option>
-                  {sessions
-                    .filter((x) => x.worktreePath)
-                    .map((x) => (
-                      <option key={x.id} value={x.worktreePath ?? ""}>
-                        {x.name} (worktree)
-                      </option>
-                    ))}
-                </select>
-              </label>
-            )}
-            {!loading && summary && (
-              <div className="muted" style={{ fontSize: "12.5px", marginTop: 3 }}>
-                {revisionLine} · 파일 {summary.files.length}개&nbsp;
-                {summary.addCount !== null && <span className="mono" style={{ color: "var(--done)" }}>+{summary.addCount}</span>}&nbsp;
-                {summary.delCount !== null && <span className="mono" style={{ color: "var(--error)" }}>−{summary.delCount}</span>}
-              </div>
-            )}
+    <div
+      className="changes-page"
+      hidden={hidden}
+      ref={pageRef}
+      tabIndex={-1}
+      role="region"
+      aria-labelledby={`${uid}-title`}
+      onKeyDown={(e) => {
+        // 글을 쓰는 중이거나 한글을 조합하는 중의 Esc로 화면이 바뀌지 않게 한다.
+        if (e.key !== "Escape" || e.nativeEvent.isComposing || (e.target as HTMLElement).matches("textarea, select")) return;
+        e.preventDefault();
+        onClose();
+      }}
+    >
+      <div className="changes-head">
+        <h2 id={`${uid}-title`}>변경 사항 · {project.name}</h2>
+        <KindBadge kind={project.kind} />
+        {!loading && summary && (
+          <span className="muted">
+            {revisionLine} · 파일 {summary.files.length}개{" "}
+            {summary.addCount !== null && <span className="mono" style={{ color: "var(--done)" }}>+{summary.addCount}</span>}{" "}
+            {summary.delCount !== null && <span className="mono" style={{ color: "var(--error)" }}>−{summary.delCount}</span>}
+          </span>
+        )}
+        {sessions.some((x) => x.worktreePath) && (
+          <label className="muted">
+            작업 폴더{" "}
+            <select
+              className="input"
+              aria-label="작업 폴더"
+              value={root}
+              onChange={(e) => changeRoot(e.target.value)}
+            >
+              <option value={base.path}>프로젝트 폴더</option>
+              {sessions
+                .filter((x) => x.worktreePath)
+                .map((x) => (
+                  <option key={x.id} value={x.worktreePath ?? ""}>
+                    {x.name} (worktree)
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
+        <span className="spacer" />
+        {uniqueSessions.length > 0 && (
+          <div role="group" aria-label="세션별 보기" className="changes-filter">
+            <button className="btn" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>전체</button>
+            {uniqueSessions.map(s => (
+              <button key={s.id} className="btn" aria-pressed={filter === s.id} onClick={() => setFilter(s.id)}>{s.name}</button>
+            ))}
           </div>
+        )}
+        <button className="btn" disabled={busy || loading} onClick={reload}>새로 고침</button>
+        <button className="btn ghost icon-btn" onClick={onClose} aria-label="닫기" title="닫고 돌아가기 (Esc)"><CloseIcon /></button>
+      </div>
 
-          {/* Session filter tabs */}
-          {uniqueSessions.length > 0 && (
-            <div role="group" aria-label="세션별 보기" style={{ display: "flex", gap: 4, background: "var(--bg)", borderRadius: 9, padding: 3 }}>
-              <button
-                className="btn"
-                style={{ padding: "6px 10px", background: filter === "all" ? "var(--control)" : "transparent", color: filter === "all" ? undefined : "var(--muted)" }}
-                onClick={() => setFilter("all")}
-              >
-                전체
-              </button>
-              {uniqueSessions.map(s => (
-                <button
-                  key={s.id}
-                  className="btn"
-                  style={{ padding: "6px 10px", background: filter === s.id ? "var(--control)" : "transparent", color: filter === s.id ? undefined : "var(--muted)" }}
-                  onClick={() => setFilter(s.id)}
-                >
-                  {s.name}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <button className="btn" style={{ background: "transparent", padding: 6 }} onClick={() => void close()} aria-label="닫기">
-            <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M6 6l12 12M18 6L6 18" />
-            </svg>
-          </button>
-        </div>
-
-        {/* Body */}
-        <div style={{ display: "flex", flexWrap: "wrap", minHeight: 420, gap: 0, margin: "0 16px", background: "var(--bg)", borderRadius: 12, overflow: "hidden" }}>
-          {/* Left: file list */}
-          <div style={{ flex: "1 1 300px", maxWidth: 340, padding: "10px 8px", display: "flex", flexDirection: "column", gap: 2, background: "var(--surface-2)" }}>
-            {loading ? (
-              <div role="status" style={{ padding: "24px 10px", color: "var(--muted)", fontSize: 13, textAlign: "center" }}>
-                불러오는 중…
-              </div>
+      <div className="changes-body">
+        <div className="changes-left">
+          <div className="changes-files">
+            {loading && !summary ? (
+              <p role="status" className="changes-empty">불러오는 중…</p>
             ) : error ? (
-              <div style={{ padding: "12px 10px", color: "var(--error)", fontSize: 13 }}>{error}</div>
+              <p role="alert" className="changes-empty error">{error}</p>
             ) : visibleFiles.length === 0 ? (
-              <div className="dim" style={{ padding: "12px 10px", fontSize: 13 }}>변경된 파일이 없어요.</div>
+              <p className="changes-empty">변경된 파일이 없어요.</p>
             ) : (
               visibleFiles.map(f => (
                 <FileLine
@@ -397,83 +419,51 @@ export default function ChangesPanel({ project: base, sessions, onClose }: Props
                 />
               ))
             )}
-            <div className="dim" style={{ fontSize: "11.5px", padding: "10px 10px 0", lineHeight: "18px" }}>
-              세션이 고친 파일을 자동으로 표시해요. 체크한 파일만 커밋돼요.
-            </div>
           </div>
-
-          {/* Right: diff viewer */}
-          <div style={{ flex: "999 1 480px", minWidth: 0, overflow: "auto" }}>
-            {selectedFile && (
-              <div style={{ padding: "12px 18px", fontSize: 12, display: "flex", alignItems: "center", gap: 8, fontFamily: "var(--mono)", color: "var(--muted)" }}>
-                {selectedFile}
-              </div>
-            )}
-            {diffLoading ? (
-              <div role="status" style={{ padding: "24px 18px", color: "var(--muted)", fontSize: 13 }}>불러오는 중…</div>
-            ) : diffError ? (
-              <div role="alert" style={{ padding: "24px 18px", color: "var(--error)", fontSize: 13, whiteSpace: "pre-wrap" }}>{diffError}</div>
-            ) : diff ? (
-              <pre className="changes-diff-code">{diff}</pre>
-            ) : (
-              <div className="dim" style={{ padding: "24px 18px", fontSize: 13 }}>{selectedFile ? "마지막 커밋과 비교해 달라진 내용이 없어요." : "파일을 클릭하면 diff가 표시돼요."}</div>
+          <div className="changes-commit">
+            <label htmlFor={`${uid}-msg`}>커밋 메시지</label>
+            <textarea id={`${uid}-msg`} rows={3} value={commitMsg} readOnly={busy} onChange={e => setCommitMsg(e.target.value)} placeholder="체크한 파일만 커밋돼요" />
+            <div className="row">
+              {project.kind === "svn" && (
+                <>
+                  <button className="btn" disabled={busy} title="커밋하기 전에 서버의 변경을 먼저 받아요" onClick={handleUpdate}>업데이트 (svn update)</button>
+                  <button className="btn" disabled={busy || loading || !summary} onClick={handleRevert}>되돌리기 (svn revert)</button>
+                </>
+              )}
+              <button className="btn primary" disabled={busy || loading || !summary} onClick={handleCommit}>
+                {project.kind === "svn" ? `파일 ${checkedCount}개 SVN 커밋` : `파일 ${checkedCount}개 Git 커밋`}
+              </button>
+            </div>
+            {project.kind === "git" && worktrees.length > 1 && (
+              <details>
+                <summary className="muted">Git 워크트리 {worktrees.length}개</summary>
+                {worktrees.map(wt => (
+                  <div key={wt.path} className="dim" title={wt.path}>
+                    <span className="mono muted">{wt.branch}</span> {wt.path} {wt.isLocked && <span style={{ color: "var(--waiting)" }}>잠김</span>}
+                  </div>
+                ))}
+              </details>
             )}
           </div>
         </div>
 
-        {/* Footer */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "16px 24px 22px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <label htmlFor="mg-msg" style={{ fontSize: 13, fontWeight: 500, color: "var(--text)", flex: 1 }}>커밋 메시지</label>
-          </div>
-          <textarea
-            id="mg-msg"
-            className="mono"
-            rows={2}
-            value={commitMsg}
-            onChange={e => setCommitMsg(e.target.value)}
-            placeholder="커밋 메시지를 입력하세요"
-            style={{ fontSize: 13, background: "var(--bg)", border: "1px solid var(--control)", borderRadius: 9, color: "var(--text)", padding: "10px 12px", resize: "none", fontFamily: "var(--mono)" }}
-          />
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            {project.kind === "svn" && (
-              <span className="dim" style={{ fontSize: 12, flex: 1 }}>
-                커밋 전에 <span className="mono">svn update</span>로 서버 변경을 먼저 받아요
-              </span>
-            )}
-            {project.kind === "svn" && (
-              <>
-                <button className="btn" onClick={handleUpdate}>업데이트 (svn update)</button>
-                <button className="btn" disabled={busy} onClick={handleRevert}>되돌리기 (svn revert)</button>
-              </>
-            )}
-            <button className="btn primary" disabled={busy || loading || !summary} onClick={handleCommit}>
-              {project.kind === "svn" ? `파일 ${checkedCount}개 SVN 커밋` : `파일 ${checkedCount}개 Git 커밋`}
-            </button>
-          </div>
-
-          {/* Git worktree section */}
-          {project.kind === "git" && worktrees.length > 0 && (
-            <div style={{ borderTop: "1px solid var(--control)", paddingTop: 10 }}>
-              <div className="dim" style={{ fontSize: "11.5px", marginBottom: 6 }}>Git 워크트리</div>
-              {worktrees.map(wt => (
-                <div key={wt.path} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, padding: "4px 0" }}>
-                  <span className="mono muted">{wt.branch}</span>
-                  <span className="dim" style={{ flex: 1, fontSize: "11px" }}>{wt.path}</span>
-                  {wt.isLocked && <span style={{ color: "var(--waiting)", fontSize: "10.5px" }}>잠김</span>}
-                </div>
-              ))}
-            </div>
+        <div className="changes-right">
+          {selectedFile && <div className="changes-path">{selectedFile}</div>}
+          {diffLoading ? (
+            <p role="status" className="changes-empty">불러오는 중…</p>
+          ) : diffError ? (
+            <p role="alert" className="changes-empty error">{diffError}</p>
+          ) : !selectedFile ? (
+            <p className="changes-empty">왼쪽에서 파일을 누르면 기존 내용과 바뀐 내용을 나란히 보여 줘요.</p>
+          ) : !isSource(selectedFile) || diff?.binary ? (
+            <p className="changes-empty">문서·이미지 같은 파일은 내용을 비교하지 않아요. 소스 파일만 비교해요.</p>
+          ) : (
+            diff && <DiffView diff={diff} before={beforeLabel} after="바뀐 내용 · 지금 파일" />
           )}
         </div>
-
-        {/* Toast */}
-        {toast && (
-          <div role="alert" style={{ position: "absolute", bottom: 20, left: "50%", transform: "translateX(-50%)", background: "var(--control)", color: "var(--text)", padding: "8px 16px", borderRadius: 8, fontSize: 13, boxShadow: "0 4px 16px #000A" }}>
-            {toast}
-          </div>
-        )}
       </div>
+
+      {toast && <div role="alert" className="changes-toast">{toast}</div>}
     </div>
   );
 }

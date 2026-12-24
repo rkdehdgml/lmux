@@ -51,11 +51,10 @@
 .win-buttons .win-close:active { background: #a32417; color: #fff }
 .win-glyph { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1 }
 /* 전체를 덮는 창은 상단 줄 아래에서 시작한다(창 단추를 가리지 않는다). */
-.settings-overlay, .accounts-overlay, .changes-overlay { top: 46px }
+.settings-overlay, .accounts-overlay { top: 46px }
 /* 높이를 고정한다: 탭을 바꾸거나 저장 줄이 나타날 때 창이 움직이면 방금 누른 자리가 어긋난다. */
 .settings-panel { height: min(720px, calc(100vh - 106px)); max-height: none }
 /* 낮은 창에서 넘치면 위쪽부터 보인다(가운데 맞춤이면 머리글이 스크롤로도 닿지 않는 곳으로 간다). */
-.changes-overlay { align-items: safe center }
 
 .topbar .btn { height: 28px; padding: 0 8px; font-size: 13px; flex: none }
 .topbar .icon-btn { padding: 0 6px }

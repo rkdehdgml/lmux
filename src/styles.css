@@ -127,13 +127,6 @@
 [data-theme="light"] .acc-paths { background: #f0f1f4; border-color: #d8dae0; }
 [data-theme="light"] .acc-stat { background: #f0f1f4; }
 /* 변경 사항 패널 */
-[data-theme="light"] .changes-panel {
-  background: #ffffff;
-  box-shadow: 0 30px 80px #00000020, 0 0 0 1px #d8dae0;
-  color: var(--text);
-}
-[data-theme="light"] .changes-diff-code { color: var(--text); }
-[data-theme="light"] .changes-file-row:hover { background: #eff0f3 !important; }
 /* 설정 패널 */
 [data-theme="light"] .settings-panel {
   background: var(--bg);
@@ -1223,16 +1216,13 @@ body.dragging * {
 .accounts-footer { display:flex;align-items:center;gap:10px;font-size:12px;flex-wrap:wrap }
 .accounts-interval { padding:5px 8px;font-size:12px }
 
-/* changes-panel: SVN/Git 변경 사항 모달 (Merge.dc.html 기준) */
-.changes-overlay { position:fixed;inset:0;background:rgba(9,11,14,0.80);z-index:200;display:flex;align-items:center;justify-content:center;padding:40px 16px;overflow-y:auto }
-.changes-panel { position:relative;width:100%;max-width:1080px;background:var(--surface);border-radius:16px;box-shadow:0 30px 80px #000000a0,0 0 0 1px var(--line);display:flex;flex-direction:column;font-family:'Noto Sans KR',sans-serif;color:var(--text) }
+/* 변경 사항 페이지의 파일 줄(나머지는 changes.css) */
 .changes-file-row { display:flex;align-items:center;font-size:13px;border-radius:8px }
 .changes-file-row > input { flex:none;margin:8px 0 8px 10px;cursor:pointer }
 .changes-file-open { flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:8px 10px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer }
 .changes-file-open:focus-visible { outline:2px solid var(--working);outline-offset:-2px }
 .changes-file-name { flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
 .changes-file-row:hover { background:var(--selected) !important }
-.changes-diff-code { font-family:var(--mono);font-size:12.5px;line-height:21px;white-space:pre;padding:0 18px 12px;margin:0;color:var(--text) }
 
 /* settings-panel: 설정 모달 */
 .settings-overlay { position:fixed;inset:0;z-index:300;background:rgba(9,11,14,0.85);display:flex;align-items:center;justify-content:center;padding:30px 16px }
@@ -1569,13 +1559,6 @@ body.dragging * {
 [data-theme="pink"] .acc-card { background: #ffffff; border-color: #f3c2d3; }
 [data-theme="pink"] .acc-paths { background: #ffe6ee; border-color: #f3c2d3; }
 [data-theme="pink"] .acc-stat { background: #ffe6ee; }
-[data-theme="pink"] .changes-panel {
-  background: #ffffff;
-  box-shadow: 0 30px 80px #00000020, 0 0 0 1px #f3c2d3;
-  color: var(--text);
-}
-[data-theme="pink"] .changes-diff-code { color: var(--text); }
-[data-theme="pink"] .changes-file-row:hover { background: #ffe6ee !important; }
 [data-theme="pink"] .settings-panel {
   background: var(--bg);
   color: var(--text); /* 기본 글자색이 밝은 값으로 박혀 있어 라이트에서 제목·이름이 안 보이던 것 */

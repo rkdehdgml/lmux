@@ -68,10 +68,10 @@ export function focusOf(el: Element | null): Focus {
 const WRITES_SESSION: AppShortcut["type"][] = ["approve", "compact"];
 
 /** 터미널을 덮는 화면(홈·워크플로·옵시디언)에서 막는 것: 가려진 세션에 글을 쓰거나 뒤 화면 배치를 바꾸는 단축키. */
-export const PAGE_BLOCKED: AppShortcut["type"][] = [...WRITES_SESSION, "closePane", "split", "focus", "swap", "maximize", "equalize", "leave", "changes"];
+export const PAGE_BLOCKED: AppShortcut["type"][] = [...WRITES_SESSION, "closePane", "split", "focus", "swap", "maximize", "equalize", "leave"];
 
 /**
- * 창이 화면을 덮고 있어 단축키를 적용하면 안 되는지. 대화상자와 전체를 덮는 창(설정·계정·변경 사항)에서는 모두 막고,
+ * 창이 화면을 덮고 있어 단축키를 적용하면 안 되는지. 대화상자와 전체를 덮는 창(설정·계정)에서는 모두 막고,
  * 터미널을 덮는 화면(홈·워크플로·옵시디언)에서는 보이지 않는 세션을 건드리는 것만 막는다(가려진 세션에 승인이 가지 않게).
  */
 export function shortcutCovered(type: AppShortcut["type"], pageOpen: boolean, doc: ParentNode = document): boolean {
