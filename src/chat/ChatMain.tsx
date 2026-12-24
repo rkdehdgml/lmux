@@ -55,7 +55,7 @@ export function ChatMain({ chat, hidden, projects, runs, flowEnabled, onNewRoom,
               <button ref={panelButton} type="button" className="btn ghost icon-btn" aria-label="대화방 설정" title="대화방 설정" aria-pressed={!!chat.panel} onClick={() => setPanel((p) => (p ? undefined : "bots"))}><PanelIcon /></button>
             </header>
             <ChatLog key={room.id} chat={chat} room={room} onReply={onReply} onFlow={onFlow} />
-            <Composer key={`c:${room.id}`} ref={composer} chat={chat} room={room} members={members} folderLabel={folderLabel} onMode={(mode) => void chat.saveRoom(room.id, () => ({ mode }))} />
+            <Composer key={`c:${room.id}`} ref={composer} chat={chat} room={room} members={members} folderLabel={folderLabel} onChange={(change) => void chat.saveRoom(room.id, change)} />
           </section>
           {chat.panel && <RoomPanel chat={chat} room={room} projects={projects} runs={runs} flowEnabled={flowEnabled} onStartFlow={onStartFlow} onClose={() => { setPanel(undefined); panelButton.current?.focus(); }} />}
         </>

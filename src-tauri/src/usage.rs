@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Default, Clone, serde::Serialize)]
@@ -203,7 +204,7 @@ fn collect_codex(sessions_dir: &Path, since: u64, messages: &mut Messages) {
                         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                         .is_some_and(|t| (t.as_millis() as u64) < since);
                     if !stale {
-                        read_codex_jsonl(&path, messages);
+                        read_new(&path, codex_record, messages);
                     }
                 }
             }
@@ -211,49 +212,28 @@ fn collect_codex(sessions_dir: &Path, since: u64, messages: &mut Messages) {
     }
 }
 
-fn read_codex_jsonl(path: &Path, messages: &mut Messages) {
-    use std::io::{BufRead, BufReader, ErrorKind};
-    let Ok(file) = std::fs::File::open(path) else {
-        return;
-    };
-    for line in BufReader::new(file).lines() {
-        let line = match line {
-            Ok(l) => l,
-            Err(e) if e.kind() == ErrorKind::InvalidData => continue,
-            Err(_) => break,
-        };
-        if !line.contains("\"token_usage_record\"") {
-            continue;
-        }
-        let Ok(obj) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        if obj.get("type").and_then(|v| v.as_str()) != Some("token_usage_record") {
-            continue;
-        }
-        let Some(at) = obj
-            .get("timestamp")
-            .and_then(|v| v.as_str())
-            .and_then(iso_to_unix_ms)
-        else {
-            continue;
-        };
-        let Some(usage) = obj.pointer("/payload/usage") else {
-            continue;
-        };
-        let count = |key: &str| usage.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
-        let id = obj.pointer("/payload/response_id").and_then(|v| v.as_str());
-        messages.add(
-            id,
-            at,
-            TokenCounts {
-                input: count("input_tokens"),
-                output: count("output_tokens"),
-                cache_creation: count("cache_write_input_tokens"),
-                cache_read: count("cached_input_tokens"),
-            },
-        );
+fn codex_record(line: &str) -> Option<Record> {
+    if !line.contains("\"token_usage_record\"") {
+        return None;
     }
+    let obj = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    if obj.get("type")?.as_str()? != "token_usage_record" {
+        return None;
+    }
+    let at = iso_to_unix_ms(obj.get("timestamp")?.as_str()?)?;
+    let usage = obj.pointer("/payload/usage")?;
+    let count = |key: &str| usage.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+    let id = obj.pointer("/payload/response_id").and_then(|v| v.as_str());
+    Some((
+        id.map(str::to_string),
+        at,
+        TokenCounts {
+            input: count("input_tokens"),
+            output: count("output_tokens"),
+            cache_creation: count("cache_write_input_tokens"),
+            cache_read: count("cached_input_tokens"),
+        },
+    ))
 }
 
 /// `projects` 아래 폴더 깊이 한도. 대화 로그는 `<프로젝트>/<세션>/subagents/`까지 있다.
@@ -324,60 +304,140 @@ fn collect(dir: &Path, since: u64, messages: &mut Messages, depth: u8) {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .is_some_and(|t| (t.as_millis() as u64) < since);
         if !stale {
-            read_jsonl(&path, messages);
+            read_new(&path, claude_record, messages);
         }
     }
 }
 
-fn read_jsonl(path: &Path, messages: &mut Messages) {
-    use std::io::{BufRead, BufReader, ErrorKind};
-    let Ok(file) = std::fs::File::open(path) else {
+fn claude_record(line: &str) -> Option<Record> {
+    // 대부분의 줄(도구 결과)은 크므로 JSON으로 풀기 전에 거른다.
+    if !line.contains("\"assistant\"") {
+        return None;
+    }
+    let obj = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    if obj.get("type")?.as_str()? != "assistant" {
+        return None;
+    }
+    let at = iso_to_unix_ms(obj.get("timestamp")?.as_str()?)?;
+    let usage = obj.pointer("/message/usage").or_else(|| obj.get("usage"))?;
+    let count = |key: &str| usage.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+    Some((
+        obj.pointer("/message/id").and_then(|v| v.as_str()).map(str::to_string),
+        at,
+        TokenCounts {
+            input: count("input_tokens"),
+            output: count("output_tokens"),
+            cache_creation: count("cache_creation_input_tokens"),
+            cache_read: count("cache_read_input_tokens"),
+        },
+    ))
+}
+
+/// 메시지 id, 시각, 토큰
+type Record = (Option<String>, u64, TokenCounts);
+
+/// 파일 하나에서 지금까지 읽은 것. 기록은 뒤에 덧붙기만 하므로 다음에는 `offset`부터 읽는다.
+#[derive(Default)]
+struct Read {
+    offset: u64,
+    modified: Option<SystemTime>,
+    messages: Messages,
+}
+
+/// 30초마다 7일치 기록(수백 MB)을 처음부터 다시 읽지 않게 한다.
+static READS: LazyLock<Mutex<HashMap<PathBuf, Read>>> = LazyLock::new(Mutex::default);
+/// 넘으면 비우고 다시 읽는다(지워진 파일의 자리가 쌓이지 않게).
+const MAX_READS: usize = 5000;
+
+fn read_new(path: &Path, parse: fn(&str) -> Option<Record>, out: &mut Messages) {
+    let reads = || READS.lock().unwrap_or_else(|e| e.into_inner());
+    // 읽는 동안 잠그지 않도록 꺼내 온다. 동시에 읽는 쪽은 처음부터 읽을 뿐 결과는 같다.
+    let mut read = reads().remove(path).unwrap_or_default();
+    read_from(path, &mut read, parse, out);
+    for (id, (at, tokens)) in &read.messages.by_id {
+        out.add(Some(id), *at, tokens.clone());
+    }
+    out.without_id.extend(read.messages.without_id.iter().cloned());
+    let mut all = reads();
+    if all.len() >= MAX_READS {
+        all.clear();
+    }
+    all.insert(path.to_path_buf(), read);
+}
+
+/// 새로 늘어난 줄만 읽는다. 아직 줄이 끝나지 않은 마지막 글은 이번 합계(`out`)에만 넣고 다음에 다시 읽는다.
+fn read_from(path: &Path, read: &mut Read, parse: fn(&str) -> Option<Record>, out: &mut Messages) {
+    use std::io::{BufRead, BufReader, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
         return;
     };
-    for line in BufReader::new(file).lines() {
-        let line = match line {
-            Ok(line) => line,
-            Err(e) if e.kind() == ErrorKind::InvalidData => continue,
-            // 끊긴 네트워크 경로의 오류는 반복되므로 멈춘다.
-            Err(_) => break,
+    let Ok(meta) = file.metadata() else {
+        return;
+    };
+    let modified = meta.modified().ok();
+    if meta.len() == read.offset && modified == read.modified {
+        return;
+    }
+    // 줄었거나, 길이는 같은데 고쳐졌으면 새 파일이다.
+    if meta.len() <= read.offset {
+        *read = Read::default();
+    }
+    read.modified = modified;
+    if file.seek(SeekFrom::Start(read.offset)).is_err() {
+        return;
+    }
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        // 끊긴 네트워크 경로의 오류는 반복되므로 멈춘다.
+        let Ok(n) = reader.read_until(b'\n', &mut line) else {
+            return;
         };
-        // 대부분의 줄(도구 결과)은 크므로 JSON으로 풀기 전에 거른다.
-        if !line.contains("\"assistant\"") {
-            continue;
+        if n == 0 {
+            return;
         }
-        let Ok(obj) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        if obj.get("type").and_then(|v| v.as_str()) != Some("assistant") {
-            continue;
+        let record = std::str::from_utf8(&line).ok().and_then(parse);
+        let whole = line.ends_with(b"\n");
+        if whole {
+            read.offset += n as u64;
         }
-        let Some(at) = obj
-            .get("timestamp")
-            .and_then(|v| v.as_str())
-            .and_then(iso_to_unix_ms)
-        else {
-            continue;
-        };
-        let Some(usage) = obj.pointer("/message/usage").or_else(|| obj.get("usage")) else {
-            continue;
-        };
-        let count = |key: &str| usage.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
-        messages.add(
-            obj.pointer("/message/id").and_then(|v| v.as_str()),
-            at,
-            TokenCounts {
-                input: count("input_tokens"),
-                output: count("output_tokens"),
-                cache_creation: count("cache_creation_input_tokens"),
-                cache_read: count("cache_read_input_tokens"),
-            },
-        );
+        if let Some((id, at, tokens)) = record {
+            let to = if whole { &mut read.messages } else { &mut *out };
+            to.add(id.as_deref(), at, tokens);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_only_what_was_added_and_starts_over_when_rewritten() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("projects").join("p");
+        std::fs::create_dir_all(&proj).unwrap();
+        let path = proj.join("s.jsonl");
+        let line = |id: &str, input: u32| format!(r#"{{"type":"assistant","timestamp":"2026-11-28T00:30:00.000Z","message":{{"id":"{id}","usage":{{"input_tokens":{input},"output_tokens":0}}}}}}"#);
+        let total = || aggregate_folder(dir.path(), 1_795_824_000_000 + 3_600_000, 0).today.input;
+        let append = |text: &str| write!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(), "{text}").unwrap();
+        std::fs::write(&path, format!("{}\n", line("a", 1))).unwrap();
+        assert_eq!((total(), total()), (1, 1));
+        let half = line("b", 10);
+        append(&half[..20]);
+        assert_eq!(total(), 1, "쓰는 중인 줄은 아직 세지 않는다");
+        append(&half[20..]);
+        assert_eq!((total(), total()), (11, 11), "줄바꿈 전이어도 한 번만 센다");
+        append(&format!("\n{}\n", line("c", 100)));
+        assert_eq!(total(), 111);
+        // 이미 읽은 앞부분은 다시 읽지 않는다.
+        let seen = READS.lock().unwrap().get(&path).unwrap().offset;
+        assert_eq!(seen, std::fs::metadata(&path).unwrap().len());
+        std::fs::write(&path, format!("{}\n", line("d", 5))).unwrap();
+        assert_eq!(total(), 5, "새로 쓴 파일은 처음부터 읽는다");
+    }
 
     // iso_to_unix_ms 테스트
     #[test]

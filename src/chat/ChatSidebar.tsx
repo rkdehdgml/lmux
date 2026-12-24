@@ -1,10 +1,11 @@
-import { type ReactNode, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import type { SessionRecord, WorkflowRun } from "../api";
 import type { AttentionItem } from "../AttentionList";
 import { ChatMenu } from "../SideTop";
 import type { WorkflowTurn } from "../workflow";
 import { chatApi, type Room } from "./api";
 import { Avatar } from "./Avatar";
+import { DeleteRoom, RenameRoom } from "./RoomDialogs";
 import { AGENT_LABEL, colorOf, membersOf, shellOf, showsWhole } from "./rules";
 import { botById, type Chat } from "./useChat";
 
@@ -37,15 +38,67 @@ function NeedItem({ title, text, allow, busy, onOpen }: NeedProps) {
   );
 }
 
+/** 대화방 줄의 메뉴. 오른쪽 클릭이나 ⋯로 연다. */
+function RoomMenu({ room, at, onPick, onClose }: { room: Room; at: { x: number; y: number }; onPick: (what: "rename" | "settings" | "delete") => void; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    box.current?.querySelector("button")?.focus();
+    const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && !(e.target as Element).closest?.('.chat-more[aria-expanded="true"]') && onClose();
+    document.addEventListener("pointerdown", away);
+    window.addEventListener("blur", onClose);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      window.removeEventListener("blur", onClose);
+    };
+  }, [onClose]);
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      e.stopPropagation();
+      return onClose();
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const items = [...(box.current?.querySelectorAll("button") ?? [])];
+    items[(items.indexOf(document.activeElement as HTMLButtonElement) + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+  };
+  return (
+    <div ref={box} className="chat-room-menu" role="menu" aria-label={`${room.name} 메뉴`} style={{ left: at.x, top: Math.min(at.y, window.innerHeight - 124) }} onKeyDown={onKey}>
+      {!room.direct && <button type="button" role="menuitem" onClick={() => onPick("rename")}>이름 바꾸기</button>}
+      <button type="button" role="menuitem" onClick={() => onPick("settings")}>대화방 설정</button>
+      <button type="button" role="menuitem" className="danger" onClick={() => onPick("delete")}>대화방 삭제</button>
+    </div>
+  );
+}
+
 function RoomRow({ room, chat, icon }: { room: Room; chat: Chat; icon: ReactNode }) {
   const here = chat.view.at === "room" && chat.room?.id === room.id;
+  const [menu, setMenu] = useState<{ x: number; y: number }>();
+  const [open, setOpen] = useState<"rename" | "delete">();
+  const more = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => {
+    setMenu(undefined);
+    more.current?.focus();
+  }, []);
+  const pick = (what: "rename" | "settings" | "delete") => {
+    close();
+    if (what !== "settings") return setOpen(what);
+    chat.go({ at: "room", id: room.id });
+    chat.setPanel("bots");
+  };
   return (
-    <button type="button" className="side-row" aria-current={here} onClick={() => chat.go({ at: "room", id: room.id })}>
+    <div className="chat-room-row">
+    <button type="button" className="side-row" aria-current={here} onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }} onClick={() => chat.go({ at: "room", id: room.id })}>
       {icon}
       <span className="side-row-text">{room.name}</span>
       {room.asks.length > 0 ? <small className="chat-wait">확인 필요</small> : room.live ? <small className="dim">답하는 중</small> : null}
       {room.unread > 0 && <span className="count-badge" aria-label={`읽지 않은 글 ${room.unread}`}>{room.unread > 99 ? "99+" : room.unread}</span>}
     </button>
+    <button ref={more} type="button" className="chat-more" aria-label={`대화방 메뉴: ${room.name}`} title="이름 바꾸기, 설정, 삭제" aria-haspopup="menu" aria-expanded={!!menu} onClick={(e) => { if (menu) return close(); const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom + 4 }); }}>⋯</button>
+    {menu && <RoomMenu room={room} at={menu} onPick={pick} onClose={close} />}
+    {open === "rename" && <RenameRoom chat={chat} room={room} onClose={() => setOpen(undefined)} />}
+    {open === "delete" && <DeleteRoom chat={chat} room={room} onClose={() => setOpen(undefined)} />}
+    </div>
   );
 }
 

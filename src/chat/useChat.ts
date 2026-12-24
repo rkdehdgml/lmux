@@ -140,6 +140,7 @@ export function useChat(visible: boolean, onError: (text: string) => void) {
   const send = useCallback(async (id: string, text: string) => {
     drafts.current.set(id, "");
     setSends((all) => ({ ...all, [id]: { busy: true } }));
+    await saving.current; // 방금 바꾼 작업 모드가 저장된 뒤에 보낸다
     if (await act(chatApi.send(id, text))) return setSends((all) => ({ ...all, [id]: { busy: false } }));
     const back = [text, drafts.current.get(id)].filter(Boolean).join("\n");
     drafts.current.set(id, back);

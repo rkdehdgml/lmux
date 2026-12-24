@@ -11,7 +11,7 @@ test("고친 줄은 나란히, 더하거나 지운 줄은 반대쪽을 비우고
     ["del", 3, "c", undefined, undefined],
     ["same", 4, "d", 3, "d"],
   ]);
-  expect(sideBySide(diff).blocks).toEqual([1]);
+  expect(sideBySide(diff).blocks).toEqual([{ kind: "mod", at: 1, n: 1 }, { kind: "del", at: 2, n: 1 }]);
 });
 
 test("본문이 --나 ++로 시작해도 머리글로 읽지 않고, 줄 끝 안내와 SVN 속성 글은 넘긴다", () => {
@@ -32,7 +32,8 @@ test("새 파일과 지운 파일, 떨어진 두 곳(줄인 부분 표시), 빈 
   const two = sideBySide("@@ -5 +5 @@\n-a\n+b\n@@ -9,0 +10 @@\n+c\n");
   expect(two.rows.map((r) => r.kind)).toEqual(["gap", "mod", "gap", "add"]);
   expect(two.rows[3].right).toEqual({ no: 10, text: "c" });
-  expect(two.blocks).toEqual([1, 3]);
+  expect(two.blocks).toEqual([{ kind: "mod", at: 1, n: 1 }, { kind: "add", at: 3, n: 1 }]);
+  expect(sideBySide("@@ -1,3 +0,0 @@\n-a\n-b\n-c\n").blocks).toEqual([{ kind: "del", at: 0, n: 3 }]);
   expect(sideBySide("")).toEqual({ rows: [], blocks: [] });
 });
 

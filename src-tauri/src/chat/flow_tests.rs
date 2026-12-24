@@ -22,7 +22,7 @@ fn setup(dir: &Path, notify: bool, confirm: bool) -> (Arc<Hub>, String) {
     let hub = Hub::new(dir, true, Box::new(|_, _| Outcome::Stopped), Box::new(|_| {}));
     let b = hub.save_bot(bot("", "구현이")).unwrap().id;
     let flow = Flow { workflow_id: "w".into(), owners: HashMap::from([("구현".into(), b.clone())]), notify, confirm };
-    let id = hub.save_room(RoomInput { id: None, name: "팀".into(), bots: vec![b], mode: Mode::Call, limit: 6, flow: Some(flow) }).unwrap();
+    let id = hub.save_room(RoomInput { id: None, name: "팀".into(), bots: vec![b], mode: Mode::Call, limit: 6, access: None, flow: Some(flow) }).unwrap();
     (hub, id)
 }
 

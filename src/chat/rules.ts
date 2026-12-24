@@ -1,5 +1,5 @@
 import { showHidden } from "../workflowJson";
-import type { Bot, BotAgent, Message, Mode, Permission, Room, RoomInput } from "./api";
+import type { Access, Bot, BotAgent, Message, Mode, Permission, Room, RoomInput } from "./api";
 import { josa } from "../josa";
 
 /** 화면에서 쓰는 채팅 규칙. 부르기·이름 규칙은 백엔드 `talk.rs`·`types.rs`와 같다. */
@@ -43,6 +43,28 @@ export function permissionBlocked(p: Permission, bot: Pick<Bot, "agent" | "folde
   if (p === "ask" && bot.agent === "codex") return "Codex는 답하는 중간에 물어볼 수 없어요.";
   return undefined;
 }
+
+type AccessItem = { id: Access | null; label: string; detail: string };
+const BOT_OWN: AccessItem = { id: null, label: "봇 설정대로", detail: "봇마다 정해 둔 권한을 써요." };
+/** Shift+Tab으로 도는 차례. 백엔드 `types.rs`의 `allowed`와 짝이다. */
+const ACCESS: Record<Access, Omit<AccessItem, "id">> = {
+  ask: { label: "물어보기", detail: "고치거나 실행하기 전에 매번 물어봐요." },
+  edit: { label: "수정 자동", detail: "작업 폴더 안의 파일은 바로 고치고, 명령은 물어봐요." },
+  plan: { label: "계획", detail: "고치거나 실행하지 않고 계획만 답해요." },
+  auto: { label: "자동", detail: "묻지 않고 고치고 실행해요. Claude가 위험하다고 본 일만 막거나 물어봐요." },
+};
+const CODEX_NOTE: Partial<Record<Access, string>> = { ask: " Codex 봇은 물어볼 수 없어 읽기만 해요.", edit: " Codex 봇은 폴더 안에서 명령도 바로 실행해요.", auto: " Codex 봇은 작업 폴더 안에서만 고치고 실행해요." };
+/** 이 방에서 고를 수 있는 작업 모드. 봇이 모두 "읽기만"이면 바꿀 것이 없다. */
+export function accessItems(members: Pick<Bot, "agent" | "permission">[]): AccessItem[] {
+  const writers = members.filter((b) => b.permission !== "read");
+  if (writers.length === 0) return [];
+  const codex = writers.some((b) => b.agent === "codex");
+  const ids: Access[] = writers.some((b) => b.agent === "claude") ? ["ask", "edit", "plan", "auto"] : ["edit", "plan"];
+  return [BOT_OWN, ...ids.map((id) => ({ id, label: ACCESS[id].label, detail: ACCESS[id].detail + ((codex && CODEX_NOTE[id]) || "") }))];
+}
+export const accessLabel = (access: Access | null): string => (access ? ACCESS[access].label : BOT_OWN.label);
+/** 다음 모드. 지금 모드를 고를 수 없으면(봇이 바뀌었다) 처음부터 돈다. */
+export const nextAccess = (items: AccessItem[], now: Access | null): Access | null => items[(items.findIndex((i) => i.id === now) + 1) % items.length].id;
 
 const isWord = (c: string | undefined): boolean => !!c && /[A-Za-z0-9_-]/.test(c);
 
@@ -116,7 +138,7 @@ export function mergeMessages(older: Message[], newer: Message[]): Message[] {
 }
 
 /** 방을 저장할 때 보내는 모양. */
-export const roomInput = (room: Room): RoomInput => ({ id: room.id, name: room.name, bots: room.bots, mode: room.mode, limit: room.limit, flow: room.flow });
+export const roomInput = (room: Room): RoomInput => ({ id: room.id, name: room.name, bots: room.bots, mode: room.mode, limit: room.limit, access: room.access, flow: room.flow });
 
 /** 채팅의 "확인 필요"에서 바로 허용할 수 있는지: 명령 전체가 그 자리에 다 보일 때만이다. */
 const SHORT_CODE = 60;

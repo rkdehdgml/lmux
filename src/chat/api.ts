@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 export type BotAgent = "claude" | "codex";
 export type Permission = "read" | "ask" | "edit";
 export type Mode = "call" | "turn" | "free";
+/** 방의 작업 모드. null이면 봇마다 정한 권한을 쓴다. */
+export type Access = "ask" | "edit" | "plan" | "auto";
 
 export type Bot = {
   /** 새 봇은 비워 보낸다. */
@@ -50,6 +52,7 @@ export type Room = {
   bots: string[];
   mode: Mode;
   limit: number;
+  access: Access | null;
   flow: Flow | null;
   /** 이 방에서 시작한 워크플로 진행의 키 */
   runKey: string;
@@ -60,7 +63,7 @@ export type Room = {
   live: Live | null;
 };
 
-export type RoomInput = { id?: string; name: string; bots: string[]; mode: Mode; limit: number; flow?: Flow | null };
+export type RoomInput = { id?: string; name: string; bots: string[]; mode: Mode; limit: number; access?: Access | null; flow?: Flow | null };
 export type ChatState = { bots: Bot[]; rooms: Room[] };
 export type MessagePage = { messages: Message[]; more: boolean };
 export type Change = { type: "message"; room: string; message: Message } | { type: "live"; room: string; live: Live | null } | { type: "lists" } | { type: "problem"; text: string };

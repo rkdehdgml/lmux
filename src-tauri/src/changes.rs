@@ -17,40 +17,6 @@ pub fn command(program: &str) -> Command {
     cmd
 }
 
-/// SVN이 아직 관리하지 않는 새 파일의 줄 수. 폴더와 이진 파일은 0.
-fn count_new_file_lines(path: &std::path::Path) -> usize {
-    use std::io::Read;
-    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
-        return 0;
-    }
-    let Ok(mut file) = std::fs::File::open(path) else { return 0 };
-    let (mut lines, mut last) = (0, b'\n');
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => return lines + usize::from(last != b'\n'),
-            Ok(n) if !buf[..n].contains(&0) => {
-                lines += buf[..n].iter().filter(|&&b| b == b'\n').count();
-                last = buf[n - 1];
-            }
-            _ => return 0,
-        }
-    }
-}
-
-/// `git diff --numstat -z` 출력의 추가·삭제 줄 수 합계. 이진 파일(`-`)은 세지 않는다.
-/// 이름이 바뀐 파일은 뒤에 옛 이름·새 이름이 따로 오므로 세 칸짜리 기록만 읽는다.
-pub fn parse_numstat(output: &[u8]) -> (usize, usize) {
-    output.split(|&b| b == 0).fold((0, 0), |(add, del), record| {
-        let text = String::from_utf8_lossy(record);
-        let cols: Vec<&str> = text.splitn(3, '\t').collect();
-        match cols[..] {
-            [a, d, _] => (add + a.trim().parse().unwrap_or(0), del + d.trim().parse().unwrap_or(0)),
-            _ => (add, del),
-        }
-    })
-}
-
 /// 통합 diff의 추가·삭제 줄 수. `---`로 시작하는 본문을 머리글로 오해하지 않게 묶음(@@) 길이로 센다.
 pub fn count_unified_diff(diff: &str) -> (usize, usize) {
     let (mut add, mut del) = (0, 0);
@@ -96,6 +62,8 @@ fn parse_hunk_lengths(line: &str) -> Option<(usize, usize)> {
 pub struct SvnEntry {
     pub rel_path: String,
     pub status: char,
+    /// 내용은 그대로이고 SVN 속성만 바뀌었다.
+    pub prop_only: bool,
 }
 
 /// Git `git status --porcelain` 한 줄 결과.
@@ -116,26 +84,81 @@ pub struct GitWorktreeInfo {
 
 // ─────────────────────── SVN 명령 ───────────────────────
 
-/// `svn status` 출력(텍스트)을 파싱한다.
+/// `svn status` 출력(텍스트)을 파싱한다. 앞 일곱 칸은 상태(내용·속성·잠금·이력·전환·잠금 표·트리 충돌), 여덟째는 빈칸, 그 뒤가 이름이다.
 pub fn parse_svn_status(output: &[u8]) -> Vec<SvnEntry> {
     output
         .split(|&b| b == b'\n')
         .filter_map(|line| {
-            if line.is_empty() {
+            // 변경 목록 머리글(`--- Changelist`), 충돌 요약, 충돌 설명(`      >   …`) 같은 안내 줄은 여기서 걸러진다.
+            let (item, prop, tree) = (*line.first()?, *line.get(1)?, *line.get(6)?);
+            if line.get(7) != Some(&b' ') || !b" ACDIMR?!~".contains(&item) || !b" CM".contains(&prop) {
                 return None;
             }
-            let ch = *line.first()? as char;
+            let status = match (item, prop, tree) {
+                (_, _, b'C') | (_, b'C', _) => 'C',
+                (b' ', b'M', _) => 'M',
+                (b' ', ..) => return None, // 잠금·전환 표시만 있는 줄은 변경이 아니다
+                _ => item as char,
+            };
             // Windows의 svn은 이름을 CP949로 낸다. 한글 이름 파일이 목록에서 빠지지 않게 한다.
-            let path = decode(line.get(1..)?).trim().to_string();
-            if path.is_empty() {
+            let rel_path = decode(&line[8..]).trim_end_matches('\r').to_string();
+            if rel_path.is_empty() {
                 return None;
             }
-            Some(SvnEntry {
-                status: ch,
-                rel_path: path,
-            })
+            Some(SvnEntry { status, rel_path, prop_only: item == b' ' && status == 'M' })
         })
         .collect()
+}
+
+/// 화면의 "전체 보기"와 숨길 파일 고르기에 쓰는 파일 목록. 이름은 `/`로 잇는다.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct FileList {
+    pub files: Vec<String>,
+    /// 너무 많아 일부만 담았다.
+    pub truncated: bool,
+}
+
+/// 화면이 느려지지 않게 담는 최대 파일 수.
+const MAX_LISTED: usize = 30_000;
+
+pub async fn list_files(project_path: &str, is_git: bool) -> anyhow::Result<FileList> {
+    if is_git {
+        // 무시 목록에 있는 파일은 변경 사항에 나오지 않으므로 담지 않는다.
+        let out = run_git_paths(project_path, None, &["ls-files", "--full-name", "--cached", "--others", "--exclude-standard", "--deduplicate", "-z"], &[])?;
+        let text = String::from_utf8_lossy(&out);
+        let mut names = text.split('\0').filter(|l| !l.is_empty()).map(String::from);
+        let files: Vec<String> = names.by_ref().take(MAX_LISTED).collect();
+        return Ok(FileList { files, truncated: names.next().is_some() });
+    }
+    walk_files(std::path::Path::new(project_path), MAX_LISTED)
+}
+
+/// 얕은 폴더부터 읽어, 너무 많을 때도 위쪽 구조는 모두 보이게 한다. 바로 가기 폴더(링크·정션)는 따라가지 않는다.
+fn walk_files(root: &std::path::Path, max: usize) -> anyhow::Result<FileList> {
+    let mut list = FileList::default();
+    let mut dirs = std::collections::VecDeque::from([String::new()]);
+    while let Some(dir) = dirs.pop_front() {
+        let entries = match std::fs::read_dir(root.join(&dir)) {
+            Ok(entries) => entries,
+            Err(e) if dir.is_empty() => return Err(anyhow::anyhow!("폴더를 읽지 못했어요: {e}")),
+            Err(_) => continue, // 권한이 없거나 그사이 지워진 폴더
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                if name != ".svn" && name != ".git" {
+                    dirs.push_back(format!("{dir}{name}/"));
+                }
+            } else if list.files.len() == max {
+                list.truncated = true;
+                return Ok(list);
+            } else {
+                list.files.push(format!("{dir}{name}"));
+            }
+        }
+    }
+    Ok(list)
 }
 
 pub async fn svn_status(project_path: &str) -> anyhow::Result<Vec<SvnEntry>> {
@@ -198,23 +221,6 @@ pub async fn svn_diff_file(project_path: &str, rel_path: &str) -> anyhow::Result
     })
 }
 
-/// 작업 사본 전체의 추가·삭제 줄 수. 버전 관리에 없는 새 파일의 줄도 더한다.
-pub async fn svn_line_counts(project_path: &str, entries: &[SvnEntry]) -> anyhow::Result<(usize, usize)> {
-    let output = command("svn")
-        .args(["diff"])
-        .current_dir(project_path)
-        .output()
-        .map_err(|e| anyhow::anyhow!("svn 실행 오류: {e}"))?;
-    if !output.status.success() {
-        return Err(anyhow::anyhow!("svn diff 오류: {}", String::from_utf8_lossy(&output.stderr)));
-    }
-    let (add, del) = count_unified_diff(&String::from_utf8_lossy(&output.stdout));
-    let root = std::path::Path::new(project_path);
-    let new_lines: usize =
-        entries.iter().filter(|e| e.status == '?').map(|e| count_new_file_lines(&root.join(&e.rel_path))).sum();
-    Ok((add + new_lines, del))
-}
-
 pub async fn svn_update(project_path: &str) -> anyhow::Result<String> {
     let output = command("svn")
         .args(["update"])
@@ -235,7 +241,9 @@ pub async fn svn_commit(
     files: &[String],
     message: &str,
 ) -> anyhow::Result<String> {
-    let mut args = vec!["commit", "-m", message];
+    // 폴더를 고르면 svn은 그 안을 모두 올린다. 화면에서 뺀 파일·숨긴 파일이 딸려 가지 않게 고른 것만 올린다.
+    // (지운 폴더는 이 옵션으로도 통째로 지워진다. 메시지가 파일 이름과 같아도 svn이 거절하지 않게 한다.)
+    let mut args = vec!["commit", "--depth", "empty", "--force-log", "-m", message];
     let targets: Vec<String> = files.iter().map(|f| svn_target(f)).collect();
     args.push("--");
     args.extend(targets.iter().map(String::as_str));
@@ -253,23 +261,25 @@ pub async fn svn_commit(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-pub async fn svn_revert(project_path: &str, files: &[String]) -> anyhow::Result<String> {
-    let mut args = vec!["revert"];
-    let targets: Vec<String> = files.iter().map(|f| svn_target(f)).collect();
-    args.push("--");
-    args.extend(targets.iter().map(String::as_str));
-    let output = command("svn")
-        .args(&args)
-        .current_dir(project_path)
-        .output()
-        .map_err(|e| anyhow::anyhow!("svn 실행 오류: {e}"))?;
-    if !output.status.success() {
-        return Err(anyhow::anyhow!(
-            "svn revert 오류: {}",
-            decode(&output.stderr)
-        ));
+/// `files`는 그것만, `folders`(새로 추가했거나 지운 폴더)는 안까지 모두 되돌린다.
+pub async fn svn_revert(project_path: &str, files: &[String], folders: &[String]) -> anyhow::Result<String> {
+    let mut done = String::new();
+    for (depth, paths) in [("empty", files), ("infinity", folders)] {
+        if paths.is_empty() {
+            continue;
+        }
+        let output = command("svn")
+            .args(["revert", "--depth", depth, "--"])
+            .args(paths.iter().map(|f| svn_target(f)))
+            .current_dir(project_path)
+            .output()
+            .map_err(|e| anyhow::anyhow!("svn 실행 오류: {e}"))?;
+        if !output.status.success() {
+            return Err(anyhow::anyhow!("svn revert 오류: {}", decode(&output.stderr)));
+        }
+        done.push_str(&decode(&output.stdout));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(done)
 }
 
 // ─────────────────────── Git 명령 ───────────────────────
@@ -461,20 +471,6 @@ fn exists_on_disk(project_path: &str, rel_path: &str) -> anyhow::Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(anyhow::anyhow!("{rel_path} 파일을 확인하지 못했어요: {e}")),
     }
-}
-
-/// 마지막 커밋과 지금 파일을 비교한 추가·삭제 줄 수(스테이지 여부 무관, 새 파일 포함).
-pub async fn git_line_counts(project_path: &str, entries: &[GitEntry]) -> anyhow::Result<(usize, usize)> {
-    let mut on_disk = vec![];
-    for e in entries {
-        if exists_on_disk(project_path, &e.rel_path)? {
-            on_disk.push(e.rel_path.as_str());
-        }
-    }
-    let scratch = ScratchIndex::new(project_path, &on_disk)?;
-    let base = git_base(project_path)?;
-    let out = run_git_paths(project_path, Some(&scratch.0), &["diff", &base, "--numstat", "-z", "-M"], &[])?;
-    Ok(parse_numstat(&out))
 }
 
 /// 커밋하면 들어갈 내용(마지막 커밋과 지금 파일의 차이).
@@ -775,19 +771,35 @@ mod tests {
     // --- SVN ---
 
     #[test]
-    fn parses_svn_status_output() {
-        let result = parse_svn_status(b"? unversioned.txt\nM  modified.java\n");
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].status, '?');
-        assert_eq!(result[0].rel_path, "unversioned.txt");
-        assert_eq!(result[1].status, 'M');
-        assert_eq!(result[1].rel_path, "modified.java");
+    fn parses_svn_status_columns() {
+        let out = b"--- Changelist 'x y':\n M      .\r\n M      .settings\nMM      a b.java\n?       new.txt\n    S   switched\n     K  locked\nA  +    moved.txt\n      C tree\n      >   local dir edit, incoming dir delete upon update\n C      props\nX       ext\n\nPerforming status on external item at 'ext':\nSummary of conflicts:\n  Text conflicts: 1\n  Tree conflicts: 1\n";
+        let got: Vec<_> = parse_svn_status(out).into_iter().map(|e| (e.status, e.rel_path, e.prop_only)).collect();
+        let want = [
+            ('M', ".", true),
+            ('M', ".settings", true),
+            ('M', "a b.java", false),
+            ('?', "new.txt", false),
+            ('A', "moved.txt", false),
+            ('C', "tree", false),
+            ('C', "props", false),
+        ];
+        assert_eq!(got, want.map(|(s, p, o)| (s, p.to_string(), o)));
     }
 
     #[test]
-    fn svn_status_ignores_blank_lines() {
-        let result = parse_svn_status(b"\nM  foo.rs\n\n");
-        assert_eq!(result.len(), 1);
+    fn walking_lists_shallow_files_first_and_skips_repository_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["a/b", ".svn/pristine", "x/.git"] {
+            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+        }
+        for f in ["top.txt", "a/one.txt", "a/b/deep.txt", ".svn/wc.db", "x/.git/HEAD"] {
+            std::fs::write(dir.path().join(f), "").unwrap();
+        }
+        let all = walk_files(dir.path(), 10).unwrap();
+        assert_eq!((all.files.as_slice(), all.truncated), (["top.txt", "a/one.txt", "a/b/deep.txt"].map(String::from).as_slice(), false));
+        let some = walk_files(dir.path(), 2).unwrap();
+        assert_eq!((some.files.len(), some.truncated), (2, true));
+        assert!(walk_files(&dir.path().join("none"), 2).is_err());
     }
 
     // --- Git ---
@@ -1139,6 +1151,16 @@ mod tests {
     }
 
     #[test]
+    fn git_file_list_has_tracked_and_new_files_but_not_ignored_ones() {
+        let (dir, path) = sample_repo();
+        std::fs::write(dir.path().join(".gitignore"), "*.skip\n").unwrap();
+        std::fs::write(dir.path().join("a.skip"), "").unwrap();
+        std::fs::write(dir.path().join("새 파일.txt"), "").unwrap();
+        let files = block(list_files(&path, true)).unwrap().files;
+        assert!(files.contains(&"새 파일.txt".into()) && files.contains(&"한글 이름.txt".into()) && !files.contains(&"a.skip".into()), "{files:?}");
+    }
+
+    #[test]
     fn diff_shows_staged_and_untracked_content() {
         let (dir, path) = sample_repo();
         std::fs::write(dir.path().join("한글 이름.txt"), "a\nstaged\n").unwrap();
@@ -1149,25 +1171,12 @@ mod tests {
     }
 
     #[test]
-    fn line_counts_cover_staged_unstaged_deleted_and_new_files() {
-        let (dir, path) = sample_repo();
-        std::fs::write(dir.path().join("한글 이름.txt"), "a\nc\nd\n").unwrap(); // +2 -1
-        std::fs::remove_file(dir.path().join("지울 파일.txt")).unwrap(); // -1
-        run_git(&path, &["add", "."]);
-        std::fs::write(dir.path().join("new.txt"), "1\n2").unwrap(); // +2
-        let entries = block(git_status(&path)).unwrap();
-        assert_eq!(block(git_line_counts(&path, &entries)).unwrap(), (4, 2));
-    }
-
-    #[test]
-    fn line_counts_and_diff_work_before_first_commit() {
+    fn diff_works_before_first_commit() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_str().unwrap();
         run_git(path, &["init", "-q"]);
         std::fs::write(dir.path().join("a.txt"), "1\n2\n").unwrap();
         run_git(path, &["add", "."]);
-        let entries = block(git_status(path)).unwrap();
-        assert_eq!(block(git_line_counts(path, &entries)).unwrap(), (2, 0));
         assert!(block(git_diff_file(path, "a.txt")).unwrap().text.contains("+1"));
     }
 
@@ -1188,11 +1197,6 @@ mod tests {
     fn unified_diff_count_ignores_headers_but_not_dashed_content() {
         let diff = "Index: a\n--- a\t(revision 1)\n+++ a\t(working copy)\n@@ -1,3 +1,3 @@\n x\n--- old\n+++ new\n y\n\\ No newline at end of file\nIndex: b\n--- b\n+++ b\n@@ -0,0 +1 @@\n+one\n";
         assert_eq!(count_unified_diff(diff), (2, 1));
-    }
-
-    #[test]
-    fn numstat_skips_binary_files() {
-        assert_eq!(parse_numstat(b"3\t1\ta.txt\0-\t-\tb.png\x002\t0\tc.txt\0"), (5, 1));
     }
 
     fn git_out(path: &str, args: &[&str]) -> String {
@@ -1254,7 +1258,6 @@ mod tests {
         assert_eq!(entries, vec![GitEntry { status: 'M', rel_path: "지울 파일.txt".into() }]);
         let diff = block(git_diff_file(&path, "지울 파일.txt")).unwrap().text;
         assert!(diff.contains("-z") && diff.contains("+again"), "{diff}");
-        assert_eq!(block(git_line_counts(&path, &entries)).unwrap(), (1, 1));
         block(git_commit(&path, &["지울 파일.txt".into()], "msg")).unwrap();
         assert_eq!(git_out(&path, &["show", "HEAD:지울 파일.txt"]), "again\n");
     }
@@ -1279,7 +1282,6 @@ mod tests {
         let entries = block(git_status(&path)).unwrap();
         assert!(entries.contains(&GitEntry { status: 'D', rel_path: "지울 파일.txt".into() }), "{entries:?}");
         assert!(block(git_diff_file(&path, "지울 파일.txt")).unwrap().text.contains("-z"));
-        assert_eq!(block(git_line_counts(&path, &entries)).unwrap(), (1, 1));
         let before = git_out(&path, &["status", "--porcelain"]);
         let both = ["지울 파일.txt".to_string(), ".gitignore".to_string()];
         let e = block(git_commit(&path, &both, "msg")).unwrap_err().to_string();
@@ -1291,12 +1293,10 @@ mod tests {
     }
 
     #[test]
-    fn renaming_without_edits_counts_no_lines_and_reading_never_touches_the_index() {
+    fn reading_a_diff_never_touches_the_index() {
         let (dir, path) = sample_repo();
         std::fs::rename(dir.path().join("한글 이름.txt"), dir.path().join("123")).unwrap();
         let before = std::fs::read(dir.path().join(".git/index")).unwrap();
-        let entries = block(git_status(&path)).unwrap();
-        assert_eq!(block(git_line_counts(&path, &entries)).unwrap(), (0, 0));
         block(git_diff_file(&path, "123")).unwrap();
         assert_eq!(std::fs::read(dir.path().join(".git/index")).unwrap(), before);
     }
@@ -1357,8 +1357,6 @@ mod tests {
         let path = dir.path().to_str().unwrap();
         run_git(path, &["init", "-q", "--object-format=sha256"]);
         std::fs::write(dir.path().join("a.txt"), "1\n").unwrap();
-        let entries = block(git_status(path)).unwrap();
-        assert_eq!(block(git_line_counts(path, &entries)).unwrap(), (1, 0));
         assert!(block(git_diff_file(path, "a.txt")).unwrap().text.contains("+1"));
     }
 }

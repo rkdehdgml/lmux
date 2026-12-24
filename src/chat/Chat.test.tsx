@@ -30,7 +30,7 @@ import { type Chat, useChat } from "./useChat";
 
 const bot = (id: string, name: string, more: Partial<Bot> = {}): Bot => ({ id, name, color: 0, agent: "claude", model: "", skills: [], rules: "", folder: "C:\\work", permission: "ask", ...more });
 const message = (seq: number, kind: Message["kind"], text: string, more: Partial<Message> = {}): Message => ({ seq, at: 1_700_000_000_000 + seq * 1000, kind, color: 0, text, ...more });
-const room = (id: string, name: string, bots: string[], more: Partial<Room> = {}): Room => ({ id, name, direct: false, bots, mode: "call", limit: 6, flow: null, runKey: "", read: 0, unread: 0, last: null, asks: [], live: null, ...more });
+const room = (id: string, name: string, bots: string[], more: Partial<Room> = {}): Room => ({ id, name, direct: false, bots, mode: "call", limit: 6, access: null, flow: null, runKey: "", read: 0, unread: 0, last: null, asks: [], live: null, ...more });
 const projects: Project[] = [{ id: "p1", name: "알파", path: "C:\\work", kind: "git", defaultShell: "pwsh", defaultAgent: "claude", worktree: false }];
 const wf = { id: "w1", name: "버그 수정", env: "Windows", maxRounds: 3, nodes: [{ id: "a", title: "설계", agent: "claude" }, { id: "u", title: "확인", agent: "user" }], edges: [{ from: "a", to: "u", loop: false }] } as unknown as Workflow;
 
@@ -172,11 +172,11 @@ test("@를 치면 봇을 골라 넣는다", async () => {
 test("방을 옮겼다 돌아와도 쓰던 글이 남는다", async () => {
   rooms = [...rooms, room("r2", "회의록", ["b1"])];
   await show();
-  fireEvent.click(screen.getByRole("button", { name: /결제 팀/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^결제 팀/ }));
   type("쓰던 글");
-  fireEvent.click(screen.getByRole("button", { name: /회의록/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^회의록/ }));
   expect(box().value).toBe("");
-  fireEvent.click(screen.getByRole("button", { name: /결제 팀/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^결제 팀/ }));
   expect(box().value).toBe("쓰던 글");
 });
 
@@ -245,7 +245,7 @@ test("저장하지 않은 봇 설정이 있으면 옮기기 전에 묻는다", a
   await show();
   fireEvent.click(screen.getByTitle("기획이 설정"));
   fireEvent.change(screen.getByLabelText("지침"), { target: { value: "짧게" } });
-  fireEvent.click(screen.getByRole("button", { name: /결제 팀/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^결제 팀/ }));
   expect(screen.getByLabelText<HTMLTextAreaElement>("지침").value).toBe("짧게");
   await act(async () => void fireEvent.click(screen.getByRole("button", { name: "버리고 이동" })));
   expect(screen.getByRole("log")).toBeTruthy();
@@ -456,6 +456,7 @@ test("보내는 동안에는 칸이 비고, 실패하면 그 사이 쓴 글 앞�
   fireEvent.click(screen.getByRole("button", { name: "보내기" }));
   expect(box().value).toBe("");
   type("다음 글");
+  await waitFor(() => expect(sent("chat_send")).toHaveLength(1));
   await act(async () => fail("보내지 못했어요"));
   expect(box().value).toBe("첫 글\n다음 글");
   expect(errors).toEqual(["보내지 못했어요"]);
@@ -512,4 +513,62 @@ test("보내는 동안 방을 옮겼다 돌아와도, 못 보낸 글이 새로 �
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "보내기" }).disabled).toBe(true);
   await act(async () => fail("보내지 못했어요"));
   expect(box().value).toBe("첫 글\n새 글");
+});
+
+const keepRooms = () => { fake.on.chat_room_save = ({ room: r }: { room: Room }) => { rooms = rooms.map((x) => (x.id === r.id ? { ...x, ...r } : x)); return r.id; }; };
+
+test("Shift+Tab으로 작업 모드를 돌리고, 버튼으로도 고른다", async () => {
+  keepRooms();
+  await show();
+  for (const want of ["ask", "edit", "plan", "auto", null]) {
+    fireEvent.keyDown(box(), { key: "Tab", shiftKey: true });
+    await waitFor(() => expect(rooms[0].access).toBe(want));
+  }
+  fireEvent.click(screen.getByRole("button", { name: "작업 모드: 봇 설정대로" }));
+  await act(async () => void fireEvent.click(screen.getByRole("menuitemradio", { name: /^자동/ })));
+  expect(await screen.findByRole("button", { name: "작업 모드: 자동" })).toBeTruthy();
+  // 빨리 두 번 눌러도 두 칸 간다.
+  await act(async () => { fireEvent.keyDown(box(), { key: "Tab", shiftKey: true }); fireEvent.keyDown(box(), { key: "Tab", shiftKey: true }); });
+  await waitFor(() => expect(rooms[0].access).toBe("ask"));
+});
+
+test("봇이 모두 읽기만이면 작업 모드가 없고 Shift+Tab은 원래대로 움직인다", async () => {
+  bots = bots.map((b) => ({ ...b, permission: "read" }));
+  await show();
+  expect(screen.queryByRole("button", { name: /작업 모드/ })).toBeNull();
+  expect(fireEvent.keyDown(box(), { key: "Tab", shiftKey: true })).toBe(true);
+  expect(sent("chat_room_save")).toEqual([]);
+});
+
+test("목록의 메뉴에서 대화방 이름을 바꾸고 지운다. 다른 방을 지워도 보던 방에 남는다", async () => {
+  keepRooms();
+  rooms = [room("r1", "결제 팀", ["b1"]), room("r2", "다른 방", ["b1"]), room("d1", "기획이", ["b1"], { direct: true })];
+  await show();
+  await act(async () => chat.go({ at: "room", id: "r1" }));
+  fireEvent.click(screen.getByRole("button", { name: "대화방 메뉴: 다른 방" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "이름 바꾸기" }));
+  fireEvent.change(screen.getByLabelText("방 이름"), { target: { value: " 새 이름 " } });
+  await act(async () => void fireEvent.click(screen.getByRole("button", { name: "저장" })));
+  await waitFor(() => expect(rooms[1].name).toBe("새 이름"));
+  fireEvent.contextMenu(await screen.findByRole("button", { name: /^새 이름/ }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "대화방 삭제" }));
+  fake.on.chat_room_delete = ({ room: id }: { room: string }) => { rooms = rooms.filter((r) => r.id !== id); };
+  await act(async () => void fireEvent.click(screen.getByRole("button", { name: "삭제" })));
+  await waitFor(() => expect(screen.queryByText("새 이름")).toBeNull());
+  expect(chat.room?.id).toBe("r1");
+  fireEvent.click(screen.getByRole("button", { name: "대화방 메뉴: 기획이" }));
+  expect(screen.queryByRole("menuitem", { name: "이름 바꾸기" })).toBeNull();
+});
+
+test("모드를 바꾸자마자 보내도 저장이 끝난 뒤에 보낸다", async () => {
+  let done = () => {};
+  fake.on.chat_room_save = () => new Promise<string>((ok) => { done = () => ok("r1"); });
+  await show();
+  type("부탁해요");
+  fireEvent.keyDown(box(), { key: "Tab", shiftKey: true });
+  await waitFor(() => expect(sent("chat_room_save")).toHaveLength(1));
+  await act(async () => void fireEvent.keyDown(box(), { key: "Enter" }));
+  expect(sent("chat_send")).toEqual([]);
+  await act(async () => done());
+  await waitFor(() => expect(sent("chat_send")).toHaveLength(1));
 });

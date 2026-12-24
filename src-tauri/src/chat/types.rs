@@ -40,6 +40,32 @@ pub enum Permission {
     Ask,
     /// 작업 폴더 안 수정
     Edit,
+    /// 위험한 일만 막는다(Claude의 auto 모드). 방의 작업 모드로만 정한다.
+    Auto,
+}
+
+/// 방의 작업 모드. 정하지 않으면 봇마다 정한 권한을 쓴다.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    Ask,
+    Edit,
+    /// 고치지 않고 계획만 답한다
+    Plan,
+    Auto,
+}
+
+/// 이 방에서 봇이 실제로 받는 권한. "읽기만"인 봇은 어떤 모드에서도 읽기만 한다.
+pub fn allowed(bot: &Bot, access: Option<Access>) -> Permission {
+    let Some(access) = access.filter(|_| bot.permission != Permission::Read) else { return bot.permission };
+    match (access, bot.agent) {
+        (Access::Plan, _) => Permission::Read,
+        // Codex는 실행 중에 물어볼 수 없으므로 고치지 못하게 한다.
+        (Access::Ask, BotAgent::Codex) => Permission::Read,
+        (Access::Ask, BotAgent::Claude) => Permission::Ask,
+        (Access::Edit, _) | (Access::Auto, BotAgent::Codex) => Permission::Edit,
+        (Access::Auto, BotAgent::Claude) => Permission::Auto,
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -116,6 +142,8 @@ pub struct Room {
     pub mode: Mode,
     #[serde(default = "default_limit")]
     pub limit: u32,
+    #[serde(default)]
+    pub access: Option<Access>,
     #[serde(default)]
     pub threads: HashMap<String, Thread>,
     /// 사용자가 읽은 마지막 글
@@ -247,6 +275,9 @@ pub fn check_bot(mut bot: Bot, others: &[Bot]) -> Result<Bot, String> {
     if bot.folder.is_empty() && bot.permission != Permission::Read {
         return Err("폴더 없이 대화만 하는 봇은 '읽기만'으로 정해 주세요".into());
     }
+    if bot.permission == Permission::Auto {
+        return Err("자동 모드는 대화방에서 정해 주세요".into());
+    }
     if bot.agent == BotAgent::Codex && bot.permission == Permission::Ask {
         return Err("Codex 봇은 중간에 물어볼 수 없어요. '읽기만'이나 '폴더 안 수정'을 골라 주세요".into());
     }
@@ -317,6 +348,17 @@ pub(crate) mod tests {
         assert!(with(BotAgent::Claude, Permission::Read, "").is_ok());
         assert!(with(BotAgent::Claude, Permission::Read, r"\\wsl$\Ubuntu\home").is_err());
         assert!(with(BotAgent::Claude, Permission::Read, "work").is_err());
+    }
+
+    #[test]
+    fn a_room_mode_never_lifts_a_read_only_bot() {
+        let with = |agent, permission| Bot { agent, permission, ..bot("a", "봇") };
+        let (claude, codex) = (with(BotAgent::Claude, Permission::Ask), with(BotAgent::Codex, Permission::Edit));
+        let all = [Some(Access::Ask), Some(Access::Edit), Some(Access::Plan), Some(Access::Auto), None];
+        assert_eq!(all.map(|a| allowed(&claude, a)), [Permission::Ask, Permission::Edit, Permission::Read, Permission::Auto, Permission::Ask]);
+        assert_eq!(all.map(|a| allowed(&codex, a)), [Permission::Read, Permission::Edit, Permission::Read, Permission::Edit, Permission::Edit]);
+        assert!(all.iter().all(|a| allowed(&with(BotAgent::Claude, Permission::Read), *a) == Permission::Read));
+        assert!(check_bot(Bot { folder: r"C:\w".into(), ..with(BotAgent::Claude, Permission::Auto) }, &[]).is_err());
     }
 
     #[test]

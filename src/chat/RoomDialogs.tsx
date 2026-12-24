@@ -69,13 +69,31 @@ export function Invite({ chat, room, onClose }: { chat: Chat; room: Room; onClos
   );
 }
 
+export function RenameRoom({ chat, room, onClose }: { chat: Chat; room: Room; onClose: () => void }) {
+  const [name, setName] = useState(room.name);
+  return (
+    <Dialog title="대화방 이름 바꾸기" submit="저장" onClose={onClose} onSubmit={async () => {
+      const next = name.trim();
+      if (!next) throw new Error("방 이름을 적어 주세요");
+      if (next !== room.name && !(await chat.saveRoom(room.id, () => ({ name: next })))) throw new Error("이름을 바꾸지 못했어요");
+      onClose();
+    }}>
+      <div className="field">
+        <label htmlFor="room-rename">방 이름</label>
+        <input id="room-rename" className="input" value={name} maxLength={MAX_ROOM_NAME} autoComplete="off" data-autofocus onChange={(e) => setName(e.target.value)} />
+      </div>
+    </Dialog>
+  );
+}
+
 export function DeleteRoom({ chat, room, onClose }: { chat: Chat; room: Room; onClose: () => void }) {
   return (
     <Dialog title="대화방 삭제" description={`"${room.name}" 대화방과 그 안의 대화를 지워요. 되돌릴 수 없어요. 봇은 그대로 남아요.`} submit="삭제" danger onClose={onClose} onSubmit={async () => {
       await chatApi.deleteRoom(room.id);
       await chat.refresh();
       onClose();
-      chat.go({ at: "room" });
+      // 목록에서 다른 방을 지웠으면 보던 화면을 그대로 둔다.
+      if (chat.view.at === "room" && chat.room?.id === room.id) chat.go({ at: "room" });
     }} />
   );
 }

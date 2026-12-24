@@ -49,6 +49,7 @@ pub struct RoomView {
     pub bots: Vec<String>,
     pub mode: Mode,
     pub limit: u32,
+    pub access: Option<Access>,
     pub flow: Option<Flow>,
     pub run_key: String,
     pub read: u64,
@@ -268,6 +269,7 @@ impl Hub {
                     bots: r.bots.clone(),
                     mode: r.mode,
                     limit: r.limit,
+                    access: r.access,
                     flow: r.flow.clone(),
                     run_key: r.run_key.clone(),
                     read: r.read,
@@ -340,12 +342,12 @@ impl Hub {
                     return Err("1:1 대화에는 다른 봇을 넣을 수 없어요".into());
                 }
                 room.threads.retain(|bot, _| input.bots.contains(bot));
-                (room.name, room.bots, room.mode, room.limit, room.flow) = (name, input.bots, input.mode, input.limit, input.flow);
+                (room.name, room.bots, room.mode, room.limit, room.access, room.flow) = (name, input.bots, input.mode, input.limit, input.access, input.flow);
                 id.clone()
             }
             None => {
                 let id = new_id('r');
-                rooms.push(Room { id: id.clone(), name, direct: false, bots: input.bots, mode: input.mode, limit: input.limit, threads: HashMap::new(), read: 0, running: String::new(), flow: input.flow, run_key: String::new(), run_seen: String::new() });
+                rooms.push(Room { id: id.clone(), name, direct: false, bots: input.bots, mode: input.mode, limit: input.limit, access: input.access, threads: HashMap::new(), read: 0, running: String::new(), flow: input.flow, run_key: String::new(), run_seen: String::new() });
                 id
             }
         };
@@ -371,7 +373,7 @@ impl Hub {
         }
         let bot = inner.bots.iter().find(|b| b.id == bot).ok_or("지워진 봇이에요")?.clone();
         let id = new_id('r');
-        let room = Room { id: id.clone(), name: bot.name, direct: true, bots: vec![bot.id], mode: Mode::Call, limit: DEFAULT_LIMIT, threads: HashMap::new(), read: 0, running: String::new(), flow: None, run_key: String::new(), run_seen: String::new() };
+        let room = Room { id: id.clone(), name: bot.name, direct: true, bots: vec![bot.id], mode: Mode::Call, limit: DEFAULT_LIMIT, access: None, threads: HashMap::new(), read: 0, running: String::new(), flow: None, run_key: String::new(), run_seen: String::new() };
         let rooms = inner.rooms.iter().cloned().chain([room]).collect();
         self.commit_rooms(&mut inner, rooms)?;
         Ok(id)
@@ -490,7 +492,8 @@ impl Hub {
             None
         });
         match next {
-            Some(Ok((room, bot, plan, view))) => {
+            Some(Ok((room, mut bot, plan, view))) => {
+                bot.permission = allowed(&bot, room.access);
                 live.run = Some(Running { view, agent: bot.agent, proc: None, asks: HashMap::new() });
                 let thread = room.threads.get(&bot.id).filter(|t| t.key == thread_key(&bot)).cloned().unwrap_or_default();
                 let log = inner.messages.get(id).map(Vec::as_slice).unwrap_or_default();
@@ -797,6 +800,8 @@ pub struct RoomInput {
     #[serde(default)]
     pub mode: Mode,
     pub limit: u32,
+    #[serde(default)]
+    pub access: Option<Access>,
     #[serde(default)]
     pub flow: Option<Flow>,
 }

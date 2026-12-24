@@ -24,7 +24,7 @@ fn stage(agent: BotAgent, permission: Permission) -> Stage {
     std::fs::create_dir_all(&work).unwrap();
     let hub = Hub::new(&tmp.path().join("data"), true, Box::new(|hub, job| with_exe(hub, job, exe(job.bot.agent))), Box::new(|_| {}));
     let saved = hub.save_bot(Bot { agent, permission, folder: work.to_string_lossy().into(), rules: "둘째 줄에\n\"따옴표\"와 100%".into(), ..bot("", "봇") }).unwrap();
-    let room = hub.save_room(RoomInput { id: None, name: "방".into(), bots: vec![saved.id], mode: Mode::Call, limit: 6, flow: None }).unwrap();
+    let room = hub.save_room(RoomInput { id: None, name: "방".into(), bots: vec![saved.id], mode: Mode::Call, limit: 6, access: None, flow: None }).unwrap();
     Stage { hub, room, work, _tmp: tmp }
 }
 

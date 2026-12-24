@@ -13,6 +13,8 @@ export type Project = {
   defaultAgent: Agent;
   /** 켜면 새 세션마다 별도 작업 폴더(git worktree)에서 일한다. */
   worktree: boolean;
+  /** 변경 사항에서 숨길 규칙(`changesTree.ts`). */
+  hiddenPaths?: string[];
 };
 
 export type SessionRecord = {
@@ -208,20 +210,21 @@ export type AccountSummary = {
   rateLimits: RateLimits | null;
 };
 
-export type FileStatus = "M" | "A" | "D" | "?" | "C" | "!";
+export type FileStatus = "M" | "A" | "D" | "?" | "C" | "!" | "R" | "~";
 export type ChangedFile = {
   relPath: string;
   status: FileStatus;
   sessionIds: string[];
   isConflict: boolean;
+  isDir?: boolean;
+  /** SVN 속성만 바뀌었다. */
+  propOnly?: boolean;
 };
 export type ChangeSummary = {
   kind: Kind;
   revision: string | null;
   branch: string | null;
   files: ChangedFile[];
-  addCount: number | null;
-  delCount: number | null;
 };
 /** 한 파일의 비교(뒤쪽 `FileDiff`). `text`는 되도록 파일 전체를 담은 통합 diff다. */
 export type FileDiff = { text: string; binary: boolean; partial: boolean; eolChanged: boolean };
@@ -377,12 +380,17 @@ export const api = {
   skillPromptDone: () => invoke<void>("skill_prompt_done"),
   getChanges: (projectPath: string) =>
     invoke<ChangeSummary>("get_changes", { projectPath }),
+  /** 바뀌지 않은 것까지 모든 파일(이름은 `/`로 잇는다). */
+  listProjectFiles: (projectPath: string, isGit: boolean) =>
+    invoke<{ files: string[]; truncated: boolean }>("list_project_files", { projectPath, isGit }),
+  setProjectHidden: (id: string, rules: string[]) => invoke<StoredState>("project_set_hidden", { id, rules }),
   getDiff: (projectPath: string, filePath: string, isGit: boolean) =>
     invoke<FileDiff>("get_diff", { projectPath, filePath, isGit }),
   svnCommit: (projectPath: string, files: string[], message: string) =>
     invoke<string>("svn_commit_cmd", { projectPath, files, message }),
-  svnRevert: (projectPath: string, files: string[]) =>
-    invoke<string>("svn_revert_cmd", { projectPath, files }),
+  /** `folders`는 안까지 모두 되돌린다. */
+  svnRevert: (projectPath: string, files: string[], folders: string[]) =>
+    invoke<string>("svn_revert_cmd", { projectPath, files, folders }),
   svnUpdate: (projectPath: string) =>
     invoke<string>("svn_update_cmd", { projectPath }),
   gitCommit: (projectPath: string, files: string[], message: string) =>

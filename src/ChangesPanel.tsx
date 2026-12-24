@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api, type ChangedFile, type ChangeSummary, type FileDiff, type GitWorktreeInfo, type Project, type SessionRecord } from "./api";
+import { statusOf } from "./changeStatus";
+import { buildTree, changesIn, flatten, type Folder, hide, hits, keyOf, matcher, targets, type TreeRow } from "./changesTree";
 import { DiffView } from "./DiffView";
-import { CloseIcon } from "./icons";
+import { HideDialog } from "./HideDialog";
+import { ChevronIcon, CloseIcon, CollapseAllIcon, ExpandAllIcon, FileIcon, FilterIcon, FolderIcon } from "./icons";
 import { isSource } from "./sideBySide";
+import { VirtualRows } from "./VirtualRows";
 import "./changes.css";
 
 type Props = {
@@ -13,17 +17,16 @@ type Props = {
   onClose: () => void;
   /** 숨어 있는 동안 끝난 커밋·되돌리기의 결과를 알린다. */
   onNotice?: (text: string) => void;
+  /** 숨김 규칙을 저장한다. 저장된 값은 `project.hiddenPaths`로 돌아온다. */
+  onHide?: (rules: string[]) => Promise<void>;
 };
 
 type SessionFilter = "all" | string;
 
-const STATUS_LABEL: Record<string, string> = {
-  M: "M", A: "A", D: "D", "?": "?", C: "C", "!": "!",
-};
-
-const STATUS_COLOR: Record<string, string> = {
-  M: "var(--waiting)", A: "var(--done)", D: "var(--error)", "?": "var(--working)", C: "var(--conflict, #FF6B6B)", "!": "var(--alert, #FF9800)",
-};
+/** 폴더를 펴고 접은 상태. `flip`은 기본값과 반대로 둔 폴더다. */
+type Folds = { base: "auto" | "open" | "shut"; flip: Set<string> };
+type Menu = { x: number; y: number; items: { text: string; rule: string; show: string }[] };
+const NO_RULES: string[] = [];
 
 function KindBadge({ kind }: { kind: "svn" | "git" | "folder" }) {
   return kind === "folder" ? null : <span className={`changes-kind ${kind}`}>{kind === "svn" ? "SVN" : "Git"}</span>;
@@ -47,48 +50,8 @@ function SessionBadge({ sessionIds, sessions }: { sessionIds: string[]; sessions
   );
 }
 
-function FileLine({
-  file,
-  sessions,
-  selected,
-  checked,
-  onSelect,
-  onCheck,
-}: {
-  file: ChangedFile;
-  sessions: SessionRecord[];
-  selected: boolean;
-  checked: boolean;
-  onSelect: () => void;
-  onCheck: (v: boolean) => void;
-}) {
-  const bg = selected ? "var(--control)" : file.isConflict ? "color-mix(in srgb, var(--waiting) 18%, var(--surface))" : "transparent";
-  return (
-    // label로 감싸지 않는다: 내용을 보려고 이름을 누를 때 커밋 선택까지 바뀐다.
-    <div className="changes-file-row" style={{ background: bg }}>
-      <input
-        type="checkbox"
-        checked={checked}
-        style={{ accentColor: "var(--accent)" }}
-        onChange={e => onCheck(e.target.checked)}
-        aria-label={`${file.relPath} 커밋에 포함`}
-      />
-      <button type="button" className="changes-file-open" aria-pressed={selected} title={file.relPath} onClick={onSelect}>
-        <span className="mono" style={{ color: STATUS_COLOR[file.status] ?? "var(--muted)", fontSize: 11 }}>
-          {STATUS_LABEL[file.status] ?? file.status}
-        </span>
-        <span className="changes-file-name">
-          <span>{file.relPath.split(/[\\/]/).pop()}</span>
-          <span className="dim changes-file-dir">{file.relPath.split(/[\\/]/).slice(0, -1).join("/")}</span>
-        </span>
-        <SessionBadge sessionIds={file.sessionIds} sessions={sessions} />
-      </button>
-    </div>
-  );
-}
-
 /** 변경 사항 페이지. 가운데 화면을 덮고, 왼쪽에서 고른 파일을 오른쪽에서 기존과 비교한다. */
-export default function ChangesPanel({ project: base, sessions, hidden = false, onClose, onNotice }: Props) {
+export default function ChangesPanel({ project: base, sessions, hidden = false, onClose, onNotice, onHide }: Props) {
   // worktree 세션이 있으면 그 세션의 작업 폴더로 바꿔 볼 수 있다.
   const [root, setRoot] = useState(base.path);
   // 앱 상태가 바뀔 때마다 base는 새 객체로 온다. 값이 같으면 다시 읽지 않는다(숨은 페이지까지 모두 읽게 된다).
@@ -107,7 +70,14 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
   const pageRef = useRef<HTMLDivElement>(null);
   const [picked, setFilter] = useState<SessionFilter>("all");
   const [worktrees, setWorktrees] = useState<GitWorktreeInfo[]>([]);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null);
+  const rules = base.hiddenPaths ?? NO_RULES;
+  const [query, setQuery] = useState("");
+  const [folds, setFolds] = useState<Folds>({ base: "auto", flip: new Set() });
+  const [onlyChanged, setOnlyChanged] = useState(true);
+  const [hiding, setHiding] = useState(false);
+  const [menu, setMenu] = useState<Menu>();
+  const [listing, setListing] = useState<{ files: string[]; truncated: boolean }>();
   const toastRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 폴더를 바꾸면 이전 폴더 조회의 늦은 응답이 새 폴더 화면을 덮지 않도록 요청마다 번호를 매긴다.
   const loadSeq = useRef(0);
@@ -130,11 +100,11 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
   noticeRef.current = onNotice;
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, undo?: () => void) => {
     if (!aliveRef.current || hiddenRef.current) return noticeRef.current?.(`${base.name}: ${msg}`);
-    setToast(msg);
+    setToast({ text: msg, undo });
     if (toastRef.current) clearTimeout(toastRef.current);
-    toastRef.current = setTimeout(() => setToast(null), 3000);
+    toastRef.current = setTimeout(() => setToast(null), undo ? 8000 : 3000);
   }, [base.name]);
 
   /** 보던 파일을 닫는다. 읽는 중이던 비교의 늦은 응답도 버린다. */
@@ -183,6 +153,7 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
     setSummary(null);
     known.current = new Set();
     setCheckedFiles(new Set());
+    setListing(undefined);
     clearDiff();
     setRoot(to);
   }, [clearDiff]);
@@ -200,7 +171,9 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
     setDiffError(null);
     // 보던 파일을 다시 읽을 때는 새 내용이 올 때까지 그대로 두어 보던 줄을 잃지 않게 한다.
     if (!again) setDiff(undefined);
-    if (!isSource(relPath)) return setDiffLoading(false); // 문서는 읽지 않고 안내만 보인다
+    const entry = summary?.files.find((f) => f.relPath === relPath);
+    // 문서·바뀌지 않은 파일·속성만 바뀐 것은 읽지 않고 안내만 보인다. 보던 파일은 목록이 새로 오는 중이라 그대로 읽는다.
+    if (!isSource(relPath) || (!again && (!entry || entry.propOnly))) return setDiffLoading(false);
     setDiffLoading(!again);
     try {
       const d = await api.getDiff(project.path, relPath, project.kind === "git");
@@ -210,7 +183,7 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
     } finally {
       if (current()) setDiffLoading(false);
     }
-  }, [project]);
+  }, [project, summary]);
 
   /** 목록과 보던 비교를 다시 읽는다. */
   const reload = useCallback(() => {
@@ -228,37 +201,124 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
     shownBefore.current = true;
   }, [hidden]);
 
-  const toggleCheck = useCallback((relPath: string, v: boolean) => {
+  const checkAll = (files: ChangedFile[], on: boolean) => {
     setCheckedFiles(prev => {
       const next = new Set(prev);
-      if (v) next.add(relPath); else next.delete(relPath);
+      for (const f of files) if (on) next.add(f.relPath); else next.delete(f.relPath);
       return next;
     });
-  }, []);
+  };
+
+  // 바뀌지 않은 파일의 이름은 보여 달라고 할 때만 읽는다. 목록을 다시 읽으면(summary) 함께 새로 읽는다.
+  const needList = !hidden && (hiding || !onlyChanged);
+  useEffect(() => {
+    if (!needList || !summary) return;
+    let live = true;
+    api.listProjectFiles(project.path, project.kind === "git").then(
+      (l) => { if (live) setListing(l); },
+      (e) => {
+        if (!live) return;
+        setListing((now) => now ?? { files: [], truncated: true });
+        showToast(String(e));
+      },
+    );
+    return () => { live = false; };
+  }, [needList, summary, project, showToast]);
 
   // 고른 세션의 파일이 모두 사라지면 그 단추도 없어지므로 전체로 돌아간다.
   const filter: SessionFilter = summary?.files.some(f => f.sessionIds.includes(picked)) ? picked : "all";
+  const isHidden = useMemo(() => matcher(rules), [rules]);
+  const shownFiles = useMemo(() => summary?.files.filter(f => !isHidden(keyOf(f))) ?? [], [summary, isHidden]);
+  const hiddenCount = (summary?.files.length ?? 0) - shownFiles.length;
   const visibleFiles = useMemo(
-    () => summary?.files.filter(f => filter === "all" || f.sessionIds.includes(filter)) ?? [],
-    [summary, filter],
+    () => shownFiles.filter(f => filter === "all" || f.sessionIds.includes(filter)),
+    [shownFiles, filter],
   );
-  // 걸러서 보이지 않는 파일은 체크돼 있어도 커밋·되돌리기에 넣지 않는다.
-  const targetFiles = useMemo(
-    () => visibleFiles.map(f => f.relPath).filter(p => checkedFiles.has(p)),
-    [visibleFiles, checkedFiles],
-  );
-  const checkedCount = targetFiles.length;
+  // 숨겼거나 세션으로 걸러 보이지 않는 파일은 체크돼 있어도 커밋·되돌리기에 넣지 않는다.
+  const target = useMemo(() => targets(summary?.files ?? [], visibleFiles, checkedFiles), [summary, visibleFiles, checkedFiles]);
+  const checkedCount = target.count;
+
+  const q = query.trim().toLowerCase();
+  const tree = useMemo(() => {
+    const has = (path: string) => !q || path.toLowerCase().includes(q);
+    const others = onlyChanged || filter !== "all" ? [] : listing?.files.filter((p) => has(p) && !isHidden(p)) ?? [];
+    return buildTree(project.name, visibleFiles.filter((f) => has(keyOf(f))), others);
+  }, [project.name, visibleFiles, listing, onlyChanged, filter, q, isHidden]);
+  const rows = useMemo(() => {
+    const changed = new Map<Folder, boolean>();
+    const hasChange = (f: Folder): boolean => {
+      let v = changed.get(f);
+      if (v === undefined) changed.set(f, (v = f.files.some((x) => x.file) || [...f.dirs.values()].some(hasChange)));
+      return v;
+    };
+    // 처음에는 바뀐 파일이 있는 폴더만 펴 둔다.
+    const byDefault = (f: Folder) => f.path === "" || folds.base === "open" || (folds.base === "auto" && hasChange(f));
+    return flatten(tree, (f) => !!q || byDefault(f) !== folds.flip.has(f.path), true);
+  }, [tree, folds, q]);
+
+  const applyRules = useCallback(async (next: string[], text: string) => {
+    if (!onHide) return;
+    const before = rules;
+    await onHide(next);
+    showToast(text, () => { setToast(null); onHide(before).catch((e) => showToast(String(e))); });
+  }, [onHide, rules, showToast]);
+  const hideNow = (rule: string) => {
+    setMenu(undefined);
+    const n = shownFiles.filter((f) => hits(rule, keyOf(f))).length;
+    const next = rule.startsWith("*") ? [...rules, rule] : hide(rules, rule);
+    applyRules(next, `${rule} 숨김 · ${n}개`).catch((e) => showToast(String(e)));
+  };
+  const openMenu = (e: MouseEvent, row: TreeRow) => {
+    if (!onHide) return;
+    const key = row.folder ? row.folder.path : row.leaf.path;
+    if (!key || key === "./") return; // 프로젝트 전체는 숨기지 않는다
+    e.preventDefault();
+    const parts = key.split("/").filter(Boolean);
+    const isDir = key.endsWith("/");
+    const items: Menu["items"] = [];
+    if (!isDir) items.push({ text: "이 파일 숨기기", rule: key, show: "" });
+    const dir = isDir ? key : key.slice(0, key.lastIndexOf("/") + 1);
+    if (dir) items.push({ text: "이 폴더 숨기기", rule: dir, show: `${dir.split("/").slice(-2)[0]}/` });
+    const name = parts[parts.length - 1];
+    const dot = name.lastIndexOf(".");
+    if (!isDir && dot > 0 && dot < name.length - 1) items.push({ text: "이 확장자 숨기기", rule: `*${name.slice(dot)}`, show: `*${name.slice(dot)}` });
+    const box = pageRef.current!.getBoundingClientRect();
+    const [x, y] = [e.clientX - box.left, e.clientY - box.top];
+    setMenu({ x: Math.max(8, Math.min(x, box.width - 288)), y: Math.max(8, Math.min(y, box.height - 48 - items.length * 34)), items });
+  };
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    menuRef.current?.querySelector("button")?.focus();
+    const close = (e: Event) => { if (!menuRef.current?.contains(e.target as Node)) setMenu(undefined); };
+    document.addEventListener("pointerdown", close, true);
+    document.addEventListener("wheel", close, true);
+    return () => {
+      document.removeEventListener("pointerdown", close, true);
+      document.removeEventListener("wheel", close, true);
+    };
+  }, [menu]);
+  const onMenuKey = (e: KeyboardEvent) => {
+    const buttons = [...menuRef.current!.querySelectorAll("button")];
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "Escape" || e.key === "Tab") { setMenu(undefined); pageRef.current?.focus(); }
+    else if (e.key === "ArrowDown") buttons[(at + 1) % buttons.length].focus();
+    else if (e.key === "ArrowUp") buttons[(at + buttons.length - 1) % buttons.length].focus();
+    else return;
+    e.preventDefault();
+    e.stopPropagation(); // Esc가 화면까지 닫지 않게 한다
+  };
 
   const handleCommit = useCallback(async () => {
     if (busyRef.current || loading || !summary) return;
     if (!commitMsg.trim()) { showToast("커밋 메시지를 입력해 주세요."); return; }
-    const files = targetFiles;
+    const files = target.commit;
     if (files.length === 0) { showToast("커밋할 파일을 선택해 주세요."); return; }
     busyRef.current = true;
     setBusy(true);
     try {
       // Tauri dialog 플러그인의 confirm은 Promise를 돌려준다.
-      const ok = await window.confirm(`${files.length}개 파일을 커밋할까요?`);
+      const ok = await window.confirm(`${target.count}개 파일을 커밋할까요?`);
       if (ok !== true || !aliveRef.current || rootRef.current !== project.path) return;
       if (project.kind === "svn") {
         await api.svnCommit(project.path, files, commitMsg);
@@ -279,18 +339,18 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
       busyRef.current = false;
       setBusy(false);
     }
-  }, [project, targetFiles, commitMsg, loading, summary, load, showToast, clearDiff]);
+  }, [project, target, commitMsg, loading, summary, load, showToast, clearDiff]);
 
   const handleRevert = useCallback(async () => {
     if (busyRef.current || project.kind !== "svn") return;
-    const files = targetFiles;
-    if (files.length === 0) { showToast("되돌릴 파일을 선택해 주세요."); return; }
+    const { revertFiles, revertFolders } = target;
+    if (revertFiles.length + revertFolders.length === 0) { showToast("되돌릴 파일을 선택해 주세요."); return; }
     busyRef.current = true;
     setBusy(true);
     try {
-      const ok = await window.confirm(`${files.length}개 파일을 되돌릴까요?`);
+      const ok = await window.confirm(`${target.count}개 파일을 되돌릴까요?`);
       if (ok !== true || !aliveRef.current || rootRef.current !== project.path) return;
-      await api.svnRevert(project.path, files);
+      await api.svnRevert(project.path, revertFiles, revertFolders);
       if (rootRef.current !== project.path) {
         showToast("다른 폴더로 바꾼 사이 이전 폴더의 되돌리기가 끝났어요.");
         return;
@@ -304,7 +364,7 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
       busyRef.current = false;
       setBusy(false);
     }
-  }, [project, targetFiles, load, showToast, clearDiff]);
+  }, [project, target, load, showToast, clearDiff]);
 
   const handleUpdate = useCallback(async () => {
     if (busyRef.current) return;
@@ -326,17 +386,54 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
     }
   }, [project, showToast]);
 
-  const revisionLine = summary
-    ? summary.kind === "svn"
-      ? `작업 사본 ${summary.revision ?? ""}`
-      : summary.branch
-        ? `브랜치 ${summary.branch}`
-        : ""
-    : "";
-
   const uniqueSessions = Array.from(
     new Set(summary?.files.flatMap(f => f.sessionIds) ?? [])
   ).map(id => sessions.find(s => s.id === id)).filter(Boolean) as SessionRecord[];
+
+  const selectedEntry = summary?.files.find(f => f.relPath === selectedFile);
+  const line = (row: TreeRow) => {
+    if (row.folder) {
+      const at = row.folder;
+      const inside = changesIn(at);
+      const on = inside.filter((f) => checkedFiles.has(f.relPath)).length;
+      const status = at.own && inside.length === 1 ? statusOf(at.own) : undefined;
+      return (
+        <div key={at.path || "/"} className="tree-row" style={{ paddingLeft: row.depth * 14 }} onContextMenu={(e) => openMenu(e, row)}>
+          {inside.length > 0 ? (
+            <input type="checkbox" aria-label={`${at.path || project.name} 안의 변경 모두 커밋에 포함`} checked={on === inside.length}
+              ref={(el) => { if (el) el.indeterminate = on > 0 && on < inside.length; }} onChange={(e) => checkAll(inside, e.target.checked)} />
+          ) : <span className="tree-box" />}
+          <button type="button" className="tree-open" aria-expanded={row.open} title={at.path || project.name}
+            onClick={() => setFolds((s) => {
+              const flip = new Set(s.flip);
+              if (!flip.delete(at.path)) flip.add(at.path);
+              return { ...s, flip };
+            })}>
+            <span className="tree-twist"><ChevronIcon /></span><FolderIcon /><span>{row.name}</span>
+          </button>
+          {status ? <span className={`tree-status ${status.tone}`}>{status.word}</span> : inside.length > 0 && <span className="tree-count">{inside.length}</span>}
+          {at.path && onHide && <button type="button" className="tree-hide" aria-label={`${at.path} 숨기기`} onClick={() => hideNow(at.path)}>숨기기</button>}
+        </div>
+      );
+    }
+    const { leaf } = row;
+    const file = leaf.file;
+    const status = file && statusOf(file);
+    const path = file?.relPath ?? leaf.path;
+    return (
+      <div key={`${leaf.path}|${leaf.name}`} className={`tree-row${selectedFile === path ? " on" : ""}${file?.isConflict ? " clash" : ""}`} style={{ paddingLeft: row.depth * 14 }} onContextMenu={(e) => openMenu(e, row)}>
+        {/* 이름과 체크를 label로 묶지 않는다: 내용을 보려고 이름을 누를 때 커밋 선택까지 바뀐다. */}
+        {file ? (
+          <input type="checkbox" checked={checkedFiles.has(path)} aria-label={`${path} 커밋에 포함`} onChange={(e) => checkAll([file], e.target.checked)} />
+        ) : <span className="tree-box" />}
+        <button type="button" className={`tree-open${file ? "" : " same"}`} aria-pressed={selectedFile === path} title={leaf.path} onClick={() => selectFile(path)}>
+          <span className="tree-twist" />{file?.isDir ? <FolderIcon /> : <FileIcon />}<span>{leaf.name}</span>
+        </button>
+        {file && <SessionBadge sessionIds={file.sessionIds} sessions={sessions} />}
+        {status && <span className={`tree-status ${status.tone}`}>{status.word}</span>}
+      </div>
+    );
+  };
 
   const beforeLabel = project.kind === "svn" ? "기존 · 받아 온 원본(BASE)" : "기존 · 마지막 커밋";
   return (
@@ -349,7 +446,7 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
       aria-labelledby={`${uid}-title`}
       onKeyDown={(e) => {
         // 글을 쓰는 중이거나 한글을 조합하는 중의 Esc로 화면이 바뀌지 않게 한다.
-        if (e.key !== "Escape" || e.nativeEvent.isComposing || (e.target as HTMLElement).matches("textarea, select")) return;
+        if (e.key !== "Escape" || e.nativeEvent.isComposing || (e.target as HTMLElement).matches("textarea, select, dialog, dialog *")) return;
         e.preventDefault();
         onClose();
       }}
@@ -359,9 +456,7 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
         <KindBadge kind={project.kind} />
         {!loading && summary && (
           <span className="muted">
-            {revisionLine} · 파일 {summary.files.length}개{" "}
-            {summary.addCount !== null && <span className="mono" style={{ color: "var(--done)" }}>+{summary.addCount}</span>}{" "}
-            {summary.delCount !== null && <span className="mono" style={{ color: "var(--error)" }}>−{summary.delCount}</span>}
+            {summary.branch && `브랜치 ${summary.branch} · `}변경 {shownFiles.length}개{hiddenCount > 0 && ` · 숨김 ${hiddenCount}개`}
           </span>
         )}
         {sessions.some((x) => x.worktreePath) && (
@@ -399,35 +494,38 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
 
       <div className="changes-body">
         <div className="changes-left">
-          <div className="changes-files">
+          <div className="changes-tools">
+            <input className="input" type="search" aria-label="파일이나 폴더 찾기" placeholder="파일이나 폴더 찾기" value={query} onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Escape" && query && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); setQuery(""); } }} />
+            <button type="button" className="btn ghost icon-btn" aria-label="전체 펼치기" title="전체 펼치기" onClick={() => setFolds({ base: "open", flip: new Set() })}><ExpandAllIcon /></button>
+            <button type="button" className="btn ghost icon-btn" aria-label="전체 접기" title="전체 접기" onClick={() => setFolds({ base: "shut", flip: new Set() })}><CollapseAllIcon /></button>
+            <button type="button" className="btn ghost icon-btn" aria-label="변경된 것만 보기" title={onlyChanged ? "변경된 것만 보는 중 · 누르면 전체 파일을 보여요" : "변경된 것만 보기"} aria-pressed={onlyChanged} onClick={() => setOnlyChanged((v) => !v)}><FilterIcon /></button>
+          </div>
             {loading && !summary ? (
               <p role="status" className="changes-empty">불러오는 중…</p>
             ) : error ? (
               <p role="alert" className="changes-empty error">{error}</p>
-            ) : visibleFiles.length === 0 ? (
-              <p className="changes-empty">변경된 파일이 없어요.</p>
+            ) : rows.length === 1 ? (
+              <p className="changes-empty">
+                {q ? "찾는 파일이 없어요." : !onlyChanged && !listing ? "파일 목록을 읽는 중…" : hiddenCount > 0 ? "숨긴 파일 말고는 변경된 파일이 없어요." : "변경된 파일이 없어요."}
+              </p>
             ) : (
-              visibleFiles.map(f => (
-                <FileLine
-                  key={f.relPath}
-                  file={f}
-                  sessions={sessions}
-                  selected={selectedFile === f.relPath}
-                  checked={checkedFiles.has(f.relPath)}
-                  onSelect={() => selectFile(f.relPath)}
-                  onCheck={v => toggleCheck(f.relPath, v)}
-                />
-              ))
+              <VirtualRows rows={rows} label="바뀐 파일" className="changes-files" render={line} />
             )}
-          </div>
+          {listing?.truncated && !onlyChanged && <p className="changes-note changes-cut">파일이 너무 많아 일부만 보여요.</p>}
+          {onHide && (
+            <button type="button" className="changes-hidden" aria-haspopup="dialog" disabled={!summary} onClick={() => setHiding(true)}>
+              숨긴 파일 {hiddenCount}개 <span>커밋에서 빠져요</span> <b>설정</b>
+            </button>
+          )}
           <div className="changes-commit">
             <label htmlFor={`${uid}-msg`}>커밋 메시지</label>
             <textarea id={`${uid}-msg`} rows={3} value={commitMsg} readOnly={busy} onChange={e => setCommitMsg(e.target.value)} placeholder="체크한 파일만 커밋돼요" />
             <div className="row">
               {project.kind === "svn" && (
                 <>
-                  <button className="btn" disabled={busy} title="커밋하기 전에 서버의 변경을 먼저 받아요" onClick={handleUpdate}>업데이트 (svn update)</button>
-                  <button className="btn" disabled={busy || loading || !summary} onClick={handleRevert}>되돌리기 (svn revert)</button>
+                  <button className="btn" disabled={busy} title="커밋하기 전에 서버의 변경을 먼저 받아요" onClick={handleUpdate}>업데이트</button>
+                  <button className="btn" disabled={busy || loading || !summary} title="체크한 파일을 받아 온 원본으로 되돌려요" onClick={handleRevert}>되돌리기</button>
                 </>
               )}
               <button className="btn primary" disabled={busy || loading || !summary} onClick={handleCommit}>
@@ -455,6 +553,10 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
             <p role="alert" className="changes-empty error">{diffError}</p>
           ) : !selectedFile ? (
             <p className="changes-empty">왼쪽에서 파일을 누르면 기존 내용과 바뀐 내용을 나란히 보여 줘요.</p>
+          ) : summary && !selectedEntry ? (
+            <p className="changes-empty">바뀐 내용이 없는 파일이에요.</p>
+          ) : selectedEntry?.propOnly ? (
+            <p className="changes-empty">내용은 그대로이고 SVN 속성만 바뀌었어요. 무엇이 바뀌었는지는 TortoiseSVN의 속성 보기에서 볼 수 있어요.</p>
           ) : !isSource(selectedFile) || diff?.binary ? (
             <p className="changes-empty">문서·이미지 같은 파일은 내용을 비교하지 않아요. 소스 파일만 비교해요.</p>
           ) : (
@@ -463,7 +565,33 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
         </div>
       </div>
 
-      {toast && <div role="alert" className="changes-toast">{toast}</div>}
+      {menu && (
+        <div ref={menuRef} role="menu" aria-label="숨기기" className="changes-menu" style={{ left: menu.x, top: menu.y }} onKeyDown={onMenuKey}>
+          {menu.items.map((m) => (
+            <button key={m.text} type="button" role="menuitem" onClick={() => hideNow(m.rule)}>{m.text}<span className="mono">{m.show}</span></button>
+          ))}
+        </div>
+      )}
+      {hiding && summary && (
+        <HideDialog
+          name={project.name}
+          changed={summary.files}
+          files={listing?.files}
+          truncated={listing?.truncated}
+          rules={rules}
+          onClose={() => setHiding(false)}
+          onSave={async (next) => {
+            await applyRules(next, "숨김 설정을 적용했어요");
+            setHiding(false);
+          }}
+        />
+      )}
+      {toast && (
+        <div role="alert" className="changes-toast">
+          {toast.text}
+          {toast.undo && <button type="button" onClick={toast.undo}>되돌리기</button>}
+        </div>
+      )}
     </div>
   );
 }

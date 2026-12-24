@@ -48,6 +48,9 @@ pub struct Project {
     /// 켜면 새 세션마다 별도 작업 폴더(git worktree)에서 일한다. Git 프로젝트에서만 켤 수 있다.
     #[serde(default)]
     pub worktree: bool,
+    /// 변경 사항에서 숨길 것. `src/upload/`(그 폴더) · `/upload/`(이름이 같은 모든 폴더) · `*.log`(확장자) · `a/b.txt`(파일).
+    #[serde(default)]
+    pub hidden_paths: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -668,6 +671,7 @@ impl Store {
                 default_agent,
                 identity,
                 worktree: false,
+                hidden_paths: vec![],
             };
             state.projects.push(project.clone());
             Ok(project)
@@ -809,6 +813,20 @@ impl Store {
                 .find(|p| p.id == id)
                 .ok_or("프로젝트가 없어요")?;
             project.worktree = on;
+            Ok(())
+        })
+    }
+
+    /// 변경 사항에서 숨길 규칙을 바꾼다. 빈 규칙은 모든 파일을 숨기므로 받지 않는다.
+    pub fn set_project_hidden(&mut self, id: &str, mut rules: Vec<String>) -> Result<(), String> {
+        if rules.iter().any(|r| r.trim_matches(['/', '*', '.', ' ']).is_empty()) {
+            return Err("숨길 폴더나 확장자를 적어 주세요".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        rules.retain(|r| seen.insert(r.clone()));
+        self.change(|state| {
+            let project = state.projects.iter_mut().find(|p| p.id == id).ok_or("프로젝트가 없어요")?;
+            project.hidden_paths = rules;
             Ok(())
         })
     }
@@ -1298,6 +1316,10 @@ mod tests {
         );
         // 끄는 것은 언제나 된다. 이미 만든 세션의 폴더는 그대로 남는다.
         store.set_project_worktree(&g.id, false).unwrap();
+        store.set_project_hidden(&g.id, vec!["*.log".into(), "logs/".into(), "*.log".into()]).unwrap();
+        assert_eq!(store.state().projects.iter().find(|x| x.id == g.id).unwrap().hidden_paths, ["*.log", "logs/"]);
+        assert!(store.set_project_hidden(&g.id, vec!["/".into()]).is_err());
+        assert!(store.set_project_hidden("nope", vec![]).is_err());
         assert!(store.state().sessions[0].worktree_path.is_some());
     }
 

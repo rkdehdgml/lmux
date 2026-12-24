@@ -65,9 +65,14 @@ fn own(args: &[&str]) -> Vec<String> {
 
 /// `claude` 실행 인수. 지침은 길고 줄바꿈이 있어 파일로 넘긴다.
 pub fn claude_args(bot: &Bot, session: &str, rules_file: &Path) -> Vec<String> {
-    let mode = if bot.permission == Permission::Edit { "acceptEdits" } else { "default" };
+    let mode = match bot.permission {
+        Permission::Edit => "acceptEdits",
+        Permission::Auto => "auto",
+        Permission::Read | Permission::Ask => "default",
+    };
     let ask: Vec<&str> = match bot.permission {
-        Permission::Read => Vec::new(),
+        // 묻기 규칙은 자동 모드보다 앞서므로 넣지 않는다. 위험한 일은 Claude가 가려 막거나 묻는다.
+        Permission::Read | Permission::Auto => Vec::new(),
         Permission::Edit => ASK_RUN.to_vec(),
         Permission::Ask => [&ASK_RUN[..], &ASK_EDIT[..]].concat(),
     };
@@ -343,6 +348,9 @@ mod tests {
         let args = claude_args(&b, "sess-1", Path::new("r.txt"));
         assert!(has(&args, ["--permission-mode", "acceptEdits"]) && has(&args, ["--resume", "sess-1"]) && has(&args, ["--model", "haiku"]));
         assert!(has(&args, ["--disallowedTools", BLOCKED_TOOLS]));
+        let auto = claude_args(&Bot { permission: Permission::Auto, ..bot("a", "봇") }, "", Path::new("r"));
+        assert!(has(&auto, ["--permission-mode", "auto"]) && has(&auto, ["--disallowedTools", BLOCKED_TOOLS]));
+        assert!(auto.iter().any(|a| a.contains(r#""ask":[]"#)) && !auto.iter().any(|a| a.contains("bypass")));
         let codex = codex_args(&Bot { agent: BotAgent::Codex, ..b }, "th-1", "규칙\n\"둘\"", &["node_repl".into()]);
         assert_eq!(codex[..2], ["exec", "resume"]);
         assert_eq!(codex[codex.len() - 2..], ["th-1", "-"]);

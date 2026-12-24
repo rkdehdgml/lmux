@@ -363,6 +363,14 @@ fn project_set_worktree(
     Ok(ws.store.state().clone())
 }
 
+/// 변경 사항에서 숨길 폴더·파일·확장자를 저장한다. 실제 파일과 `svn:ignore`는 건드리지 않는다.
+#[tauri::command(async)]
+fn project_set_hidden(workspace: Shared<'_>, id: String, rules: Vec<String>) -> Result<StoredState, String> {
+    let mut ws = lock(&workspace)?;
+    ws.store.set_project_hidden(&id, rules)?;
+    Ok(ws.store.state().clone())
+}
+
 /// 세션 묶음 전체를 저장한다. 규칙을 어기면(다른 프로젝트·5개 등) 저장하지 않고 이유를 돌려준다.
 #[tauri::command(async)]
 fn groups_set(workspace: Shared<'_>, groups: Vec<store::SessionGroup>) -> Result<StoredState, String> {
@@ -1536,6 +1544,9 @@ struct ChangedFilePayload {
     status: String,
     session_ids: Vec<String>,
     is_conflict: bool,
+    is_dir: bool,
+    /// SVN 속성만 바뀌었다.
+    prop_only: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -1545,9 +1556,6 @@ struct ChangeSummaryPayload {
     revision: Option<String>,
     branch: Option<String>,
     files: Vec<ChangedFilePayload>,
-    /// 줄 수를 세지 못하면 비운다. 목록과 커밋은 그대로 쓸 수 있어야 한다.
-    add_count: Option<usize>,
-    del_count: Option<usize>,
 }
 
 /// 블로킹 `svn`·`git` 실행을 비동기 런타임 작업 스레드가 아니라 전용 블로킹 스레드에서 돌린다
@@ -1578,87 +1586,42 @@ async fn get_changes(
         }
     };
 
-    let (entries_svn, entries_git, branch, revision) = match kind {
-        Kind::Svn => {
-            let pp = project_path.clone();
-            let entries = blocking!(changes::svn_status(&pp)).map_err(|e| e.to_string())?;
-            (Some(entries), None, None, None)
-        }
-        Kind::Git => {
-            let pp = project_path.clone();
-            let entries = blocking!(changes::git_status(&pp)).map_err(|e| e.to_string())?;
-            let pp = project_path.clone();
-            let branch = blocking!(async move { Ok::<_, anyhow::Error>(get_git_branch(&pp)) }).unwrap_or(None);
-            (None, Some(entries), branch, None)
-        }
-        Kind::Folder => (None, None, None, None),
+    let pp = project_path.clone();
+    let (entries, branch) = match kind {
+        Kind::Svn => blocking!(async move {
+            let entries = changes::svn_status(&pp).await?;
+            let root = std::path::Path::new(&pp);
+            Ok::<_, anyhow::Error>((
+                entries.into_iter().map(|e| (root.join(&e.rel_path).is_dir(), e.prop_only, e.status, e.rel_path)).collect(),
+                None,
+            ))
+        })
+        .map_err(|e| e.to_string())?,
+        Kind::Git => blocking!(async move {
+            let entries = changes::git_status(&pp).await?;
+            // 폴더로 오는 것은 끝에 `/`가 붙은 안쪽 저장소뿐이다.
+            let entries = entries.into_iter().map(|e| (e.rel_path.ends_with('/'), false, e.status, e.rel_path)).collect();
+            Ok::<_, anyhow::Error>((entries, get_git_branch(&pp)))
+        })
+        .map_err(|e| e.to_string())?,
+        Kind::Folder => (vec![], None),
     };
 
-    let mut files = vec![];
-    let (mut add_count, mut del_count) = (Some(0), Some(0));
-
-    if let Some(svn) = entries_svn {
-        let pp = project_path.clone();
-        let (svn, counts) = blocking!(async move {
-            let counts = changes::svn_line_counts(&pp, &svn).await;
-            Ok::<_, anyhow::Error>((svn, counts))
+    let files = entries
+        .into_iter()
+        .map(|(is_dir, prop_only, status, rel_path)| {
+            let session_ids = file_tracker.sessions_for_file(&format!("{project_path}/{rel_path}"));
+            ChangedFilePayload { rel_path, status: status.to_string(), is_conflict: session_ids.len() > 1, session_ids, is_dir, prop_only }
         })
-        .map_err(|e| e.to_string())?;
-        (add_count, del_count) = match counts {
-            Ok((add, del)) => (Some(add), Some(del)),
-            Err(e) => {
-                eprintln!("변경 줄 수 계산 실패: {e}");
-                (None, None)
-            }
-        };
-        for e in &svn {
-            let full_path = format!("{}/{}", project_path, e.rel_path);
-            let session_ids = file_tracker.sessions_for_file(&full_path);
-            let is_conflict = session_ids.len() > 1;
-            files.push(ChangedFilePayload {
-                rel_path: e.rel_path.clone(),
-                status: e.status.to_string(),
-                is_conflict,
-                session_ids,
-            });
-        }
-    }
+        .collect();
 
-    if let Some(git) = entries_git {
-        let pp = project_path.clone();
-        let (git, counts) = blocking!(async move {
-            let counts = changes::git_line_counts(&pp, &git).await;
-            Ok::<_, anyhow::Error>((git, counts))
-        })
-        .map_err(|e| e.to_string())?;
-        (add_count, del_count) = match counts {
-            Ok((add, del)) => (Some(add), Some(del)),
-            Err(e) => {
-                eprintln!("변경 줄 수 계산 실패: {e}");
-                (None, None)
-            }
-        };
-        for e in &git {
-            let full_path = format!("{}/{}", project_path, e.rel_path);
-            let session_ids = file_tracker.sessions_for_file(&full_path);
-            let is_conflict = session_ids.len() > 1;
-            files.push(ChangedFilePayload {
-                rel_path: e.rel_path.clone(),
-                status: e.status.to_string(),
-                is_conflict,
-                session_ids,
-            });
-        }
-    }
+    Ok(ChangeSummaryPayload { kind: format!("{kind:?}").to_lowercase(), revision: None, branch, files })
+}
 
-    Ok(ChangeSummaryPayload {
-        kind: format!("{kind:?}").to_lowercase(),
-        revision,
-        branch,
-        files,
-        add_count,
-        del_count,
-    })
+/// 바뀌지 않은 것까지 포함한 파일 목록. 화면에서 전체 보기나 숨길 파일 설정을 열 때만 부른다.
+#[tauri::command(async)]
+async fn list_project_files(project_path: String, is_git: bool) -> Result<changes::FileList, String> {
+    blocking!(changes::list_files(&project_path, is_git)).map_err(|e| e.to_string())
 }
 
 fn get_git_branch(project_path: &str) -> Option<String> {
@@ -1690,8 +1653,8 @@ async fn svn_commit_cmd(
 }
 
 #[tauri::command(async)]
-async fn svn_revert_cmd(project_path: String, files: Vec<String>) -> Result<String, String> {
-    blocking!(changes::svn_revert(&project_path, &files)).map_err(|e| e.to_string())
+async fn svn_revert_cmd(project_path: String, files: Vec<String>, folders: Vec<String>) -> Result<String, String> {
+    blocking!(changes::svn_revert(&project_path, &files, &folders)).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -2189,6 +2152,7 @@ pub fn run() {
             session_create,
             project_rename,
             project_set_worktree,
+            project_set_hidden,
             session_rename,
             groups_set,
             session_delete,
@@ -2225,6 +2189,7 @@ pub fn run() {
             control::host::queue_remove,
             control::host::wf_send,
             get_changes,
+            list_project_files,
             get_diff,
             svn_commit_cmd,
             svn_revert_cmd,

@@ -420,3 +420,21 @@ D141. 바뀐 파일: src/workflow.ts, workflowLaunch.ts, WorkflowEditor.tsx, New
 - 시험 코드: `stopping_ends_the_whole_family_at_once`가 PC가 바쁠 때 실패했다(0.7초 안에 첫 줄이 온다고 가정). 첫 줄을 받은 뒤 멈추도록 고쳤다.
 - 검증: tsc 0, vitest 540, cargo 782+30, clippy 0. 실제 앱(식별자·데이터 분리)을 디버그 포트로 조작해 39건 통과, 실패 0(임시 Git·SVN 저장소). 검증 에이전트 2차까지(`docs/reviews/changes-page.md`).
 - 남은 문제: SVN에 추가하지 않은 새 파일(`?`)은 목록에서 골라도 SVN이 커밋을 거절한다(전부터 그랬다). EUC-KR 줄이 섞인 파일에서 한글 없이 `©` 같은 글자만 있는 UTF-8 줄은 깨져 보일 수 있다. README의 변경 사항 그림이 옛 창이다. Codex 교차검증은 하지 못했다.
+
+## 변경 사항: 폴더 트리·점선·숨기기 (2026-12-24)
+- 요구와 결정은 D166, 승인받은 시안은 `docs/mockups/changes-tree/index.html`. 버전은 0.3.2 그대로 두고 설치 파일만 다시 만들었다(사용자 지시).
+- 바뀐 파일: `src/ChangesPanel.tsx`·`DiffView.tsx`·`sideBySide.ts`·`changes.css`·`icons.tsx`·`api.ts`·`App.tsx`, 새로 만든 `src/changesTree.ts`·`changeStatus.ts`·`HideDialog.tsx`·`VirtualRows.tsx`, `src-tauri/`의 `changes.rs`·`file_diff.rs`·`lib.rs`·`store.rs`·`build.rs`·`capabilities/default.json`.
+- 함께 고친 것(전부터 있던 문제): SVN에서 새 폴더를 커밋하면 체크를 뺀 하위 파일까지 올라가던 것, 새 폴더 되돌리기가 실패하던 것, 지운 폴더를 되돌리면 빈 폴더만 살아나던 것, 폴더 속성 변경의 이름이 잘못 나오던 것.
+- 속도: 목록을 열 때 `svn diff` 전체를 부르지 않는다. 임시 저장소에서 파일 25,007개 읽기 약 70ms, 변경 목록 약 70~165ms, 전체 보기 전환 약 170ms. 실제 프로젝트에서는 다시 재지 않았다.
+- 검증: tsc 0, vitest 554, cargo 782+30, clippy 0. 실제 앱(식별자·데이터 분리) 41건 통과, 실패 0. 독립 검토의 높음 1·중간 2건은 고쳤다(`docs/reviews/changes-page.md`).
+- 시험 기록: Rust 시험을 기본 동시 실행으로 돌리면 프로세스를 띄우는 시험이 20~30초 제한에 걸려 매번 다른 것이 2~6건 실패했다(고친 코드와 무관한 `chat`·`session`). `--test-threads=4`로는 모두 통과했다. 시험용 앱이 끝날 때 이미 꺼져 있던 일이 있었다. 비정상 종료 기록은 없고, 종료 코드를 남기며 다시 돌렸을 때는 재현되지 않아 원인은 모른다.
+- 남은 문제: SVN에 추가하지 않은 새 파일(`?`)은 커밋이 거절된다(전과 같음). 교체(`R`) 폴더 되돌리기는 시험하지 않았다. 핑크 테마는 "수정"과 "삭제" 색이 비슷해 글자로 구분한다. Codex 교차검증은 2026-12-27 08:00 이후.
+
+## 0.3.3: 작업 모드, 대화방 메뉴, 사용량 읽기 개선 (2026-12-24)
+- 채팅 대화방에 작업 모드를 넣었다(D167). 메시지 칸에서 Shift+Tab, 또는 아래쪽 버튼.
+- 대화방 이름 바꾸기·설정·삭제를 왼쪽 목록의 ⋯와 오른쪽 클릭에 넣었다.
+- 사용량 집계가 기록을 늘어난 부분만 읽는다(D168). 메모리 조사와 남은 일은 `docs/memory-investigation.md`.
+- 바뀐 파일: `src-tauri/src/usage.rs`, `src-tauri/src/chat/`(`types`·`hub`·`agents`·`talk`), `src/chat/`(`Composer`·`ChatSidebar`·`RoomDialogs`·`ChatMain`·`rules`·`api`·`useChat`), `src/icons.tsx`.
+- 검토는 `docs/reviews/chat-access.md`.
+- 검증: tsc 0, vitest 558, cargo 784+30, clippy 0. 실제 앱(데이터 분리) 가짜 에이전트 19건, 진짜 Claude(물어보기·자동·계획) 통과, 실패 0.
+- 확인하지 못한 것: 진짜 Codex 봇의 모드별 동작, 설치한 앱에서 평소 세션을 띄운 채 다시 잰 읽기량과 메모리.

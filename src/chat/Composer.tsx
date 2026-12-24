@@ -1,9 +1,9 @@
-import { type KeyboardEvent, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
-import { ChatIcon, FolderIcon, SendIcon } from "../icons";
-import { type Bot, chatApi, type Mode, type Room } from "./api";
+import { type KeyboardEvent, type ReactNode, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { ChatIcon, FolderIcon, ModeIcon, SendIcon } from "../icons";
+import { type Bot, chatApi, type Room } from "./api";
 import { Avatar } from "./Avatar";
-import { AGENT_LABEL, EVERYONE, MAX_TEXT, mentionAt, modeLabel, MODES } from "./rules";
-import { botById, type Chat } from "./useChat";
+import { accessItems, accessLabel, AGENT_LABEL, EVERYONE, MAX_TEXT, mentionAt, modeLabel, MODES, nextAccess } from "./rules";
+import { botById, type Chat, type RoomChange } from "./useChat";
 import { useFirstFocus } from "./useFirstFocus";
 
 export type ComposerHandle = { insert: (text: string) => void };
@@ -15,7 +15,7 @@ type Props = {
   members: Bot[];
   /** 봇의 작업 폴더를 사람이 읽는 이름으로. */
   folderLabel: (folder: string) => string;
-  onMode: (mode: Mode) => void;
+  onChange: (change: RoomChange) => void;
 };
 
 const MAX_HEIGHT = 150;
@@ -28,13 +28,14 @@ function tipsFor(room: Room, members: Bot[]): string[] {
   return [`@${lead.name} 다음에 할 일을 계획으로 정리해 줘`, `@${second.name} 바뀐 파일을 살펴보고 문제를 알려 줘`, `@${EVERYONE} 고칠 점을 하나씩 말해 줘`];
 }
 
-function ModeChip({ mode, onMode }: { mode: Mode; onMode: (mode: Mode) => void }) {
+type ChipMenuProps<T> = { title: string; hint?: string; icon: ReactNode; label: string; items: { id: T; label: string; detail: string }[]; value: T; onPick: (id: T) => void };
+function ChipMenu<T extends string | null>({ title, hint, icon, label, items, value, onPick }: ChipMenuProps<T>) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const chip = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
-    box.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+    (box.current?.querySelector<HTMLElement>('[aria-checked="true"]') ?? box.current?.querySelector<HTMLElement>('[role="menuitemradio"]'))?.focus();
     const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
@@ -56,14 +57,14 @@ function ModeChip({ mode, onMode }: { mode: Mode; onMode: (mode: Mode) => void }
   };
   return (
     <div className="chat-mode" ref={box} onBlur={(e) => e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && setOpen(false)}>
-      <button ref={chip} type="button" className="chat-chip" aria-haspopup="menu" aria-expanded={open} title="대화 방식" onClick={() => setOpen((o) => !o)}>
-        <ChatIcon />
-        {modeLabel(mode)}
+      <button ref={chip} type="button" className="chat-chip" aria-haspopup="menu" aria-expanded={open} aria-label={`${title}: ${label}`} title={hint ?? title} onClick={() => setOpen((o) => !o)}>
+        {icon}
+        {label}
       </button>
       {open && (
-        <div className="chat-menu" role="menu" aria-label="대화 방식" onKeyDown={onKey}>
-          {MODES.map((m) => (
-            <button key={m.id} type="button" role="menuitemradio" aria-checked={m.id === mode} onClick={() => { close(); if (m.id !== mode) onMode(m.id); }}>
+        <div className="chat-menu" role="menu" aria-label={title} onKeyDown={onKey}>
+          {items.map((m) => (
+            <button key={m.id ?? "own"} type="button" role="menuitemradio" aria-checked={m.id === value} onClick={() => { close(); if (m.id !== value) onPick(m.id); }}>
               <b>{m.label}</b>
               <small>{m.detail}</small>
             </button>
@@ -87,8 +88,8 @@ function RunStrip({ chat, room }: { chat: Chat; room: Room }) {
   );
 }
 
-/** 글 쓰는 상자. Enter로 보내고 Shift+Enter로 줄을 바꾼다. `@`를 치면 부를 봇이 나온다. */
-export function Composer({ ref, chat, room, members, folderLabel, onMode }: Props) {
+/** 글 쓰는 상자. Enter로 보내고 Shift+Enter로 줄을 바꾼다. Shift+Tab은 작업 모드를 바꾼다(Claude Code와 같다). `@`를 치면 부를 봇이 나온다. */
+export function Composer({ ref, chat, room, members, folderLabel, onChange }: Props) {
   const [text, setText] = useState(() => chat.draftOf(room.id));
   const [caret, setCaret] = useState(0);
   const [pick, setPick] = useState(0);
@@ -147,7 +148,12 @@ export function Composer({ ref, chat, room, members, folderLabel, onMode }: Prop
     await chat.send(room.id, text);
     area.current?.focus();
   };
+  const modes = accessItems(members);
   const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Tab" && e.shiftKey && modes.length > 0 && found.length === 0) {
+      e.preventDefault();
+      return onChange((r) => ({ access: nextAccess(modes, r.access) }));
+    }
     if (e.nativeEvent.isComposing) return; // 한글 조합 중의 Enter는 글자를 마치는 키다
     if (found.length > 0) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -212,7 +218,9 @@ export function Composer({ ref, chat, room, members, folderLabel, onMode }: Prop
         />
         <div className="chat-tools">
           {!room.direct && <button type="button" className="chat-chip" title="봇 부르기" disabled={!members.length} onClick={callBot}>@ 봇 부르기</button>}
-          {!room.direct && <ModeChip mode={room.mode} onMode={onMode} />}
+          {!room.direct && <ChipMenu title="대화 방식" icon={<ChatIcon />} label={modeLabel(room.mode)} items={MODES} value={room.mode} onPick={(mode) => onChange(() => ({ mode }))} />}
+          {modes.length > 0 && <ChipMenu title="작업 모드" hint="작업 모드 (Shift+Tab). 다음 답부터 적용돼요. 워크플로 단계에는 적용되지 않아요." icon={<ModeIcon />} label={accessLabel(room.access)} items={modes} value={room.access} onPick={(access) => onChange(() => ({ access }))} />}
+          <span className="sr-only" role="status">{modes.length > 0 ? `작업 모드 ${accessLabel(room.access)}` : ""}</span>
           {members.length > 0 && <span className="chat-chip still" title={members.map((b) => `${b.name}: ${b.folder || "폴더 없음(대화만)"}`).join("\n")}><FolderIcon />{folderText}</span>}
           {long && <span className="dim">{text.length} / {MAX_TEXT}자</span>}
           <button type="button" className="chat-send" aria-label="보내기" title="보내기 (Enter)" disabled={!canSend} onClick={() => void send()}><SendIcon /></button>

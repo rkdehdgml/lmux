@@ -2,10 +2,11 @@
 export type Side = { no: number; text: string };
 /** 좌우 한 줄. `gap`은 담지 않은 부분이 있다는 표시다. */
 export type Row = { kind: "same" | "mod" | "del" | "add" | "gap"; left?: Side; right?: Side };
+export type Block = { kind: "mod" | "del" | "add"; at: number; n: number };
 export type SideBySide = {
   rows: Row[];
-  /** 차이가 시작하는 줄 번호(rows의 순서). */
-  blocks: number[];
+  /** 이어진 같은 종류의 차이. `at`은 시작하는 줄(rows의 순서), `n`은 줄 수. */
+  blocks: Block[];
 };
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
@@ -13,15 +14,17 @@ const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 /** 통합 diff를 좌우로 줄 맞춘 목록으로 바꾼다. 줄 수는 머리글(`@@`)을 믿어, `---`로 시작하는 본문을 머리글로 잘못 읽지 않는다. */
 export function sideBySide(diff: string): SideBySide {
   const rows: Row[] = [];
-  const blocks: number[] = [];
+  const blocks: Block[] = [];
   let dels: Side[] = [];
   let adds: Side[] = [];
   const flush = () => {
     const n = Math.max(dels.length, adds.length);
-    if (n) blocks.push(rows.length);
     for (let i = 0; i < n; i++) {
       const [left, right] = [dels[i], adds[i]];
-      rows.push({ kind: left && right ? "mod" : left ? "del" : "add", left, right });
+      const kind = left && right ? "mod" : left ? "del" : "add";
+      if (i > 0 && blocks[blocks.length - 1].kind === kind) blocks[blocks.length - 1].n++;
+      else blocks.push({ kind, at: rows.length, n: 1 });
+      rows.push({ kind, left, right });
     }
     dels = [];
     adds = [];

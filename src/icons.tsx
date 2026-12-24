@@ -28,6 +28,8 @@ export const ChangesIcon = () => (
 );
 /** 봇(사람 모양) */
 export const BotIcon = () => <Icon d="M12 4.5a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zM4.8 20a7.2 7.2 0 0 1 14.4 0" />;
+/** 작업 모드(방패와 체크) */
+export const ModeIcon = () => <Icon d="M12 3l7 3v5.5c0 4.4-3 7.6-7 9.5-4-1.900-7-5.100-7-9.500V6zM9 12l2.200 2.200L15.200 10" />;
 export const SendIcon = () => <Icon d="M12 19V5M6 11l6-6 6 6" />;
 export const ChatIcon = () => <Icon d="M5 5h14a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 17h-7l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 5 5z" />;
 /** 오른쪽 칸 열고 닫기(방 설정) */
@@ -38,6 +40,12 @@ export const CloseIcon = () => <Icon d="M6 6l12 12M18 6L6 18" />;
 export const FolderIcon = () => (
   <Icon d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
 );
+export const FileIcon = () => <Icon d="M6 3h8l4 4v14H6zM14 3v4h4" />;
+/** 전체 펼치기·접기: 겹친 네모 안의 더하기·빼기 */
+export const ExpandAllIcon = () => <Icon d="M5.5 7h9A2.5 2.5 0 0 1 17 9.5v9a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 3 18.5v-9A2.5 2.5 0 0 1 5.5 7zM7 3h11.5A2.5 2.5 0 0 1 21 5.5V17M10 11v6M7 14h6" />;
+export const CollapseAllIcon = () => <Icon d="M5.5 7h9A2.5 2.5 0 0 1 17 9.5v9a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 3 18.5v-9A2.5 2.5 0 0 1 5.5 7zM7 3h11.5A2.5 2.5 0 0 1 21 5.5V17M7 14h6" />;
+/** 변경된 것만 보기: 깔때기 */
+export const FilterIcon = () => <Icon d="M3.5 5h17l-6.7 8v6.5l-3.6-2V13z" />;
 export const ChevronIcon = () => <Icon d="M9 6l6 6-6 6" />;
 /** 묶음(분할 화면) 표시: 좌우로 나뉜 칸 */
 export const SplitIcon = () => <Icon d="M4 5h16v14H4zM12 5v14" />;

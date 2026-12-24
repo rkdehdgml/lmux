@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { vi, test, expect, afterEach } from "vitest";
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import ChangesPanel from "./ChangesPanel";
@@ -11,8 +12,6 @@ vi.mock("@tauri-apps/api/core", () => ({
     revision: null,
     branch: null,
     files: [],
-    addCount: 0,
-    delCount: 0,
   }),
 }));
 
@@ -55,7 +54,7 @@ test("worktree 세션이 있으면 프로젝트 폴더와 세션 작업 폴더�
 // ---- 작업 폴더를 바꿀 때 이전 폴더의 선택·응답이 새 폴더에 섞이지 않아야 한다 ----
 
 const file = (relPath: string) => ({ relPath, status: "modified", sessionIds: [], isConflict: false, additions: 1, deletions: 0 });
-const summary = (...paths: string[]) => ({ kind: "git", revision: null, branch: "main", files: paths.map(file), addCount: 1, delCount: 0 });
+const summary = (...paths: string[]) => ({ kind: "git", revision: null, branch: "main", files: paths.map(file) });
 
 const fileDiff = (text: string, over = {}) => ({ text, binary: false, partial: false, eolChanged: false, ...over });
 
@@ -138,7 +137,7 @@ test("이전 폴더에서 시작한 커밋이 끝나도 지금 폴더의 화면�
 test.each([
   ["git", /Git 커밋/],
   ["svn", /SVN 커밋/],
-  ["svn", /svn revert/],
+  ["svn", "되돌리기"],
 ] as const)("확인을 취소하면 %s 작업(%s)을 실행하지 않는다", async (kind, button) => {
   const { invoke } = await import("@tauri-apps/api/core");
   const calls: string[] = [];
@@ -290,7 +289,7 @@ test("소스 파일을 누르면 왼쪽에 기존, 오른쪽에 바뀐 내용을
   expect(lines(left)).toEqual(["1처음", "2int a = 1;", "", "3끝"]);
   expect(lines(right)).toEqual(["1처음", "2int a = 2;", "3int b;", "4끝"]);
   expect([...right.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["2"]);
-  expect(screen.getByText("차이 1 / 1")).toBeTruthy();
+  expect(screen.getByRole("status", { name: "차이 1 / 2" })).toBeTruthy();
 });
 
 test("한글·엑셀 문서는 읽지 않고 안내만 하고, 이진으로 밝혀진 파일도 비교하지 않는다", async () => {
@@ -404,4 +403,107 @@ test("다시 읽는 동안에도 보던 비교를 그대로 둔다", async () =>
   fireEvent.click(screen.getByRole("button", { name: "새로 고침" }));
   await act(async () => {});
   expect(screen.getByRole("region", { name: /^기존/ })).toBe(pane);
+});
+
+// ---- 폴더 트리 · 숨기기 ----
+
+const mockFiles = async (files: object[], all: string[] = []) => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const calls: [string, Record<string, unknown>][] = [];
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args: Record<string, unknown>) => {
+    calls.push([cmd, args]);
+    if (cmd === "get_changes") return Promise.resolve({ ...summary(), kind: "svn", files });
+    if (cmd === "list_project_files") return Promise.resolve({ files: all, truncated: false });
+    return Promise.resolve([]);
+  });
+  vi.spyOn(window, "confirm").mockResolvedValue(true as never);
+  return calls;
+};
+const row = (relPath: string, status = "M", over = {}) => ({ relPath, status, sessionIds: [], isConflict: false, ...over });
+/** App처럼 저장한 규칙을 프로젝트에 돌려준다. */
+function Page({ start = [] }: { start?: string[] }) {
+  const [rules, setRules] = useState(start);
+  return <ChangesPanel project={{ ...proj, hiddenPaths: rules }} sessions={[]} onClose={() => {}} onHide={async (r) => setRules(r)} />;
+}
+const names = () => [...document.querySelectorAll(".changes-files .tree-open")].map((b) => b.textContent);
+
+test("폴더 트리를 한꺼번에 펴고 접고, 전체 보기에서는 바뀌지 않은 파일도 보인다", async () => {
+  const calls = await mockFiles([row("src\\web\\A.java"), row("logs\\a.log", "?")], ["src/web/A.java", "src/web/B.java", "lib/x.jar"]);
+  render(<Page />);
+  await screen.findByText("A.java");
+  expect(names()).toEqual(["web-portal", "logs", "a.log", "src/web", "A.java"]);
+  fireEvent.click(screen.getByRole("button", { name: "전체 접기" }));
+  expect(names()).toEqual(["web-portal", "logs", "src/web"]);
+  fireEvent.click(screen.getByRole("button", { name: "src/web" }));
+  expect(names()).toContain("A.java");
+  expect(calls.some(([c]) => c === "list_project_files")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "전체 펼치기" }));
+  fireEvent.click(screen.getByRole("button", { name: "변경된 것만 보기" }));
+  await screen.findByText("B.java");
+  expect(names()).toEqual(["web-portal", "lib", "x.jar", "logs", "a.log", "src/web", "A.java", "B.java"]);
+  fireEvent.click(screen.getByText("B.java"));
+  expect(screen.getByText("바뀐 내용이 없는 파일이에요.")).toBeTruthy();
+});
+
+test("폴더를 체크하면 안의 파일이 함께 바뀌고, 속성만 바뀐 폴더는 따로 고른다", async () => {
+  const calls = await mockFiles([row(".", "M", { isDir: true, propOnly: true }), row("src\\a.js"), row("src\\b.js")]);
+  render(<Page />);
+  const all = await screen.findByLabelText<HTMLInputElement>("src/ 안의 변경 모두 커밋에 포함");
+  fireEvent.click(screen.getByLabelText("src\\a.js 커밋에 포함"));
+  expect([all.checked, all.indeterminate]).toEqual([false, true]);
+  fireEvent.click(all);
+  expect(all.checked).toBe(true);
+  fireEvent.click(screen.getByLabelText(". 커밋에 포함"));
+  fireEvent.click(screen.getByText("폴더 속성"));
+  expect(screen.getByText(/SVN 속성만 바뀌었어요/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("커밋 메시지"), { target: { value: "m" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "파일 2개 SVN 커밋" })); });
+  expect(calls.find(([c]) => c === "svn_commit_cmd")![1].files).toEqual(["src\\a.js", "src\\b.js"]);
+});
+
+test("오른쪽 클릭으로 확장자를 숨기면 목록과 커밋에서 빠지고 되돌릴 수 있다", async () => {
+  await mockFiles([row("logs\\a.log", "?"), row("logs\\b.log", "?"), row("a.js")]);
+  render(<Page />);
+  fireEvent.contextMenu(await screen.findByText("a.log"));
+  expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["이 파일 숨기기", "이 폴더 숨기기logs/", "이 확장자 숨기기*.log"]);
+  await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: /확장자/ })); });
+  expect(names()).toEqual(["web-portal", "a.js"]);
+  expect(screen.getByRole("button", { name: "파일 1개 SVN 커밋" })).toBeTruthy();
+  const toast = screen.getByRole("alert");
+  expect(toast.textContent).toContain("*.log 숨김 · 2개");
+  await act(async () => { fireEvent.click(toast.querySelector("button")!); });
+  expect(names()).toContain("a.log");
+});
+
+test("숨길 파일 설정에서 상위 폴더를 고르면 하위가 모두 골라지고, 적용해야 바뀐다", async () => {
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
+  HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.open = false; };
+  await mockFiles([row("src\\up\\1.txt"), row("src\\a.js"), row("x.log")], ["src/up/1.txt", "src/up/2.txt", "src/a.js", "x.log"]);
+  render(<Page />);
+  await screen.findByText("a.js");
+  const open = async () => { await act(async () => { fireEvent.click(screen.getByRole("button", { name: /숨긴 파일/ })); }); };
+  const box = (key: string) => screen.getByLabelText<HTMLInputElement>(`${key} 숨기기`, { selector: "input" });
+  await open();
+  fireEvent.click(box("src/"));
+  fireEvent.click(screen.getByRole("button", { name: "src 펼치기" }));
+  fireEvent.click(screen.getByRole("button", { name: "up 펼치기" }));
+  expect(["src/up/", "src/up/2.txt", "src/a.js"].map((k) => box(k).checked)).toEqual([true, true, true]);
+  fireEvent.click(box("src/a.js"));
+  expect([box("src/").checked, box("src/").indeterminate, box("src/up/").checked]).toEqual([false, true, true]);
+  expect(screen.getByText(/규칙을 나눴어요/)).toBeTruthy();
+  const typed = screen.getByLabelText("숨길 폴더나 확장자");
+  fireEvent.change(typed, { target: { value: "a*b" } });
+  fireEvent.keyDown(typed, { key: "Enter" });
+  expect(screen.getByRole("alert").textContent).toContain("프로젝트 안의 경로로");
+  fireEvent.change(typed, { target: { value: "*.log" } });
+  fireEvent.keyDown(typed, { key: "Enter" });
+  expect(screen.getByText("숨김 규칙 2개")).toBeTruthy();
+  expect(names()).toContain("x.log");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "취소" })); });
+  expect(names()).toContain("x.log");
+  await open();
+  fireEvent.click(box("src/"));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "적용" })); });
+  expect(names()).toEqual(["web-portal", "x.log"]);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

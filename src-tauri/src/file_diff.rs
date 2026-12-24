@@ -209,7 +209,7 @@ mod tests {
         assert_eq!(listed, ["a@b.java", "가 나.java", "새 파일.jsp", "새 폴더"]);
         run("svn", &["add", "-q", "새 폴더"], &wc);
         assert!(block(svn_diff_file(root, "새 폴더")).unwrap_err().to_string().contains("폴더"));
-        block(svn_revert(root, &["새 폴더".into(), "가 나.java".into()])).unwrap();
+        block(svn_revert(root, &["가 나.java".into()], &["새 폴더".into()])).unwrap();
         block(svn_commit(root, &["a@b.java".into()], "한글 메시지")).unwrap();
         let left: Vec<SvnStatus> = block(svn_status(root)).unwrap().into_iter().map(|e| (e.status, e.rel_path)).collect();
         assert!(left.iter().all(|(status, _)| *status == '?'), "{left:?}");
@@ -232,5 +232,53 @@ mod tests {
         let root = wc.to_str().unwrap();
         assert!(block(svn_diff_file(root, "d")).unwrap_err().to_string().contains("폴더"));
         assert!(block(svn_diff_file(root, "d/a.txt")).unwrap().text.contains("-a"));
+    }
+
+    /// 폴더를 고르더라도 고르지 않은(숨긴) 파일은 커밋하거나 되돌리지 않는다.
+    #[test]
+    fn svn_folders_never_pull_in_files_that_were_not_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        run("svnadmin", &["create", "repo"], dir.path());
+        let url = format!("file:///{}", dir.path().join("repo").to_str().unwrap().replace('\\', "/"));
+        run("svn", &["checkout", "-q", &url, "wc"], dir.path());
+        let wc = dir.path().join("wc");
+        let root = wc.to_str().unwrap();
+        let status = || {
+            let mut all: Vec<SvnStatus> = block(svn_status(root)).unwrap().into_iter().map(|e| (e.status, e.rel_path)).collect();
+            all.sort();
+            all
+        };
+        let is = |want: &[(char, &str)]| assert_eq!(status(), want.iter().map(|(s, p)| (*s, p.to_string())).collect::<Vec<_>>());
+        std::fs::create_dir(wc.join("d")).unwrap();
+        for f in ["d/a.txt", "d/b.txt", "top.txt"] {
+            std::fs::write(wc.join(f), "1\n").unwrap();
+        }
+        run("svn", &["add", "-q", "d", "top.txt"], &wc);
+        // 새 폴더와 파일 하나만: 나머지는 남는다. 메시지가 파일 이름과 같아도 된다.
+        block(svn_commit(root, &["d".into(), "d\\a.txt".into()], "top.txt")).unwrap();
+        is(&[('A', "d\\b.txt"), ('A', "top.txt")]);
+        block(svn_commit(root, &["d\\b.txt".into(), "top.txt".into()], "x")).unwrap();
+        run("svn", &["update", "-q"], &wc);
+        // 최상위 폴더의 속성만: 안에서 고친 파일은 그대로다.
+        run("svn", &["propset", "-q", "svn:ignore", "*.log", "."], &wc);
+        std::fs::write(wc.join("top.txt"), "2\n").unwrap();
+        is(&[('M', "."), ('M', "top.txt")]);
+        block(svn_commit(root, &[".".into()], "props")).unwrap();
+        is(&[('M', "top.txt")]);
+        run("svn", &["update", "-q"], &wc);
+        run("svn", &["propset", "-q", "svn:ignore", "*.tmp", "."], &wc);
+        block(svn_revert(root, &[".".into()], &[])).unwrap();
+        is(&[('M', "top.txt")]);
+        // 지운 폴더와 새 폴더는 안까지 되돌린다.
+        run("svn", &["delete", "-q", "d"], &wc);
+        std::fs::create_dir(wc.join("n")).unwrap();
+        std::fs::write(wc.join("n/n.txt"), "n\n").unwrap();
+        run("svn", &["add", "-q", "n"], &wc);
+        block(svn_revert(root, &["top.txt".into()], &["d".into(), "n".into()])).unwrap();
+        is(&[('?', "n")]);
+        assert!(wc.join("d/a.txt").exists() && wc.join("n/n.txt").exists());
+        run("svn", &["delete", "-q", "d"], &wc);
+        block(svn_commit(root, &["d".into()], "del")).unwrap();
+        is(&[('?', "n")]);
     }
 }

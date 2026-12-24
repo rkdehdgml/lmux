@@ -13,7 +13,7 @@ fn answer(text: &str) -> Outcome {
 
 fn room(hub: &Arc<Hub>, names: &[&str], mode: Mode, limit: u32) -> String {
     let bots = names.iter().map(|n| hub.save_bot(bot("", n)).unwrap().id).collect();
-    hub.save_room(RoomInput { id: None, name: "팀".into(), bots, mode, limit, flow: None }).unwrap()
+    hub.save_room(RoomInput { id: None, name: "팀".into(), bots, mode, limit, access: None, flow: None }).unwrap()
 }
 
 fn settle(hub: &Hub, room: &str) -> Vec<Message> {

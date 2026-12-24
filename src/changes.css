@@ -11,9 +11,71 @@
 .changes-filter .btn { height: 24px; padding: 0 10px; background: none; color: var(--muted) }
 .changes-filter .btn[aria-pressed="true"] { background: var(--page); color: var(--text) }
 .changes-body { flex: 1; min-height: 0; display: flex }
-.changes-left { flex: 0 0 300px; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--surface) }
-.changes-files { flex: 1; min-height: 80px; overflow: auto; padding: 8px }
-.changes-file-dir { margin-left: 8px; font-size: 11.5px }
+.changes-left { flex: 0 0 330px; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--surface) }
+.changes-tools { flex: none; display: flex; gap: 4px; padding: 10px 10px 6px }
+.changes-tools .input { flex: 1; min-width: 0; height: 32px }
+.changes-tools .icon-btn { flex: none; width: 32px; height: 32px; padding: 0; justify-content: center; color: var(--muted) }
+.changes-tools .icon-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 25%, transparent); color: var(--working) }
+.changes-files { flex: 1; min-height: 80px; overflow: auto; padding: 0 8px 8px }
+.changes-left > .changes-empty { flex: 1 }
+.changes-cut { flex: none; margin: 0; padding: 4px 14px; font-size: 12px }
+.changes-hidden { flex: none; display: flex; align-items: center; gap: 8px; padding: 9px 14px; border: 0; border-top: 1px solid var(--line); background: none; color: var(--muted); font: inherit; text-align: left; cursor: pointer }
+.changes-hidden span { margin-left: auto; font-size: 12px; color: var(--dim) }
+.changes-hidden b { font-size: 12px; font-weight: 600; color: var(--working) }
+.changes-hidden:hover:not(:disabled) { background: var(--control) }
+.changes-hidden:focus-visible, .tree-row button:focus-visible { outline: 2px solid var(--working); outline-offset: -2px }
+
+/* 폴더 트리. 높이는 VirtualRows의 ROW와 같다 */
+.tree-row { display: flex; align-items: center; gap: 6px; height: 28px; padding-right: 8px; border-radius: 7px; white-space: nowrap }
+.tree-row:hover { background: color-mix(in srgb, var(--text) 5%, transparent) }
+.tree-row.clash { background: color-mix(in srgb, var(--waiting) 18%, transparent) }
+.tree-row.on { background: var(--selected) }
+.tree-row input, .tree-box { flex: none; width: 14px; height: 14px; margin: 0 0 0 4px; accent-color: var(--accent) }
+.tree-row .icon { flex: none; width: 15px; height: 15px; color: var(--dim) }
+.tree-open, .tree-row label { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer }
+.tree-open.same { color: var(--dim) }
+.tree-open > span:last-child, .tree-row label > span:last-child { overflow: hidden; text-overflow: ellipsis }
+.tree-twist { flex: none; display: grid; place-items: center; width: 14px; height: 28px; padding: 0; border: 0; background: none; cursor: pointer }
+.tree-twist .icon { width: 12px; height: 12px; transition: transform .1s }
+[aria-expanded="true"] > .tree-twist .icon, .tree-twist[aria-expanded="true"] .icon { transform: rotate(90deg) }
+.tree-count { flex: none; color: var(--dim); font-size: 12px }
+.tree-status { flex: none; font-size: 12px; font-weight: 600; color: var(--muted) }
+.tree-status.mod, .diff-word.mod { color: var(--working) }
+.tree-status.add, .diff-word.add { color: var(--done) }
+.tree-status.del, .diff-word.del { color: var(--error) }
+.tree-status.warn { color: var(--waiting) }
+.tree-hide { flex: none; width: 0; padding: 0; border: 0; overflow: hidden; background: none; color: var(--working); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer }
+.tree-row:hover .tree-hide, .tree-hide:focus-visible { width: auto }
+.tree-row:hover .tree-count:has(+ .tree-hide) { display: none }
+.tree-row.off label > span:last-child { color: var(--dim); text-decoration: line-through }
+.tree-by { flex: none; font-size: 11.5px; color: var(--warn-text) }
+
+.changes-menu { position: absolute; z-index: 5; width: 280px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); box-shadow: 0 12px 30px var(--shadow) }
+.changes-menu button { display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 10px; border: 0; border-radius: 7px; background: none; color: var(--text); font: inherit; white-space: nowrap; cursor: pointer }
+.changes-menu button:hover, .changes-menu button:focus { background: var(--selected); outline: none }
+.changes-menu button span { margin-left: auto; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--muted) }
+
+.hide-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 0 24px; height: min(520px, calc(100vh - 240px)); font-size: 13px }
+.hide-grid section { display: flex; flex-direction: column; min-height: 0 }
+.hide-grid section + section { padding-left: 24px; border-left: 1px solid var(--line) }
+.hide-grid h3 { margin: 0 0 2px; font-size: 13px }
+.hide-grid p { margin: 0 0 10px; font-size: 12.5px }
+.hide-tree { flex: 1; min-height: 60px; overflow: auto; margin-top: 8px !important }
+.hide-add { display: flex; gap: 6px }
+.hide-add .input { flex: 1; min-width: 0 }
+.hide-add + h3, .hide-error + h3 { margin-top: 18px }
+.hide-grid .hide-error { margin: 6px 0 0; color: var(--error) }
+.hide-rules { flex: 1; min-height: 60px; overflow: auto; margin: 4px 0 0; padding: 0; list-style: none }
+.hide-rules li { display: flex; align-items: center; gap: 8px; min-height: 44px; border-bottom: 1px solid var(--line) }
+.hide-rules li > span { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.hide-rules small { display: block; font-size: 11.5px }
+.hide-note { margin: 0 }
+@media (max-width: 760px) {
+  .hide-grid { grid-template-columns: minmax(0, 1fr); height: auto }
+  .hide-grid section + section { padding: 14px 0 0; border: 0 }
+  .hide-tree { flex: none; height: 260px }
+}
+
 .changes-commit { flex: none; max-height: 60%; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 12px; border-top: 1px solid var(--line) }
 .changes-commit textarea { resize: vertical; min-height: 60px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); color: var(--text); font: 13px var(--mono) }
 .changes-commit .row { display: flex; flex-wrap: wrap; gap: 6px }
@@ -23,31 +85,47 @@
 .changes-empty { margin: 0; padding: 24px 16px; color: var(--muted); white-space: pre-wrap }
 .changes-empty.error { color: var(--error) }
 .changes-note { color: var(--warn-text) }
+.changes-toast button { margin-left: 14px; padding: 0; border: 0; background: none; color: var(--working); font: inherit; font-weight: 600; cursor: pointer }
 .changes-toast { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: 80%; padding: 8px 16px; border-radius: 8px; background: var(--raised); color: var(--text); box-shadow: 0 4px 16px var(--shadow); white-space: pre-wrap }
 
-.diff-bar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-height: 34px; padding: 3px 14px; color: var(--muted) }
+.diff-bar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-height: 34px; padding: 3px 14px; color: var(--muted) }
 .diff-bar .changes-note { margin-left: 8px; font-size: 12px }
 .diff-prev .icon { transform: rotate(-90deg) }
 .diff-next .icon { transform: rotate(90deg) }
 .diff-sides { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--line) }
 .diff-side { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column }
-.diff-side + .diff-side { border-left: 1px solid var(--line) }
-.diff-label { flex: none; padding: 5px 12px; background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.diff-pane::-webkit-scrollbar { width: 12px; height: 12px }
+.diff-pane::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 6px; background: var(--dim) content-box }
+.diff-pane::-webkit-scrollbar-corner { background: transparent }
+.diff-side.left .diff-pane::-webkit-scrollbar { width: 0 } /* 두 칸이 함께 움직이므로 세로 막대는 오른쪽 하나만 */
+.diff-count { margin-right: 8px }
+.diff-word { font-weight: 600 }
+/* 기존과 바뀐 자리를 잇는 점선. 바뀐 줄의 가운데 높이에서 양쪽 칸으로 조금 넘어간다 */
+.diff-gutter { flex: 0 0 72px; display: flex; flex-direction: column; pointer-events: none }
+.diff-gutter .diff-label { height: 28px; box-sizing: border-box }
+.diff-links { flex: 1; min-height: 0; position: relative; z-index: 1; overflow-x: visible; overflow-y: clip }
+.diff-link { position: absolute; left: -14px; right: -3px; height: 0; margin-top: -1px; border-top: 2px dashed }
+.diff-link.del { right: -52px }
+.diff-link.now { border-top-width: 3px }
+.diff-link span { position: absolute; left: 50px; top: -1px; transform: translate(-50%, -50%); padding: 0 6px; background: var(--page); font-size: 12px; line-height: 18px; white-space: nowrap }
+.diff-label { flex: none; height: 28px; box-sizing: border-box; padding: 0 12px; line-height: 28px; background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .diff-pane { flex: 1; min-height: 0; overflow: scroll; user-select: text }
 .diff-pane:focus-visible { outline: 2px solid var(--working); outline-offset: -2px }
 .diff-lines { font: 12.5px/20px var(--mono); overflow: clip }
 /* 높이는 DiffView의 ROW와 같다 */
 .diff-row { height: 20px; white-space: pre; tab-size: 4; overflow: clip }
 .diff-no { position: sticky; left: 0; display: inline-block; width: 48px; margin-right: 10px; padding-right: 8px; box-sizing: border-box; background: var(--surface); color: var(--dim); text-align: right; user-select: none }
+/* 바뀐 줄이 먼저 보이게 같은 줄은 한 단계 흐리게 한다 */
+.diff-row.same { color: var(--muted) }
 .diff-row.mod { background: color-mix(in srgb, var(--working) 16%, transparent) }
 .diff-row.add { background: color-mix(in srgb, var(--done) 18%, transparent) }
 .diff-row.del { background: color-mix(in srgb, var(--error) 18%, transparent) }
 .diff-row mark { background: color-mix(in srgb, var(--working) 42%, transparent); color: inherit; border-radius: 2px }
-.diff-row.none { background: repeating-linear-gradient(135deg, transparent 0 5px, var(--line) 5px 6px); opacity: .6 }
+.diff-row.none { background: color-mix(in srgb, var(--text) 3%, transparent) }
 .diff-row.gap { color: var(--dim); background: var(--surface) }
 
 @container changes (max-width: 860px) {
   .changes-body { flex-direction: column }
-  .changes-left { flex: 0 0 190px; flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line) }
-  .changes-commit { flex: 0 0 46%; max-height: none; border-top: 0; border-left: 1px solid var(--line) }
+  .changes-left { flex: 0 0 52%; border-right: 0; border-bottom: 1px solid var(--line) }
+  .changes-commit textarea { min-height: 34px; height: 34px }
 }

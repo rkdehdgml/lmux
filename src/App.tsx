@@ -1083,6 +1083,7 @@ export default function App() {
               hidden={p.id !== changesOpen?.id}
               sessions={state.sessions.filter((s) => s.projectId === p.id)}
               onClose={closeChanges}
+              onHide={(rules) => api.setProjectHidden(p.id, rules).then((s) => { setState(s); })}
               onNotice={(text) => setNotice((now) => [now, text].filter(Boolean).join(" · "))}
             />
           ))}
