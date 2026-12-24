@@ -73,6 +73,8 @@ import { coalesced, latestOnly } from "./serial";
 import { applyTheme } from "./theme";
 import { setTerminalPrefs } from "./terminalPrefs";
 import { useMinimized } from "./useMinimized";
+import { StartUpdate } from "./StartUpdate";
+import { useUpdate } from "./useUpdate";
 import { WindowButtons } from "./WindowButtons";
 import { useSessionDrag } from "./useSessionDrag";
 
@@ -231,6 +233,11 @@ export default function App() {
   const starting = useRef(new Set<string>());
   const restoredRef = useRef(false);
   const minimized = useMinimized();
+  const update = useUpdate();
+  useEffect(() => {
+    const off = listen<string>("update-failed", ({ payload }) => setNotice((now) => [now, payload].filter(Boolean).join(" · ")));
+    return () => void off.then((f) => f());
+  }, []);
   const [usages, setUsages] = useState<AccountSummary[]>([]);
   const [tickAt, setTickAt] = useState(() => Date.now());
   // 한도 이벤트가 잦아도 조회는 한 번에 하나씩, 도는 동안의 요청은 하나로 합친다(응답 순서가 뒤바뀌지 않는다).
@@ -1112,6 +1119,8 @@ export default function App() {
         onOpenAccounts={() => setModal({ type: "accounts" })}
         onPhone={() => setModal({ type: "settings", tab: "mobile" })}
         onSettings={() => setModal({ type: "settings" })}
+        update={update.status.type === "ready" || update.status.type === "available" ? update.status.version : undefined}
+        onUpdate={() => setModal({ type: "settings", tab: "about" })}
       />
 
       {drag && (
@@ -1290,6 +1299,7 @@ export default function App() {
           }}
         />
       )}
+      <StartUpdate update={update} hold={!!modal || !!pairRequest} onNotice={setNotice} />
       {pairRequest && (
         <Dialog
           title="새 기기 연결 요청"

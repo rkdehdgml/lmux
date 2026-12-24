@@ -3,7 +3,9 @@
 use crate::agent::ShellKind;
 use portable_pty::CommandBuilder;
 use serde::Serialize;
+use std::ffi::OsStr;
 use std::io::Read;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -25,6 +27,17 @@ const PS_UTF8: &str = "[Console]::InputEncoding = [Console]::OutputEncoding = \
 pub struct ShellInfo {
     pub id: String,
     pub name: String,
+}
+
+/// Windows에 맡겨 프로그램이나 웹 주소를 연다. 우리 입출력을 물려주지 않는다. 실패하면 오류 번호를 준다.
+pub fn execute(target: &OsStr, args: &str) -> Result<(), isize> {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let wide = |s: &OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (target, args) = (wide(target), wide(OsStr::new(args)));
+    // SAFETY: 두 글자열은 0으로 끝나고 호출이 끝날 때까지 살아 있다. 나머지 포인터는 비워도 된다.
+    let code = unsafe { ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), target.as_ptr(), args.as_ptr(), std::ptr::null(), SW_SHOWNORMAL) } as isize;
+    // 32보다 크면 성공이다.
+    if code > 32 { Ok(()) } else { Err(code) }
 }
 
 fn env_dir(name: &str) -> Option<PathBuf> {

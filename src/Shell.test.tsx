@@ -53,6 +53,15 @@ test("사용량 막대는 받은 수치만 그리고 80%부터 색을 바꾸며,
   expect(container.querySelector(".use")!.classList.contains("many")).toBe(true);
 });
 
+test("아래 상태 줄: 설치할 업데이트가 있을 때만 업데이트 단추를 보인다", () => {
+  const on = { onOpenAccounts: vi.fn(), onPhone: vi.fn(), onSettings: vi.fn(), onUpdate: vi.fn() };
+  const { rerender } = render(<StatusBar usages={[]} mobileActive={false} {...on} />);
+  expect(screen.queryByRole("button", { name: /업데이트/ })).toBeNull();
+  rerender(<StatusBar usages={[]} mobileActive={false} update="9.9.9" {...on} />);
+  fireEvent.click(screen.getByRole("button", { name: "업데이트 v9.9.9" }));
+  expect(on.onUpdate).toHaveBeenCalledOnce();
+});
+
 test("아래 상태 줄: 사용량과 휴대폰·설정. 계정이 없어도 단추 둘은 보인다", () => {
   const on = { onOpenAccounts: vi.fn(), onPhone: vi.fn(), onSettings: vi.fn() };
   render(<StatusBar usages={[]} mobileActive={false} {...on} />);

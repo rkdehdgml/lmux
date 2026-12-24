@@ -89,9 +89,13 @@ Starting it opens one session per agent step, grouped on one screen. You can als
 
 <kbd>Ctrl</kbd>+<kbd>K</kbd>, <kbd>N</kbd> and <kbd>J</kbd> go to the terminal while it has focus. Press <kbd>Ctrl</kbd>+<kbd>F6</kbd> to leave the terminal first.
 
-## Build it yourself
+## Install and update
 
-There is no installer to download yet, so you need to build Lmux.
+Installers are published on [Releases](https://github.com/rkdehdgml/lmux/releases). If there is none yet, build Lmux as described below.
+
+From 0.3.4 on, Lmux downloads a new version in the background and installs it the next time you start it. Check, install right away or turn this off in **설정 > 정보 · 업데이트** (Settings > About & updates).
+
+## Build it yourself
 
 **You need** Windows 10/11 (x64), Node.js 24.15+ (24.x), Rust 1.90+, [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022) (Desktop development with C++) and [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) (included in Windows 11).
 

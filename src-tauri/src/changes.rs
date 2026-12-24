@@ -4,11 +4,12 @@ use std::process::Command;
 use std::sync::Mutex;
 
 use crate::file_diff::{decode, file_diff, new_file_diff, FileDiff};
+use crate::vcs_tool::launch_error;
 
-/// 콘솔 창이 깜빡이지 않게 실행한다.
+/// 콘솔 창이 깜빡이지 않게 실행한다. `git`·`svn`은 앱을 켠 뒤에 설치했어도 찾는다.
 pub fn command(program: &str) -> Command {
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut cmd = Command::new(program);
+    let mut cmd = Command::new(crate::vcs_tool::resolve(program));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -166,15 +167,7 @@ pub async fn svn_status(project_path: &str) -> anyhow::Result<Vec<SvnEntry>> {
         .args(["status"])
         .current_dir(project_path)
         .output()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                anyhow::anyhow!(
-                    "svn CLI를 찾지 못했어요. TortoiseSVN의 커맨드라인 도구를 설치해 주세요."
-                )
-            } else {
-                anyhow::anyhow!("svn 실행 오류: {e}")
-            }
-        })?;
+        .map_err(|e| launch_error("svn", project_path, &e))?;
     if !output.status.success() {
         return Err(anyhow::anyhow!(
             "svn status 오류: {}",
@@ -197,7 +190,7 @@ pub async fn svn_diff_file(project_path: &str, rel_path: &str) -> anyhow::Result
             .args(["--", target])
             .current_dir(project_path)
             .output()
-            .map_err(|e| anyhow::anyhow!("svn 실행 오류: {e}"))?;
+            .map_err(|e| launch_error("svn", project_path, &e))?;
         if !output.status.success() {
             return Err(anyhow::anyhow!("svn {} 오류: {}", args[0], decode(&output.stderr)));
         }
@@ -226,7 +219,7 @@ pub async fn svn_update(project_path: &str) -> anyhow::Result<String> {
         .args(["update"])
         .current_dir(project_path)
         .output()
-        .map_err(|e| anyhow::anyhow!("svn 실행 오류: {e}"))?;
+        .map_err(|e| launch_error("svn", project_path, &e))?;
     if !output.status.success() {
         return Err(anyhow::anyhow!(
             "svn update 오류: {}",
@@ -251,7 +244,7 @@ pub async fn svn_commit(
         .args(&args)
         .current_dir(project_path)
         .output()
-        .map_err(|e| anyhow::anyhow!("svn 실행 오류: {e}"))?;
+        .map_err(|e| launch_error("svn", project_path, &e))?;
     if !output.status.success() {
         return Err(anyhow::anyhow!(
             "svn commit 오류: {}",
@@ -273,7 +266,7 @@ pub async fn svn_revert(project_path: &str, files: &[String], folders: &[String]
             .args(paths.iter().map(|f| svn_target(f)))
             .current_dir(project_path)
             .output()
-            .map_err(|e| anyhow::anyhow!("svn 실행 오류: {e}"))?;
+            .map_err(|e| launch_error("svn", project_path, &e))?;
         if !output.status.success() {
             return Err(anyhow::anyhow!("svn revert 오류: {}", decode(&output.stderr)));
         }
@@ -368,7 +361,7 @@ pub async fn git_status(project_path: &str) -> anyhow::Result<Vec<GitEntry>> {
     let output = command("git")
         .args(["-C", project_path, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"])
         .output()
-        .map_err(|e| anyhow::anyhow!("git 실행 오류: {e}"))?;
+        .map_err(|e| launch_error("git", project_path, &e))?;
     if !output.status.success() {
         return Err(anyhow::anyhow!(
             "git status 오류: {}",
@@ -400,12 +393,12 @@ fn run_git_paths(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| anyhow::anyhow!("git 실행 오류: {e}"))?;
+        .map_err(|e| launch_error("git", project_path, &e))?;
     // git이 먼저 끝나면 쓰기가 실패할 수 있다. 원인은 아래 종료 코드와 오류 글로 알린다.
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(paths.join("\0").as_bytes());
     }
-    let out = child.wait_with_output().map_err(|e| anyhow::anyhow!("git 실행 오류: {e}"))?;
+    let out = child.wait_with_output().map_err(|e| launch_error("git", project_path, &e))?;
     if !out.status.success() {
         let detail = [&out.stderr, &out.stdout].map(|b| String::from_utf8_lossy(b).trim().to_string()).join("\n");
         return Err(anyhow::anyhow!("git {} 오류: {}", args[0], detail.trim()));
@@ -610,7 +603,7 @@ pub async fn git_worktree_list(project_path: &str) -> anyhow::Result<Vec<GitWork
     let output = command("git")
         .args(["-C", project_path, "worktree", "list", "--porcelain"])
         .output()
-        .map_err(|e| anyhow::anyhow!("git 실행 오류: {e}"))?;
+        .map_err(|e| launch_error("git", project_path, &e))?;
     if !output.status.success() {
         return Err(anyhow::anyhow!(
             "git worktree list 오류: {}",
@@ -632,7 +625,7 @@ pub async fn git_worktree_add(
     let output = command("git")
         .args(["-C", project_path, "worktree", "add", "--", worktree_path, branch])
         .output()
-        .map_err(|e| anyhow::anyhow!("git 실행 오류: {e}"))?;
+        .map_err(|e| launch_error("git", project_path, &e))?;
     if !output.status.success() {
         return Err(anyhow::anyhow!(
             "git worktree add 오류: {}",
@@ -656,7 +649,7 @@ pub async fn git_worktree_remove(
             worktree_path,
         ])
         .output()
-        .map_err(|e| anyhow::anyhow!("git 실행 오류: {e}"))?;
+        .map_err(|e| launch_error("git", project_path, &e))?;
     if !output.status.success() {
         return Err(anyhow::anyhow!(
             "git worktree remove 오류: {}",

@@ -10,13 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn git(project: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::changes::command("git");
     cmd.arg("-C").arg(project);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     cmd
 }
 

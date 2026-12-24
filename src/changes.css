@@ -83,6 +83,17 @@
 .changes-right { flex: 1; min-width: 0; display: flex; flex-direction: column }
 .changes-path { flex: none; padding: 9px 14px 0; font: 12.5px var(--mono); color: var(--muted); overflow-wrap: anywhere; user-select: text }
 .changes-empty { margin: 0; padding: 24px 16px; color: var(--muted); white-space: pre-wrap }
+/* git·svn이 없을 때의 설치 안내 */
+.tool-guide { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 12px; padding: 24px 20px; text-align: center; word-break: keep-all }
+.tool-guide h3, .tool-guide p { margin: 0 }
+.tool-guide h3 { font-size: 17px }
+.tool-guide .hint { max-width: 460px }
+.tool-guide a { text-decoration: none }
+.tool-guide .dialog { text-align: left }
+.tool-guide code, .tool-command { padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font: 13px var(--mono); overflow-wrap: anywhere; user-select: text }
+.tool-command { display: block }
+.tool-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px }
+.tool-status { min-height: 20px; color: var(--waiting) }
 .changes-empty.error { color: var(--error) }
 .changes-note { color: var(--warn-text) }
 .changes-toast button { margin-left: 14px; padding: 0; border: 0; background: none; color: var(--working); font: inherit; font-weight: 600; cursor: pointer }

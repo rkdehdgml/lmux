@@ -1,6 +1,6 @@
 [package]
 name = "lmux"
-version = "0.3.3"
+version = "0.3.4"
 description = "Windows용 가벼운 AI 코딩 에이전트 멀티플렉서"
 default-run = "lmux"
 authors = ["Lmux contributors"]
@@ -35,11 +35,15 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Power",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
+# 설치 파일을 압축(zip)하지 않고 그대로 올리므로 zip 기능은 뺀다.
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
+semver = { version = "1", features = ["serde"] }
 tiny_http = "0.12"
 vt100 = "0.18"
 anyhow = "1"

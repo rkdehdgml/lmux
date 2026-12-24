@@ -1,11 +1,12 @@
 import { type KeyboardEvent, type MouseEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { api, type ChangedFile, type ChangeSummary, type FileDiff, type GitWorktreeInfo, type Project, type SessionRecord } from "./api";
+import { api, type ChangedFile, type ChangeSummary, type FileDiff, type GitWorktreeInfo, type Project, type SessionRecord, type VcsToolInfo } from "./api";
 import { statusOf } from "./changeStatus";
 import { buildTree, changesIn, flatten, type Folder, hide, hits, keyOf, matcher, targets, type TreeRow } from "./changesTree";
 import { DiffView } from "./DiffView";
 import { HideDialog } from "./HideDialog";
 import { ChevronIcon, CloseIcon, CollapseAllIcon, ExpandAllIcon, FileIcon, FilterIcon, FolderIcon } from "./icons";
 import { isSource } from "./sideBySide";
+import { ToolGuide } from "./ToolGuide";
 import { VirtualRows } from "./VirtualRows";
 import "./changes.css";
 
@@ -60,6 +61,9 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
   const [summary, setSummary] = useState<ChangeSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** `git`·`svn` 명령이 없으면 그 설치 방법. 다시 읽는 동안에도 안내를 그대로 둔다. */
+  const [missing, setMissing] = useState<VcsToolInfo>();
+  const tool = project.kind === "git" ? "git" : "svn";
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [diff, setDiff] = useState<FileDiff>();
   const [diffError, setDiffError] = useState<string | null>(null);
@@ -126,6 +130,7 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
       const s = await api.getChanges(project.path);
       if (stale()) return;
       setSummary(s);
+      setMissing(undefined);
       // 새로 나온 파일은 고르고, 사용자가 뺀 파일은 다시 읽어도 뺀 채로 둔다.
       const seen = known.current;
       known.current = new Set(s.files.map(f => f.relPath));
@@ -136,7 +141,9 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
         setWorktrees(wt);
       }
     } catch (e) {
+      const info = await api.vcsTool(tool).catch(() => undefined);
       if (!stale()) {
+        setMissing(info?.installed === false ? info : undefined);
         // 옛 목록으로 커밋하지 않게 한다.
         setSummary(null);
         setError(String(e));
@@ -144,7 +151,7 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
     } finally {
       if (!stale()) setLoading(false);
     }
-  }, [project]);
+  }, [project, tool]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -454,7 +461,7 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
       <div className="changes-head">
         <h2 id={`${uid}-title`}>변경 사항 · {project.name}</h2>
         <KindBadge kind={project.kind} />
-        {!loading && summary && (
+        {!loading && summary && project.kind !== "folder" && (
           <span className="muted">
             {summary.branch && `브랜치 ${summary.branch} · `}변경 {shownFiles.length}개{hiddenCount > 0 && ` · 숨김 ${hiddenCount}개`}
           </span>
@@ -492,6 +499,11 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
         <button className="btn ghost icon-btn" onClick={onClose} aria-label="닫기" title="닫고 돌아가기 (Esc)"><CloseIcon /></button>
       </div>
 
+      {project.kind === "folder" ? (
+        <p className="changes-empty">SVN이나 Git으로 관리하는 폴더가 아니라서 변경 사항을 볼 수 없어요.</p>
+      ) : missing ? (
+        <ToolGuide tool={tool} info={missing} onRetry={load} />
+      ) : (
       <div className="changes-body">
         <div className="changes-left">
           <div className="changes-tools">
@@ -564,6 +576,7 @@ export default function ChangesPanel({ project: base, sessions, hidden = false, 
           )}
         </div>
       </div>
+      )}
 
       {menu && (
         <div ref={menuRef} role="menu" aria-label="숨기기" className="changes-menu" style={{ left: menu.x, top: menu.y }} onKeyDown={onMenuKey}>

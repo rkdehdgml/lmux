@@ -174,11 +174,19 @@ mod tests {
         assert_eq!(new_file_diff(&dir.path().join("big.txt")).unwrap(), whole);
     }
 
-    /// 임시 SVN 저장소에서만 돌린다. svn 명령줄 도구가 없는 PC에서는 건너뛴다.
+    /// svn 명령줄 도구가 없는 PC(CI 포함)에서는 SVN 시험을 건너뛴다.
+    fn no_svn() -> bool {
+        let missing = ["svn", "svnadmin"].iter().any(|p| command(p).arg("--version").output().is_err());
+        if missing {
+            eprintln!("svn이 없어 건너뜀");
+        }
+        missing
+    }
+
+    /// 임시 SVN 저장소에서만 돌린다.
     #[test]
     fn svn_covers_changed_new_and_odd_names() {
-        if ["svn", "svnadmin"].iter().any(|p| command(p).arg("--version").output().is_err()) {
-            eprintln!("svn이 없어 건너뜀");
+        if no_svn() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -217,6 +225,9 @@ mod tests {
 
     #[test]
     fn a_deleted_svn_folder_is_not_shown_as_one_file() {
+        if no_svn() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         run("svnadmin", &["create", "repo"], dir.path());
         let url = format!("file:///{}", dir.path().join("repo").to_str().unwrap().replace('\\', "/"));
@@ -237,6 +248,9 @@ mod tests {
     /// 폴더를 고르더라도 고르지 않은(숨긴) 파일은 커밋하거나 되돌리지 않는다.
     #[test]
     fn svn_folders_never_pull_in_files_that_were_not_picked() {
+        if no_svn() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         run("svnadmin", &["create", "repo"], dir.path());
         let url = format!("file:///{}", dir.path().join("repo").to_str().unwrap().replace('\\', "/"));

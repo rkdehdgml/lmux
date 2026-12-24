@@ -507,3 +507,80 @@ test("숨길 파일 설정에서 상위 폴더를 고르면 하위가 모두 골
   expect(names()).toEqual(["web-portal", "x.log"]);
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+// ---- 도구가 없을 때의 설치 안내 ----
+
+const tool = (over = {}) => ({ installed: false, winget: true, command: "winget install --id Slik.Subversion -e --source winget", page: "https://tortoisesvn.net/downloads.html", ...over });
+/** 처음에는 도구가 없고, `ready`를 켜면 찾는다. */
+async function withoutTool(over = {}) {
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
+  HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.open = false; };
+  const { invoke } = await import("@tauri-apps/api/core");
+  const state = { ready: false, calls: [] as [string, unknown][] };
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args: unknown) => {
+    state.calls.push([cmd, args]);
+    if (cmd === "get_changes") return state.ready ? Promise.resolve({ ...summary("a.txt"), kind: "svn" }) : Promise.reject("svn 명령을 찾지 못했어요.");
+    if (cmd === "vcs_tool_info") return Promise.resolve(tool(over));
+    return Promise.resolve(null);
+  });
+  return state;
+}
+
+test("svn이 없으면 목록 대신 설치 안내를 보이고 커밋 칸을 감춘다", async () => {
+  await withoutTool();
+  render(<ChangesPanel project={proj} sessions={[]} onClose={() => {}} />);
+  expect(await screen.findByText("svn 명령이 설치되어 있지 않아요")).toBeTruthy();
+  expect(screen.getByText("winget install --id Slik.Subversion -e --source winget")).toBeTruthy();
+  expect(screen.getByRole("link", { name: /다운로드 페이지/ }).getAttribute("href")).toBe("https://tortoisesvn.net/downloads.html");
+  expect(screen.queryByLabelText("커밋 메시지")).toBeNull();
+});
+
+test("설치하기는 명령을 보여 주고 확인받은 뒤에만, 도구 이름만 보내 실행한다", async () => {
+  const state = await withoutTool();
+  const ran = () => state.calls.filter(([c]) => c === "vcs_tool_install").map(([, a]) => a);
+  render(<ChangesPanel project={proj} sessions={[]} onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "설치하기" }));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain("winget install --id Slik.Subversion");
+  expect(dialog.textContent).toContain("관리자 권한");
+  expect(ran()).toEqual([]);
+  await act(async () => void fireEvent.submit(dialog.querySelector("form")!));
+  expect(ran()).toEqual([{ tool: "svn" }]);
+  expect(screen.getByRole("status").textContent).toContain("다시 확인");
+});
+
+test("다시 확인: 아직 없으면 알리고, 찾으면 목록을 보여 준다", async () => {
+  const state = await withoutTool();
+  render(<ChangesPanel project={proj} sessions={[]} onClose={() => {}} />);
+  const again = await screen.findByRole("button", { name: "다시 확인" });
+  await act(async () => void fireEvent.click(again));
+  expect(screen.getByRole("status").textContent).toContain("아직 찾지 못했어요");
+  state.ready = true;
+  await act(async () => void fireEvent.click(screen.getByRole("button", { name: "다시 확인" })));
+  expect(await screen.findByLabelText("a.txt 커밋에 포함")).toBeTruthy();
+  expect(screen.queryByText("svn 명령이 설치되어 있지 않아요")).toBeNull();
+});
+
+test("winget이 없으면 설치하기 대신 다운로드 페이지만 보인다", async () => {
+  await withoutTool({ winget: false });
+  render(<ChangesPanel project={proj} sessions={[]} onClose={() => {}} />);
+  await screen.findByText("svn 명령이 설치되어 있지 않아요");
+  expect(screen.queryByRole("button", { name: "설치하기" })).toBeNull();
+  expect(screen.getByRole("link", { name: /다운로드 페이지/ })).toBeTruthy();
+});
+
+test("도구는 있는데 읽지 못한 것이면 설치 안내가 아니라 오류를 보인다", async () => {
+  await withoutTool({ installed: true });
+  render(<ChangesPanel project={proj} sessions={[]} onClose={() => {}} />);
+  expect((await screen.findByRole("alert")).textContent).toContain("찾지 못했어요");
+  expect(screen.queryByText("svn 명령이 설치되어 있지 않아요")).toBeNull();
+});
+
+test("SVN도 Git도 아닌 폴더는 그렇다고 알리고 커밋 칸을 감춘다", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  (invoke as ReturnType<typeof vi.fn>).mockResolvedValue({ ...summary(), kind: "folder" });
+  render(<ChangesPanel project={{ ...proj, kind: "folder" }} sessions={[]} onClose={() => {}} />);
+  expect(await screen.findByText(/SVN이나 Git으로 관리하는 폴더가 아니라서/)).toBeTruthy();
+  expect(screen.queryByLabelText("커밋 메시지")).toBeNull();
+  expect(screen.queryByText("변경된 파일이 없어요.")).toBeNull();
+});

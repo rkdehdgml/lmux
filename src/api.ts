@@ -210,6 +210,15 @@ export type AccountSummary = {
   rateLimits: RateLimits | null;
 };
 
+export type VcsTool = "git" | "svn";
+export type VcsToolInfo = {
+  installed: boolean;
+  /** 바로 설치할 수 있는지(winget이 있는지). */
+  winget: boolean;
+  command: string;
+  page: string;
+};
+
 export type FileStatus = "M" | "A" | "D" | "?" | "C" | "!" | "R" | "~";
 export type ChangedFile = {
   relPath: string;
@@ -300,7 +309,21 @@ export interface AppSettings {
   autoSwitchPaused?: string[];
   /** 워크플로·옵시디언 기능 사용(기본 켬). 끄면 홈 메뉴·새 세션 선택·사이드바 이름표만 숨긴다. */
   workflowEnabled?: boolean;
+  /** 새 버전을 뒤에서 내려받고 다음에 켤 때 설치(기본 켬) */
+  autoUpdate?: boolean;
+  /** "지금 설치"를 눌러도 일하는 에이전트가 끝날 때까지 기다림(기본 켬) */
+  deferUpdate?: boolean;
 }
+
+/** 자동 업데이트의 지금 상태(`src-tauri/src/update`). */
+export type UpdateStatus =
+  | { type: "unsupported" | "idle" | "checking" }
+  | { type: "latest"; checkedAt: number }
+  | { type: "available"; version: string }
+  | { type: "downloading"; version: string; percent: number | null }
+  | { type: "ready"; version: string; waiting: boolean; failed: boolean };
+/** `updated`는 이번에 켜면서 바뀐 버전. */
+export type UpdateInfo = { status: UpdateStatus; updated: string | null };
 
 export const DEFAULT_SETTINGS: AppSettings = {
   notifyWaiting: true,
@@ -327,6 +350,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   restoreSessions: true,
   usageRefreshSecs: 30,
   workflowEnabled: true,
+  autoUpdate: true,
+  deferUpdate: true,
 };
 
 export const api = {
@@ -380,6 +405,10 @@ export const api = {
   skillPromptDone: () => invoke<void>("skill_prompt_done"),
   getChanges: (projectPath: string) =>
     invoke<ChangeSummary>("get_changes", { projectPath }),
+  /** `git`·`svn`이 있는지와 설치 방법. */
+  vcsTool: (tool: VcsTool) => invoke<VcsToolInfo>("vcs_tool_info", { tool }),
+  /** 정해 둔 설치 명령을 새 창에서 돌린다. 사용자가 확인한 뒤에만 부른다. */
+  vcsToolInstall: (tool: VcsTool) => invoke<void>("vcs_tool_install", { tool }),
   /** 바뀌지 않은 것까지 모든 파일(이름은 `/`로 잇는다). */
   listProjectFiles: (projectPath: string, isGit: boolean) =>
     invoke<{ files: string[]; truncated: boolean }>("list_project_files", { projectPath, isGit }),
@@ -446,4 +475,9 @@ export const api = {
   /** `expectedHash`: 목록에서 본 내용의 hash. 그사이 노트가 바뀌었으면 거절된다. */
   lessonApprove: (id: string, expectedHash: string) => invoke<void>("lesson_approve", { id, expectedHash }),
   lessonRevoke: (id: string) => invoke<void>("lesson_revoke", { id }),
+  updateState: () => invoke<UpdateInfo>("update_state"),
+  /** 새 버전을 찾는다. `download`면 찾은 것을 내려받아 둔다. */
+  updateCheck: (download: boolean) => invoke<void>("update_check", { download }),
+  updateInstall: () => invoke<void>("update_install"),
+  updateCancel: () => invoke<void>("update_cancel"),
 };

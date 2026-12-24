@@ -29,8 +29,11 @@ mod shell;
 mod skills;
 mod stall;
 mod store;
+mod main_window;
+mod update;
 mod usage;
 mod vault;
+mod vcs_tool;
 mod wf_cmd;
 mod wf_store;
 mod window_drag;
@@ -1624,6 +1627,18 @@ async fn list_project_files(project_path: String, is_git: bool) -> Result<change
     blocking!(changes::list_files(&project_path, is_git)).map_err(|e| e.to_string())
 }
 
+/// `git`·`svn`이 있는지와 설치 방법.
+#[tauri::command(async)]
+fn vcs_tool_info(tool: vcs_tool::Tool) -> vcs_tool::ToolInfo {
+    vcs_tool::info(tool)
+}
+
+/// 사용자가 확인한 뒤에만 부른다. 정해 둔 설치 명령을 새 창에서 돌린다.
+#[tauri::command(async)]
+fn vcs_tool_install(tool: vcs_tool::Tool) -> Result<(), String> {
+    vcs_tool::install(tool)
+}
+
 fn get_git_branch(project_path: &str) -> Option<String> {
     changes::command("git")
         .args(["-C", project_path, "branch", "--show-current"])
@@ -1709,13 +1724,23 @@ fn get_settings(workspace: Shared<'_>) -> Result<store::Settings, String> {
 
 #[tauri::command(async)]
 fn save_settings(
+    app: AppHandle,
     workspace: Shared<'_>,
     wake: State<'_, std::sync::mpsc::Sender<bool>>,
     states: State<'_, Arc<HookStates>>,
     settings: store::Settings,
 ) -> Result<(), String> {
     let prevent = settings.prevent_sleep;
-    lock(&workspace)?.store.set_settings(settings)?;
+    let auto_update = settings.auto_update;
+    let turned_off = {
+        let mut ws = lock(&workspace)?;
+        let was = ws.store.state().settings.auto_update;
+        ws.store.set_settings(settings)?;
+        was && !auto_update
+    };
+    if turned_off {
+        update::forget(&app);
+    }
     // 다음 상태 변화를 기다리지 않고 바로 맞춘다: 끄면 풀고, 켜면 일하는 세션이 있을 때 막는다.
     let _ = wake.send(prevent && any_session_working(&states));
     Ok(())
@@ -1758,6 +1783,9 @@ fn prevent_sleep(tx: State<'_, std::sync::mpsc::Sender<bool>>, enable: bool) {
 
 #[tauri::command(async)]
 fn update_last_running(workspace: Shared<'_>, ids: Vec<String>) -> Result<(), String> {
+    if closing() {
+        return Ok(());
+    }
     lock(&workspace)?.store.update_last_running(ids)
 }
 
@@ -1915,6 +1943,8 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(update::before_window())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Sessions::default())
@@ -1927,17 +1957,14 @@ pub fn run() {
         .manage(claude_switch::Pending::default())
         .manage(Mutex::new(Option::<mobile::MobileServer>::None))
         .setup(|app| {
+            main_window::open(app)?;
             let scan_app = app.handle().clone();
             std::thread::spawn(move || {
                 let dirs = scan_app.state::<account::ClaudeDirs>();
                 let _done = dirs.first_scan();
                 rebuild_registry(&scan_app.state(), &dirs);
             });
-            // LMUX_DATA_DIR은 확인 스크립트가 실제 데이터와 분리할 때 쓴다.
-            let dir = match std::env::var_os("LMUX_DATA_DIR") {
-                Some(dir) => dir.into(),
-                None => app.path().app_data_dir()?,
-            };
+            let dir = data_dir(app.handle())?;
             app.manage(wf_cmd::WfDir(dir.clone()));
             app.manage(claude_switch::VaultDir(dir.join("claude-accounts")));
             app.manage(skills::PromptMarker(dir.join("skill-prompt-done")));
@@ -2037,6 +2064,7 @@ pub fn run() {
             }
 
             app.manage(chat::cmd::build(app.handle(), &dir, owns_data));
+            update::watch(app.handle().clone());
 
             // 설정한 주기마다 "usage-tick" 이벤트 발송 (프론트가 account_list를 호출해 갱신).
             // 1초씩 자며 설정을 다시 읽어, 주기를 바꾸면 바로 반영한다.
@@ -2190,6 +2218,8 @@ pub fn run() {
             control::host::wf_send,
             get_changes,
             list_project_files,
+            vcs_tool_info,
+            vcs_tool_install,
             get_diff,
             svn_commit_cmd,
             svn_revert_cmd,
@@ -2204,6 +2234,10 @@ pub fn run() {
             window_drag::window_drag,
             update_last_running,
             get_last_running,
+            update::update_state,
+            update::update_check,
+            update::update_install,
+            update::update_cancel,
             mobile_start,
             mobile_status,
             mobile_qr_info,
@@ -2233,26 +2267,80 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                // 종료하는 동안 들어오는 제어 요청은 거절한다(세션을 새로 만들다 끊기는 일을 막는다).
-                if let Some(server) = app.try_state::<control::server::ControlServer>() {
-                    server.stop_accepting();
-                }
-                // 낡은 접속 파일이 남아 CLI가 죽은 서버로 접속하지 않게 한다.
-                if let Some(dir) = app.try_state::<control::DataDir>() {
-                    control::discovery::remove(&dir.0);
-                }
-                if let Some(hub) = app.try_state::<Arc<chat::Hub>>() {
-                    hub.close();
-                }
-                app.state::<Sessions>().kill_all();
-                if let Ok(mut ws) = app.state::<Mutex<Workspace>>().lock() {
-                    // 데이터 잠금을 가진 인스턴스만 훅 파일을 정리한다.
-                    if ws.store.owns_lock() {
-                        ws.remove_all_hook_settings();
-                    }
-                }
+                shut_down(app);
             }
         });
+}
+
+/// 종료를 시작했는지(`shut_down`). 세션을 끝내면서 생긴 변화를 "마지막에 켜 둔 세션"으로 저장하지 않는다.
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn closing() -> bool {
+    CLOSING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// 앱을 끝내기 전의 정리. 종료와 업데이트 설치가 함께 쓴다.
+fn shut_down(app: &AppHandle) {
+    CLOSING.store(true, std::sync::atomic::Ordering::SeqCst);
+    // 종료하는 동안 들어오는 제어 요청은 거절한다(세션을 새로 만들다 끊기는 일을 막는다).
+    if let Some(server) = app.try_state::<control::server::ControlServer>() {
+        server.stop_accepting();
+    }
+    // 낡은 접속 파일이 남아 CLI가 죽은 서버로 접속하지 않게 한다.
+    if let Some(dir) = app.try_state::<control::DataDir>() {
+        control::discovery::remove(&dir.0);
+    }
+    if let Some(hub) = app.try_state::<Arc<chat::Hub>>() {
+        hub.close();
+    }
+    app.state::<Sessions>().kill_all();
+    if let Ok(mut ws) = app.state::<Mutex<Workspace>>().lock() {
+        // 데이터 잠금을 가진 인스턴스만 훅 파일을 정리한다.
+        if ws.store.owns_lock() {
+            ws.remove_all_hook_settings();
+        }
+    }
+}
+
+/// LMUX_DATA_DIR은 확인 스크립트가 실제 데이터와 분리할 때 쓴다.
+fn data_dir(app: &AppHandle) -> tauri::Result<std::path::PathBuf> {
+    match std::env::var_os("LMUX_DATA_DIR") {
+        Some(dir) => Ok(dir.into()),
+        None => app.path().app_data_dir(),
+    }
+}
+
+/// 앱을 끄면 하던 일이 끊기는 상태인지. 승인을 기다리는 세션도 일하는 중이다.
+fn interrupts(live: Option<&Live>) -> bool {
+    matches!(live, Some(Live::Working | Live::Waiting { .. }))
+}
+
+/// 일하는 세션이나 답하는 봇이 있는지.
+fn agents_busy(app: &AppHandle) -> bool {
+    // 일하다 셸이 꺼진 세션은 마지막 상태가 남아 있어 실행 중인 것만 본다.
+    let sessions = app.state::<Sessions>();
+    let states = app.state::<Arc<HookStates>>();
+    let working: Vec<String> = {
+        let states = states.states.lock().unwrap();
+        states.iter().filter(|(_, e)| interrupts(e.live.as_ref())).map(|(id, _)| id.clone()).collect()
+    };
+    working.iter().any(|id| sessions.running(id).is_some())
+        || app
+            .try_state::<Arc<chat::Hub>>()
+            .is_some_and(|hub| hub.busy(chat::BotAgent::Claude) || hub.busy(chat::BotAgent::Codex))
+}
+
+#[cfg(test)]
+mod interrupts_tests {
+    use super::*;
+
+    #[test]
+    fn working_and_waiting_sessions_would_be_interrupted() {
+        assert!(interrupts(Some(&Live::Working)));
+        assert!(interrupts(Some(&Live::Waiting { request: "r".into() })));
+        assert!(!interrupts(Some(&Live::Done)));
+        assert!(!interrupts(None));
+    }
 }
 
 fn any_session_working(states: &HookStates) -> bool {

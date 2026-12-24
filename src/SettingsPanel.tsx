@@ -191,7 +191,7 @@ export default function SettingsPanel({ onClose, shells = [], initialTab, onSave
           {activeTab === "mobile" && <SetMobile />}
           {activeTab === "skills" && <SetSkills />}
           {activeTab === "workflow" && <SetWorkflow settings={settings} onChange={patch} />}
-          {activeTab === "about" && <SetAbout />}
+          {activeTab === "about" && <SetAbout settings={settings} onChange={patch} />}
         </div>
         {leaving ? (
           <div className="settings-savebar" role="alertdialog" aria-label="저장하지 않은 변경">

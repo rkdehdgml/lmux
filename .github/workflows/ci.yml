@@ -52,15 +52,37 @@ jobs:
 
       - name: Run unit tests
         working-directory: src-tauri
-        run: cargo test --lib
+        run: cargo test --lib -- --test-threads=4
 
   package:
     name: Package (Windows installer)
     runs-on: windows-latest
     needs: [test-frontend, test-backend]
     if: github.event_name == 'push'
+    permissions:
+      contents: write # 새 버전이면 릴리스를 만든다
+    concurrency:
+      group: release # 같은 버전을 두 번 만들지 않게 한 번에 하나씩
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+
+      # package.json의 버전이 아직 배포되지 않았고 서명 키가 있을 때만 배포한다.
+      - name: Decide whether to publish
+        id: plan
+        shell: bash
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          draft=$(gh release view "v$version" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          publish=false
+          if [ "$HAS_KEY" = true ] && [ "$draft" != false ]; then publish=true; fi
+          echo "v$version: key=$HAS_KEY draft=$draft publish=$publish"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "draft=$draft" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         with:
@@ -84,7 +106,15 @@ jobs:
         run: npm ci
 
       - name: Build Tauri app (NSIS installer)
+        if: steps.plan.outputs.publish != 'true'
         run: npm run tauri build
+
+      - name: Build signed Tauri app (NSIS installer + signature)
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: npm run tauri build -- --config src-tauri/tauri.release.conf.json
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
@@ -92,3 +122,20 @@ jobs:
           name: lmux-installer
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+      # 파일을 다 올린 뒤에 공개한다. 먼저 공개하면 그사이 확인한 앱이 받지 못한다.
+      - name: Publish release
+        if: steps.plan.outputs.publish == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          DRAFT: ${{ steps.plan.outputs.draft }}
+        run: |
+          dir=src-tauri/target/release/bundle/nsis
+          setup="Lmux_${VERSION}_x64-setup.exe"
+          node scripts/latest-json.mjs "$GITHUB_REPOSITORY" "$dir"
+          if [ "$DRAFT" = none ]; then
+            gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Lmux $VERSION" --generate-notes
+          fi
+          gh release upload "v$VERSION" "$dir/$setup" "$dir/$setup.sig" "$dir/latest.json" --clobber
+          gh release edit "v$VERSION" --draft=false --latest

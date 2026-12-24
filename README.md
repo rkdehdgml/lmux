@@ -87,9 +87,13 @@ Claude 세션은 훅으로 상태와 컨텍스트 사용률을 읽어 옵니다.
 
 <kbd>Ctrl</kbd>+<kbd>K</kbd>, <kbd>N</kbd>, <kbd>J</kbd>는 터미널에 초점이 있으면 터미널로 갑니다. <kbd>Ctrl</kbd>+<kbd>F6</kbd>으로 터미널에서 나온 뒤 누르세요. 전체 목록은 **설정 > 단축키**에 있습니다.
 
-## 직접 빌드하기
+## 설치와 업데이트
 
-아직 내려받을 수 있는 설치 파일이 없어 직접 빌드해야 합니다.
+설치 파일은 [Releases](https://github.com/rkdehdgml/lmux/releases)에 올립니다. 아직 없으면 아래처럼 직접 빌드하세요.
+
+0.3.4부터는 새 버전이 나오면 뒤에서 내려받아 두었다가 다음에 켤 때 설치합니다. **설정 > 정보 · 업데이트**에서 바로 확인하거나 설치하고, 자동 업데이트를 끌 수 있습니다.
+
+## 직접 빌드하기
 
 **준비물** — Windows 10/11(x64), Node.js 24.15 이상(24.x), Rust 1.90 이상, [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022)(C++ 데스크톱 워크로드), [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)(Windows 11에는 기본 포함)
 

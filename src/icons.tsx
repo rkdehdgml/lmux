@@ -72,6 +72,9 @@ export const SwapIcon = () => <Icon d="M7 4v16M17 4v16M4 7h3M17 17h3" />;
 export function PhoneIcon() {
   return <Icon d="M17 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2ZM12 18h.01" />;
 }
+/** 업데이트(내려받기 화살표) */
+export const DownloadIcon = () => <Icon d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14" />;
+
 export function GearIcon() {
   return (
     <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">

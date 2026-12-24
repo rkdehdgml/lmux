@@ -438,3 +438,17 @@ D141. 바뀐 파일: src/workflow.ts, workflowLaunch.ts, WorkflowEditor.tsx, New
 - 검토는 `docs/reviews/chat-access.md`.
 - 검증: tsc 0, vitest 558, cargo 784+30, clippy 0. 실제 앱(데이터 분리) 가짜 에이전트 19건, 진짜 Claude(물어보기·자동·계획) 통과, 실패 0.
 - 확인하지 못한 것: 진짜 Codex 봇의 모드별 동작, 설치한 앱에서 평소 세션을 띄운 채 다시 잰 읽기량과 메모리.
+
+## 자동 업데이트와 시작할 때 업데이트 창 (2026-12-24, 노트북)
+- 결정은 D169, 시험 기록은 `docs/reviews/auto-update.md`. 버전은 다른 PC의 0.3.3과 합치며 0.3.4가 됐다.
+- 바뀐 파일: `src-tauri/src/update/`·`main_window.rs`(새 파일), `lib.rs`·`store.rs`·`build.rs`·`tauri.conf.json`·`tauri.release.conf.json`·권한 파일, `src/StartUpdate.tsx`·`UpdateHead.tsx`·`useUpdate.ts`·`updateStatus.ts`(새 파일), `SetAbout.tsx`·`StatusBar.tsx`·`Dialog.tsx`·`App.tsx`·`styles.css`, `scripts/latest-json.mjs`, `.github/workflows/ci.yml`.
+- 검증: tsc 0, vitest 548, cargo 802(무시 17)+30, clippy 0. 시험용 앱으로 업데이트 전 과정을 computer use로 확인.
+- 남은 문제: 실제 GitHub 배포와 CI 배포 단계는 첫 배포 때 확인한다. Codex 교차검증은 2026-12-27 08:00 이후.
+
+## 다른 PC 작업과 합치기, SVN·Git 설치 안내 (2026-12-24, 노트북)
+- 다른 PC의 0.3.2·0.3.3을 받아 이 PC의 자동 업데이트와 합쳤다. 버전 0.3.4. `docs/next-tasks.md`의 1번(설치 안내)을 구현했다(D170). 2번(대표 봇)과 3번(모드 버튼)은 시안(`docs/mockups/next-tasks/`)을 보내고 확인을 기다린다.
+- 바뀐 파일: `src-tauri/src/vcs_tool.rs`·`src/ToolGuide.tsx`(새 파일), `changes.rs`·`file_diff.rs`·`session_worktree.rs`·`lib.rs`·`build.rs`·`Cargo.toml`·권한 파일, `ChangesPanel.tsx`·`changes.css`·`api.ts`, `.github/workflows/ci.yml`.
+- 함께 고친 것: `svn`이 없는 PC에서 실패하던 SVN 시험 두 개. `a3d7fba`부터 CI가 이 때문에 실패하고 있었다.
+- 앱의 링크를 눌러도 브라우저가 열리지 않던 것을 고쳤다(`main_window.rs`). 옵시디언 설정의 링크도 같은 문제였다.
+- 검증: vitest 587, `cargo test` 817+30 통과(17개는 원래 건너뜀), clippy 경고 없음, 앱 클릭 시험 44건 통과. 시험 기록은 `docs/reviews/tool-guide.md`.
+- 서명한 `Lmux_0.3.4_x64-setup.exe`를 만들어, 사용자 지시로 이 노트북에 설치했다(0.3.1 → 0.3.4). 설치 전 상태 파일은 `backups/before-0.3.4-*`에 있다.

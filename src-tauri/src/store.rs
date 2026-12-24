@@ -163,6 +163,12 @@ pub struct Settings {
     /// 워크플로·옵시디언 메뉴 사용(홈 화면). 옛 저장 파일에는 없어 기본값(켬)으로 읽는다.
     #[serde(default = "default_true")]
     pub workflow_enabled: bool,
+    /// 새 버전을 뒤에서 내려받고 다음에 켤 때 설치한다(`update`). 옛 저장 파일에는 없어 기본값(켬)으로 읽는다.
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
+    /// "지금 설치"를 눌러도 일하는 에이전트가 끝날 때까지 기다린다.
+    #[serde(default = "default_true")]
+    pub defer_update: bool,
 }
 
 fn default_usage_refresh_secs() -> u32 {
@@ -238,6 +244,8 @@ impl Default for Settings {
             auto_switch_codex: false,
             auto_switch_paused: Vec::new(),
             workflow_enabled: true,
+            auto_update: true,
+            defer_update: true,
         }
     }
 }
@@ -1696,6 +1704,16 @@ mod tests {
         let mut full = serde_json::to_value(Settings::default()).unwrap();
         full["workflowEnabled"] = serde_json::json!(false);
         assert!(!serde_json::from_value::<Settings>(full).unwrap().workflow_enabled);
+    }
+
+    #[test]
+    fn update_settings_default_on_for_old_settings_files() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        for key in ["autoUpdate", "deferUpdate"] {
+            assert_eq!(value.as_object_mut().unwrap().remove(key), Some(serde_json::json!(true)), "{key}");
+        }
+        let old = serde_json::from_value::<Settings>(value).unwrap();
+        assert!(old.auto_update && old.defer_update);
     }
 
     #[test]

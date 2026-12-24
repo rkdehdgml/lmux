@@ -1,10 +1,17 @@
 import { useState } from "react";
+import type { AppSettings } from "./api";
+import { UpdateHead } from "./UpdateHead";
+
+type Props = {
+  settings: AppSettings;
+  onChange: (patch: Partial<AppSettings>) => void;
+};
 
 const REPO = "https://github.com/rkdehdgml/lmux";
 /** 눌러서 여는 것처럼 보이지 않게 주소를 그대로 보여 주고 복사 단추를 둔다. */
 const LINKS = {
   repo: REPO,
-  changes: `${REPO}/commits/main`,
+  changes: `${REPO}/releases`,
   issues: `${REPO}/issues`,
 } as const;
 
@@ -30,7 +37,18 @@ function LinkRow({ label, url }: { label: string; url: string }) {
   );
 }
 
-export default function SetAbout() {
+function Switch({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
+  return (
+    <button type="button" className={`settings-sw${on ? " on" : ""}`} role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}>
+      <span />
+    </button>
+  );
+}
+
+export default function SetAbout({ settings, onChange }: Props) {
+  // 옛 저장 파일에는 없던 설정이라 비어 있으면 켬으로 본다.
+  const auto = settings.autoUpdate !== false;
+  const defer = settings.deferUpdate !== false;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
       {/* Header card */}
@@ -49,16 +67,16 @@ export default function SetAbout() {
             가벼운 AI 에이전트 멀티플렉서 · <span className="mono">v{__APP_VERSION__}</span>
           </div>
         </div>
-        <button disabled className="btn" title="다음 버전에서 추가돼요">업데이트 확인</button>
+        <UpdateHead auto={auto} />
       </div>
 
       {/* 업데이트 */}
       <section>
         <h3 style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--text)" }}>업데이트</h3>
         <div className="settings-card">
-          <div className="settings-item" style={{ opacity: 0.5 }}>
+          <div className="settings-item">
             <span style={{ flex: 1 }}>자동으로 내려받고 다음 실행 때 설치</span>
-            <button disabled className="settings-sw on" role="switch" aria-checked={true} aria-label="자동 업데이트" title="다음 버전에서 추가돼요"><span /></button>
+            <Switch on={auto} label="자동 업데이트" onChange={(autoUpdate) => onChange({ autoUpdate })} />
           </div>
           <div className="settings-item" style={{ opacity: 0.5 }}>
             <span style={{ flex: 1 }}>
@@ -71,9 +89,9 @@ export default function SetAbout() {
               <button disabled className="btn" style={{ padding: "5px 12px", background: "transparent", color: "var(--muted)" }}>베타</button>
             </div>
           </div>
-          <div className="settings-item" style={{ opacity: 0.5 }}>
+          <div className="settings-item">
             <span style={{ flex: 1 }}>에이전트가 일하는 중에는 설치 미루기</span>
-            <button disabled className="settings-sw on" role="switch" aria-checked={true} aria-label="작업 중 설치 미루기" title="다음 버전에서 추가돼요"><span /></button>
+            <Switch on={defer} label="작업 중 설치 미루기" onChange={(deferUpdate) => onChange({ deferUpdate })} />
           </div>
           <LinkRow label="변경 기록" url={LINKS.changes} />
         </div>

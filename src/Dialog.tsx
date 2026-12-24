@@ -6,6 +6,8 @@ type Props = {
   title: string;
   description?: ReactNode;
   submit: string;
+  /** 닫는 단추의 글. `null`이면 두지 않는다(알리기만 하는 창). */
+  cancel?: string | null;
   danger?: boolean;
   /** 큰 편집 창(노드 편집기 등). */
   wide?: boolean;
@@ -87,9 +89,11 @@ export function Dialog(props: Props) {
           </div>
         )}
         <div className="dialog-foot">
-          <button type="button" className="btn" onClick={props.onClose} disabled={busy}>
-            취소
-          </button>
+          {props.cancel !== null && (
+            <button type="button" className="btn" onClick={props.onClose} disabled={busy}>
+              {props.cancel ?? "취소"}
+            </button>
+          )}
           <button type="submit" className={`btn ${props.danger ? "danger" : "primary"}`} disabled={busy}>
             {props.submit}
           </button>
