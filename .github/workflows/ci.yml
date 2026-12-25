@@ -5,6 +5,8 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  # 릴리스는 여기서 직접 실행할 때만 만든다. 푸시로는 배포하지 않는다.
+  workflow_dispatch:
 
 jobs:
   test-frontend:
@@ -58,7 +60,7 @@ jobs:
     name: Package (Windows installer)
     runs-on: windows-latest
     needs: [test-frontend, test-backend]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write # 새 버전이면 릴리스를 만든다
     concurrency:
@@ -68,18 +70,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # package.json의 버전이 아직 배포되지 않았고 서명 키가 있을 때만 배포한다.
+      # main에서 직접 실행했고, 버전이 아직 배포되지 않았고, 서명 키가 있을 때만 배포한다.
       - name: Decide whether to publish
         id: plan
         shell: bash
         env:
           HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          ASKED: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
         run: |
           version=$(node -p "require('./package.json').version")
           draft=$(gh release view "v$version" --json isDraft --jq .isDraft 2>/dev/null || echo none)
           publish=false
-          if [ "$HAS_KEY" = true ] && [ "$draft" != false ]; then publish=true; fi
-          echo "v$version: key=$HAS_KEY draft=$draft publish=$publish"
+          if [ "$ASKED" = true ] && [ "$HAS_KEY" = true ] && [ "$draft" != false ]; then publish=true; fi
+          echo "v$version: asked=$ASKED key=$HAS_KEY draft=$draft publish=$publish"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "draft=$draft" >> "$GITHUB_OUTPUT"
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
